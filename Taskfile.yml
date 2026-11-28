@@ -354,6 +354,18 @@ tasks:
         printf '%s\n' "$NOTES" | gh release create "$TAG" --notes-file -
         echo "Release $TAG published."
 
+  # Promo
+
+  promo:setup:
+    desc: Stage the promo demo fleet in /tmp/demo and warm its build
+    cmds:
+      - ./assets/promo/setup.sh
+
+  promo:render:
+    desc: Render the promo video (every beat, or names after --)
+    cmds:
+      - ./assets/promo/cut.sh {{.CLI_ARGS}}
+
   # Docs
 
   docs:bun:

@@ -1,0 +1,124 @@
+output_types:
+  services:
+    system_level: false
+    activation_path: bin/activate
+    activation_supported_modes: ["apply"]
+    activation_default_mode: apply
+
+flags:
+  timeout: 10m
+  local_machine_hostname: workstation
+  tui:
+    theme: panix
+
+fleet:
+  tags: [production]
+  # Every machine is the recording host, so no SSH connection is opened.
+  ssh: {hostname: workstation}
+  # This is a demo: sudo is a stub that execs its arguments, because a recording
+  # cannot type a password. Everything else is the real deploy path.
+  sudo_program: /tmp/demo/bin/sudo
+
+  nix:
+    # --print-build-logs puts the build phases in the log; --impure lets the demo
+    # stamp each system with the current minute so a deploy really builds.
+    build_default_flags: ["--no-link", "--print-out-paths", "--keep-going",
+                          "--print-build-logs", "--impure"]
+
+  flakes:
+    demo:
+      url: path:.
+
+      installables:
+        # One NixOS configuration per host, grouped by tag so a beat can deploy
+        # a slice. The demo systems are plain derivations, not NixOS modules, so
+        # build_path is empty and no profile is switched.
+        nixosConfigurations:
+          edge-01:
+            preset: {set_profile: false}
+            tags: [edge]
+            machines: {edge-01: {}}
+          edge-02:
+            preset: {set_profile: false}
+            tags: [edge]
+            machines: {edge-02: {}}
+          edge-03:
+            preset: {set_profile: false}
+            tags: [edge]
+            machines: {edge-03: {}}
+
+          metrics-01:
+            preset: {set_profile: false}
+            tags: [observability]
+            machines: {metrics-01: {}}
+          metrics-02:
+            preset: {set_profile: false}
+            tags: [observability]
+            machines: {metrics-02: {}}
+
+          api-01:
+            preset: {set_profile: false}
+            tags: [payments]
+            machines: {api-01: {}}
+          api-02:
+            preset: {set_profile: false}
+            tags: [payments]
+            machines: {api-02: {}}
+          api-03:
+            preset: {set_profile: false}
+            tags: [payments]
+            machines: {api-03: {}}
+
+          worker-01:
+            preset: {set_profile: false}
+            tags: [workers]
+            machines: {worker-01: {}}
+          worker-02:
+            preset: {set_profile: false}
+            tags: [workers]
+            machines: {worker-02: {}}
+          worker-03:
+            preset: {set_profile: false}
+            tags: [workers]
+            machines: {worker-03: {}}
+          worker-04:
+            preset: {set_profile: false}
+            tags: [workers]
+            machines: {worker-04: {}}
+
+          # cache-01 fails its first activation, so the retry beat has a real
+          # failure to recover. cut.sh clears the marker before every recording.
+          cache-01:
+            preset: {set_profile: false}
+            tags: [data]
+            machines: {cache-01: {}}
+          cache-02:
+            preset: {set_profile: false}
+            tags: [data]
+            machines: {cache-02: {}}
+
+          auth-01:
+            preset: {set_profile: false}
+            tags: [edge]
+            machines: {auth-01: {}}
+          auth-02:
+            preset: {set_profile: false}
+            tags: [edge]
+            machines: {auth-02: {}}
+
+          search-01:
+            preset: {set_profile: false}
+            tags: [data]
+            machines: {search-01: {}}
+          backup-01:
+            preset: {set_profile: false}
+            tags: [batch]
+            machines: {backup-01: {}}
+
+        homeConfigurations:
+          alice:
+            preset: {set_profile: false}
+            machines: {workstation: {}}
+          bob:
+            preset: {set_profile: false}
+            machines: {workstation: {}}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# The demo's sudo: execs its arguments, so a system-level activation can run on
+# the recording host without a password prompt. Nothing else about the deploy
+# path changes.
+exec "$@"

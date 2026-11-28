@@ -1,0 +1,3 @@
+# Rendered casts, GIFs, beats and the font cache are rebuilt by cut.sh.
+out/
+.cache/
