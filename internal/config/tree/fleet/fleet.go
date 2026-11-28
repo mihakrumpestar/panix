@@ -266,9 +266,14 @@ func (f *Fleet) RecalculateMachinesState(workflowPhases []phase.Phase) {
 			continue
 		}
 
-		lastCommandLog, ok := machineLastPhaseLog.Value.CommandLogs.Last()
-		if !ok {
-			continue
+		var runningMsg, failedMsg stringbyte.StringByte
+
+		// A phase can finish or fail without running any commands. The phase
+		// timer determines status; the last command only provides status text.
+		lastCommandLog, _ := machineLastPhaseLog.Value.CommandLogs.Last()
+		if lastCommandLog != nil {
+			runningMsg = stringbyte.StringByte(lastCommandLog.StatusIfRunning)
+			failedMsg = stringbyte.StringByte(lastCommandLog.StatusIfFailed)
 		}
 
 		tas := machineLastPhaseLog.Value.TimeAndState.Load()
@@ -276,37 +281,27 @@ func (f *Fleet) RecalculateMachinesState(workflowPhases []phase.Phase) {
 
 		fleetLeaf.Machine.State.Update(func(machineState *machine.State) {
 			machineState.Phase = machineLastPhaseLog.Key
+			machineState.Error = nil
 
-			if !tas.IsFinished() {
+			if !tas.IsFinished() || (endErr != nil && errors.Is(errors.Cause(endErr.Err()), context.Canceled)) {
 				machineState.Status = stats.Running
-				machineState.StatusMsg = stringbyte.StringByte(lastCommandLog.StatusIfRunning)
-
-				return
-			}
-
-			if endErr != nil && errors.Is(errors.Cause(endErr.Err()), context.Canceled) {
-				machineState.Status = stats.Running
-				machineState.StatusMsg = stringbyte.StringByte(lastCommandLog.StatusIfRunning)
-				machineState.Error = nil
+				machineState.StatusMsg = runningMsg
 
 				return
 			}
 
 			if endErr != nil {
 				machineState.Status = stats.Failed
-				machineState.StatusMsg = stringbyte.StringByte(lastCommandLog.StatusIfFailed)
+				machineState.StatusMsg = failedMsg
 				machineState.Error = endErr
 
 				return
 			}
 
-			machineState.Error = nil
+			machineState.Status = stats.Done
+			machineState.StatusMsg = "done"
 
-			if workflowPhases[len(workflowPhases)-1] == machineState.Phase {
-				machineState.Status = stats.Done
-				machineState.StatusMsg = "done"
-			} else {
-				machineState.Status = stats.Done
+			if workflowPhases[len(workflowPhases)-1] != machineState.Phase {
 				machineState.StatusMsg = stringbyte.StringByte(machineState.Phase.String() + " done")
 			}
 		})

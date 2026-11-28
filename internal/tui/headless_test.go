@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var errHeadlessTestTransfer = errors.New("fixture transfer failed")
+
 //nolint:paralleltest // replaces the process-wide logger
 func TestHeadlessWorkflowProgress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -79,6 +81,167 @@ func TestHeadlessWorkflowProgress(t *testing.T) {
 		synctest.Wait()
 		assertHeadlessProgressRecords(t, records.Bytes(), interval)
 	})
+}
+
+//nolint:paralleltest // replaces the process-wide logger
+func TestHeadlessFinalStateForCommandlessPhase(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		sampleProgress bool
+	}{
+		{name: "without_progress"},
+		{name: "after_inspect_progress", sampleProgress: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Run("secrets_done", func(t *testing.T) {
+				record := headlessTestCommandlessFinalRecord(t, phase.Secrets, nil, tt.sampleProgress)
+				snapshot := headlessTestMachineSnapshot(t, record, "m0")
+				assert.Equal(t, "info", record.Level)
+				assert.Equal(t, "secrets", snapshot["phase"])
+				assert.Equal(t, "done", snapshot["status"])
+				assert.NotContains(t, snapshot, "error")
+			})
+			t.Run("transfer_failed", func(t *testing.T) {
+				record := headlessTestCommandlessFinalRecord(t, phase.Transfer, errHeadlessTestTransfer, tt.sampleProgress)
+				snapshot := headlessTestMachineSnapshot(t, record, "m0")
+				assert.Equal(t, "error", record.Level)
+				assert.Equal(t, "transfer", snapshot["phase"])
+				assert.Equal(t, "failed", snapshot["status"])
+				assert.Equal(t, "fixture transfer failed", snapshot["error"])
+			})
+		})
+	}
+}
+
+//nolint:paralleltest // replaces the process-wide logger
+func TestHeadlessSharedBuildProgress(t *testing.T) {
+	const liveLine = "building fixture"
+
+	for _, tt := range []struct {
+		name   string
+		deploy bool
+	}{
+		{name: "deploy", deploy: true},
+		{name: "build_only"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			conf := makeHeadlessProgressTestConfig(t)
+			active := headlessTestFirstLeaf(t, conf)
+			conf.Phases = []phase.Phase{phase.Build}
+
+			if tt.deploy {
+				conf.Phases = []phase.Phase{phase.Inspect, phase.Build, phase.Transfer}
+				finishInspect := startHeadlessTestInspect(active)
+				finishInspect()
+			}
+
+			build := active.Installable.Logs.PhaseLogs.GetOrCreate(phase.Build)
+			build.TimeAndState.StartTimer()
+			cmd := build.NewCommand(active.Installable.Xpath, "build fixture", "building", "build failed", nil, 0)
+			cmd.TimeAndState.StartTimer()
+			cmd.Output.WriteString(liveLine)
+
+			record := captureHeadlessTestRecord(t, "workflow_progress", func() { logProgressState(conf) })
+			first := headlessTestMachineSnapshot(t, record, "m0")
+			assert.Equal(t, "build", first["phase"])
+			assert.Equal(t, "running", first["status"])
+			assert.Equal(t, []any{liveLine}, first["output_tail"])
+
+			second := headlessTestMachineSnapshot(t, record, "m1")
+			if tt.deploy {
+				assert.Empty(t, second["phase"])
+				assert.Equal(t, "pending", second["status"])
+				assert.NotContains(t, second, "output_tail")
+			} else {
+				assert.Equal(t, "build", second["phase"])
+				assert.Equal(t, "running", second["status"])
+				assert.Equal(t, []any{liveLine}, second["output_tail"])
+			}
+		})
+	}
+}
+
+func headlessTestCommandlessFinalRecord(t *testing.T, finalPhase phase.Phase, phaseErr error, sampleProgress bool) headlessWorkflowRecord {
+	t.Helper()
+
+	conf := makeHeadlessProgressTestConfig(t)
+	conf.Phases = []phase.Phase{phase.Inspect, finalPhase}
+
+	active := headlessTestFirstLeaf(t, conf)
+	finishInspect := startHeadlessTestInspect(active)
+
+	if sampleProgress {
+		record := captureHeadlessTestRecord(t, "workflow_progress", func() { logProgressState(conf) })
+		snapshot := headlessTestMachineSnapshot(t, record, "m0")
+		require.Equal(t, "inspect", snapshot["phase"])
+		require.Equal(t, "running", snapshot["status"])
+	}
+
+	finishInspect()
+
+	terminal := active.Machine.Logs.PhaseLogs.GetOrCreate(finalPhase)
+	terminal.TimeAndState.StartTimer()
+	terminal.TimeAndState.EndTimerWithError(phaseErr)
+
+	return captureHeadlessTestRecord(t, "workflow_end", func() { logFinalState(conf) })
+}
+
+func headlessTestFirstLeaf(t *testing.T, conf *config.Config) *fleet.FleetLeaf {
+	t.Helper()
+
+	for _, leaf := range conf.Fleet.AllMachines() {
+		return leaf
+	}
+
+	t.Fatal("expected a machine in the fleet")
+
+	return nil
+}
+
+func startHeadlessTestInspect(active *fleet.FleetLeaf) func() {
+	inspect := active.Machine.Logs.PhaseLogs.GetOrCreate(phase.Inspect)
+	inspect.TimeAndState.StartTimer()
+	cmd := inspect.NewCommand(active.Machine.Xpath, "inspect fixture", "inspecting", "inspect failed", nil, 0)
+	cmd.TimeAndState.StartTimer()
+
+	return func() {
+		cmd.TimeAndState.EndTimerWithError(nil)
+		inspect.TimeAndState.EndTimerWithError(nil)
+	}
+}
+
+func captureHeadlessTestRecord(t *testing.T, event string, emit func()) headlessWorkflowRecord {
+	t.Helper()
+
+	var records bytes.Buffer
+
+	previous := log.Logger
+	log.Logger = zerolog.New(&records)
+
+	defer func() { log.Logger = previous }()
+
+	emit()
+
+	var record headlessWorkflowRecord
+
+	require.NoError(t, json.Unmarshal(records.Bytes(), &record))
+	require.Equal(t, event, record.Event)
+
+	return record
+}
+
+func headlessTestMachineSnapshot(t *testing.T, record headlessWorkflowRecord, name string) map[string]any {
+	t.Helper()
+
+	for _, snapshot := range record.Machines {
+		if snapshot["xpath"] == name {
+			return snapshot
+		}
+	}
+
+	t.Fatalf("missing %s in %s: %v", name, record.Event, record.Machines)
+
+	return nil
 }
 
 type headlessLogWriter func([]byte) (int, error)

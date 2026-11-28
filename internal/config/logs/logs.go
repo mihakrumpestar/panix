@@ -68,14 +68,20 @@ func MergePhaseLogsInto(dst *Logs, phasesInOrder []phase.Phase, input ...*phasel
 	// finished by another machine's goroutine via OnceAsync, but if the previous
 	// machine-level phase hasn't completed yet the machine hasn't actually reached
 	// this phase, so we must not include it in the merged view.
-	for _, phase := range phasesInOrder {
+	for _, phaseI := range phasesInOrder {
 		// Look up phase directly in inputs; avoids building an intermediate map.
-		phaseLog := findPhaseLog(phase, input...)
+		phaseLog := findPhaseLog(phaseI, input...)
 		if phaseLog == nil {
+			// A planned Inspect phase cannot be skipped per machine. If it
+			// has not started, this machine cannot have reached shared Build.
+			if phaseI == phase.Inspect {
+				break
+			}
+
 			continue
 		}
 
-		dst.PhaseLogs.Set(phase, phaseLog)
+		dst.PhaseLogs.Set(phaseI, phaseLog)
 
 		tas := phaseLog.TimeAndState
 		// Call DurationOrElapsedTime so running phases get their DurationCache updated.
