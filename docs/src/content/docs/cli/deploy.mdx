@@ -71,6 +71,10 @@ Flags:
       --log-file="panix.log"       Log file path (epoch timestamp appended
                                    before .log) ($PANIX_LOG_FILE)
   -d, --debug                      Debug mode (enables logging) ($PANIX_DEBUG)
+      --logging.progress-interval=10s
+                                   Interval between progress logs in
+                                   console and JSON modes (0s disables)
+                                   ($PANIX_LOGGING_PROGRESS_INTERVAL)
       --snapshot.dir="."           Directory to save snapshots
                                    ($PANIX_SNAPSHOT_DIR)
       --snapshot.on-retry          Take snapshot before retry

@@ -338,7 +338,9 @@ func scanShortFlag(
 // every explicitly set field unconditionally, so explicit CLI/env values win even
 // when they are the Go zero value (--flag=false, --count=0, empty string).
 func (f *Flags) ApplySources(parsed Flags, explicit map[string]bool) error {
-	err := mergo.Merge(f, parsed)
+	// An optional flag with a non-nil pointer (such as logging.progress_interval)
+	// is set in YAML even when its value is zero.
+	err := mergo.Merge(f, parsed, mergo.WithoutDereference)
 	if err != nil {
 		return errors.Wrap(err, "failed to merge flags")
 	}

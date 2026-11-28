@@ -288,6 +288,27 @@ func TestBytesBasic(t *testing.T) {
 	assert.Equal(t, "hello\nworld", string(buf.Bytes()))
 }
 
+func TestTail(t *testing.T) {
+	t.Parallel()
+
+	buf := NewLinesBufVer()
+	buf.SetMaxLines(4)
+	buf.WriteString("older")
+	buf.WriteString("x")
+	buf.WriteString("")
+	buf.WriteString("€ transfer")
+
+	expected := [][]byte{[]byte("x"), {}, []byte("\xe2\x82")}
+	tail := buf.Tail(3, 2)
+	assert.Equal(t, expected, tail)
+
+	buf.OverrideLastLine([]byte("finished"))
+	buf.WriteString("next") // Trims the oldest line.
+
+	assert.Equal(t, expected, tail, "writes must not change an earlier tail")
+	assert.Equal(t, [][]byte{[]byte("x"), {}, []byte("fi"), []byte("ne")}, buf.Tail(5, 2))
+}
+
 func TestStringMethod(t *testing.T) {
 	t.Parallel()
 

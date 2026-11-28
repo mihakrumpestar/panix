@@ -210,6 +210,56 @@ func TestApplySourcesPrecedence(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the process environment is global state
+func TestProgressIntervalSources(t *testing.T) {
+	t.Cleanup(unsetEnvars())
+
+	tests := []struct {
+		name string
+		yaml string
+		env  string
+		args []string
+		want time.Duration
+	}{
+		{name: "default", yaml: "logging: {}", want: 10 * time.Second},
+		{name: "YAML override", yaml: "logging: {progress_interval: 30s}", want: 30 * time.Second},
+		{name: "YAML can disable", yaml: "logging: {progress_interval: 0s}", want: 0},
+		{name: "env beats YAML", yaml: "logging: {progress_interval: 0s}", env: "1m", want: time.Minute},
+		{name: "env can disable", yaml: "logging: {progress_interval: 30s}", env: "0s", want: 0},
+		{
+			name: "CLI can disable",
+			yaml: "logging: {progress_interval: 30s}",
+			env:  "1m",
+			args: []string{"--logging.progress-interval=0s"},
+			want: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.env != "" {
+				t.Setenv("PANIX_LOGGING_PROGRESS_INTERVAL", tt.env)
+			}
+
+			var cmd workflowScopeCmd
+
+			parser := kong.Must(&cmd, kong.DefaultEnvars(EnvPrefix), kong.FlagNamer(KongFlagName))
+			_, err := parser.Parse(tt.args)
+			require.NoError(t, err)
+
+			var configFlags Flags
+
+			err = yamlx.Decode([]byte(tt.yaml), &configFlags)
+			require.NoError(t, err)
+
+			err = configFlags.ApplySources(Flags{WorkflowFlags: cmd.WorkflowFlags}, ExplicitMask(tt.args, &cmd))
+			require.NoError(t, err)
+			require.NotNil(t, configFlags.Logging.ProgressInterval)
+			assert.Equal(t, tt.want, *configFlags.Logging.ProgressInterval)
+		})
+	}
+}
+
 // TestExplicitMask pins which sources mark a flag as explicitly set: the command
 // line and PANIX_* env vars do, kong defaults do not.
 // Not parallel: it reads and mutates the process environment.

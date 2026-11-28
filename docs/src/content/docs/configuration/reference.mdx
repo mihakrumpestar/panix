@@ -142,6 +142,10 @@ properties:
             description: "Log file path (epoch timestamp appended before .log) (default: panix.log)"
             default: panix.log
             format: file-path
+          progress_interval:
+            type: string
+            description: "Interval between progress logs in console and JSON modes (0s disables) (default: 10s)"
+            default: 10s
         additionalProperties: false
       out_links:
         type: boolean

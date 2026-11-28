@@ -75,9 +75,11 @@ func (tas *AtomicTimeAndState) DurationOrElapsedTime() (time.Duration, error) {
 
 	durationCache := time.Since(tasI.StartTime)
 
-	tas.Update(func(tas *TimeAndState) {
-		tas.DurationCache = durationCache
-	})
+	// Only replace the running snapshot we measured, so a concurrent end
+	// keeps the finished duration.
+	updated := *tasI
+	updated.DurationCache = durationCache
+	tas.CompareAndSwap(tasI, &updated)
 
 	return durationCache, nil
 }

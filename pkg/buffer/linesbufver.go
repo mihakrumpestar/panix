@@ -161,6 +161,33 @@ func (b *LinesBufVer) Lines() [][]byte {
 	return b.inner.Lines()
 }
 
+// Tail returns independent copies of up to maxLines trailing lines in their
+// original order. Each copy contains at most the first maxLineBytes bytes.
+func (b *LinesBufVer) Tail(maxLines, maxLineBytes int) [][]byte {
+	if b == nil || maxLines <= 0 || maxLineBytes <= 0 {
+		return nil
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	length := b.lenLocked()
+	if length == 0 {
+		return nil
+	}
+
+	count := min(length, maxLines)
+	tail := make([][]byte, count)
+
+	for i := range tail {
+		line := b.inner.Line(length - count + i)
+		tail[i] = make([]byte, min(len(line), maxLineBytes))
+		copy(tail[i], line)
+	}
+
+	return tail
+}
+
 // String returns all lines joined by newlines.
 func (b *LinesBufVer) String() string {
 	b.mu.Lock()

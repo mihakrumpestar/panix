@@ -840,11 +840,15 @@ func yamlFieldName(field reflect.StructField, yamlTag string) string {
 }
 
 // isDurationType reports whether the type encodes as a Go duration string:
-// time.Duration itself or a named wrapper around it exposing
+// time.Duration (including as an optional pointer) or a named wrapper exposing
 // Duration() time.Duration (e.g. yamlx.Duration). Both decode a duration
 // string ("120ms") and always encode as one, so schemas render them as
 // strings, keeping the duration shape uniform across generated schemas.
 func isDurationType(typ reflect.Type) bool {
+	if typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+
 	if typ == reflect.TypeFor[time.Duration]() {
 		return true
 	}
@@ -862,7 +866,7 @@ func isDurationType(typ reflect.Type) bool {
 
 // parseDefaultValue converts a `default` struct-tag value into the schema
 // default: a bracket list for slices, and the scalar form for bool, the int/uint
-// family, string, and durations. Any other kind (map, struct, pointer, ...)
+// family, string, and durations. Any other kind (map, struct, non-duration pointer, ...)
 // reports ok=false and no default.
 func parseDefaultValue(val string, typ reflect.Type) (any, bool) {
 	if isDurationType(typ) {

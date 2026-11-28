@@ -93,9 +93,10 @@ type Snapshot struct {
 
 //nolint:lll
 type Logging struct {
-	Log     bool   `yaml:"log" json:"log,omitempty" short:"l" help:"Enable logging to file"`
-	LogFile string `yaml:"log_file" json:"log_file,omitempty" help:"Log file path (epoch timestamp appended before .log)" validate:"omitempty,filepath" default:"panix.log" completion-predictor:"log-file"`
-	Debug   bool   `yaml:"debug" json:"debug,omitempty" short:"d" help:"Debug mode (enables logging)"`
+	Log              bool           `yaml:"log" json:"log,omitempty" short:"l" help:"Enable logging to file"`
+	LogFile          string         `yaml:"log_file" json:"log_file,omitempty" help:"Log file path (epoch timestamp appended before .log)" validate:"omitempty,filepath" default:"panix.log" completion-predictor:"log-file"`
+	Debug            bool           `yaml:"debug" json:"debug,omitempty" short:"d" help:"Debug mode (enables logging)"`
+	ProgressInterval *time.Duration `yaml:"progress_interval" json:"progress_interval,omitempty" prefix:"logging." help:"Interval between progress logs in console and JSON modes (0s disables)" default:"10s" validate:"omitnil,gte=0"`
 }
 
 //nolint:lll

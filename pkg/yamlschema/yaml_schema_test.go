@@ -875,14 +875,16 @@ func TestParseDefaultValue_String(t *testing.T) {
 func TestParseDefaultValue_Duration(t *testing.T) {
 	t.Parallel()
 
-	result, ok := parseDefaultValue("30s", reflect.TypeFor[time.Duration]())
-	assert.True(t, ok)
-	assert.Equal(t, "30s", result)
+	for _, typ := range []reflect.Type{reflect.TypeFor[time.Duration](), reflect.TypeFor[*time.Duration]()} {
+		result, ok := parseDefaultValue("30s", typ)
+		assert.True(t, ok)
+		assert.Equal(t, "30s", result)
+	}
 }
 
 // TestParseDefaultValue_Slice pins that a bracket list becomes a list of items,
 // while the kinds that cannot render a default report ok=false and yield none
-// (a map or pointer never carries a built-in value).
+// (e.g. maps).
 func TestParseDefaultValue_Slice(t *testing.T) {
 	t.Parallel()
 
