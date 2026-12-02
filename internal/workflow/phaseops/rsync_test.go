@@ -31,7 +31,7 @@ func newLocalTransferMachine(t *testing.T, isRoot bool) *machine.Machine {
 
 	mach.SSH = *client
 	mach.SudoProgram = attributes.SudoProgram("sudo")
-	structdefault.Apply(&mach.Attributes)
+	structdefault.Apply(mach)
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
 
 	return mach
@@ -48,7 +48,7 @@ func newRemoteTransferMachine(t *testing.T, isRoot bool) *machine.Machine {
 	}
 	mach.SSH = ssh.SSHClient{Hostname: "10.0.0.1", Port: 22, Username: "deploy"}
 	mach.SudoProgram = attributes.SudoProgram("sudo")
-	structdefault.Apply(&mach.Attributes)
+	structdefault.Apply(mach)
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
 
 	return mach

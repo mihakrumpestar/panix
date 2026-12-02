@@ -3,10 +3,10 @@ package theme
 import "reflect"
 
 // isDerived reports whether field is a derived render value: all derived fields
-// are tagged yaml:"-" and are recomputed by derive instead of copied, merged or
+// are tagged json:"-" and are recomputed by derive instead of copied, merged or
 // validated.
 func isDerived(field reflect.StructField) bool {
-	return field.Tag.Get("yaml") == "-"
+	return field.Tag.Get("json") == "-"
 }
 
 // clone returns a deep copy of the theme: serializable fields (pointers, slices,

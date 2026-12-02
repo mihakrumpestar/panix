@@ -8,7 +8,6 @@ require (
 	charm.land/bubbles/v2 v2.2.1 // only for benchmarks
 	charm.land/lipgloss/v2 v2.0.6 // only for benchmarks
 	codeberg.org/tslocum/cview v1.6.4 // only for benchmarks
-	dario.cat/mergo v1.0.2
 	github.com/alecthomas/kong v1.16.1
 	github.com/boyter/scc/v3 v3.7.0
 	github.com/ccoveille/go-safecast/v2 v2.0.1
@@ -17,15 +16,11 @@ require (
 	github.com/fatih/color v1.19.0
 	github.com/gdamore/tcell/v3 v3.6.0 // only for benchmarks
 	github.com/go-playground/validator/v10 v10.30.5
-	github.com/go-sprout/sprout v1.1.2
-	github.com/goccy/go-yaml v1.19.2
-	github.com/gookit/goutil v0.8.3
 	github.com/jaswdr/faker v1.19.1
 	github.com/jotaen/kong-completion v0.0.15
 	github.com/kevinburke/ssh_config v1.6.0
 	github.com/lrstanley/bubblezone/v2 v2.0.0 // only for benchmarks
 	github.com/lucasb-eyer/go-colorful v1.4.1
-	github.com/mattn/go-colorable v0.1.16
 	github.com/mattn/go-isatty v0.0.24
 	github.com/narqo/go-badge v0.0.0-20230821190521-c9a75c019a59
 	github.com/pkg/errors v0.9.1
@@ -42,7 +37,6 @@ require (
 require (
 	charm.land/bubbletea/v2 v2.0.8 // indirect
 	codeberg.org/tslocum/cbind v0.1.9 // indirect
-	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/agnivade/levenshtein v1.2.2 // indirect
 	github.com/alexflint/go-arg v1.6.0 // indirect
 	github.com/alexflint/go-scalar v1.2.0 // indirect
@@ -74,20 +68,18 @@ require (
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 // indirect
 	github.com/google/go-github/v88 v88.0.0 // indirect
 	github.com/google/go-querystring v1.2.0 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/hashicorp/errwrap v1.1.0 // indirect
 	github.com/hashicorp/go-multierror v1.1.1 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
+	github.com/kr/text v0.2.0 // indirect
 	github.com/leodido/go-urn v1.5.0 // indirect
+	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-runewidth v0.0.31 // indirect
-	github.com/mitchellh/copystructure v1.2.0 // indirect
-	github.com/mitchellh/reflectwalk v1.0.2 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/riywo/loginshell v0.0.0-20200815045211-7d26008be1ab // indirect
-	github.com/spf13/cast v1.10.0 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/vladopajic/go-test-coverage/v2 v2.19.0 // indirect
 	github.com/xo/terminfo v1.2.0 // indirect

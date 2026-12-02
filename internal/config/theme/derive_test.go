@@ -1,11 +1,12 @@
 package theme
 
 import (
-	"bytes"
+	"encoding/json"
+	"strings"
 	"testing"
 
+	"github.com/mihakrumpestar/panix/pkg/jsonx"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -16,19 +17,13 @@ import (
 func TestDecodeDerivesRenderFields(t *testing.T) {
 	t.Parallel()
 
-	path := writeThemesFile(t, `
-themes:
-  custom:
-    status:
-      ok:
-        fg: "#123456"
-    chars:
-      phase_arrow: "=>"
-    border:
-      table: heavy
-`)
-
-	themes, err := ParseThemesFile(path)
+	themes, err := decodeNixThemes(ThemesFileName, []byte(`{
+	  "themes": {"custom": {
+	    "status": {"ok": {"fg": "#123456"}},
+	    "chars": {"phase_arrow": "=>"},
+	    "border": {"table": "heavy"}
+	  }}
+	}`))
 	require.NoError(t, err)
 
 	theme := themes["custom"]
@@ -101,7 +96,7 @@ func TestValidateSkipsDerivedFields(t *testing.T) {
 	require.Error(t, bad.Validate(), "a bad serializable color must still fail validation")
 }
 
-// TestSerializationIgnoresDerivedFields proves the derived fields are yaml:"-":
+// TestSerializationIgnoresDerivedFields proves the derived fields are json:"-":
 // encoding a built-in theme emits none of the derived keys, and decode plus
 // re-derive reproduces the same values.
 func TestSerializationIgnoresDerivedFields(t *testing.T) {
@@ -120,11 +115,12 @@ func TestSerializationIgnoresDerivedFields(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			var buf bytes.Buffer
-			require.NoError(t, yamlx.Encode(theme, &buf))
+			data, err := json.Marshal(theme)
+			require.NoError(t, err)
 
 			var generic map[string]any
-			require.NoError(t, yamlx.Decode(buf.Bytes(), &generic))
+
+			require.NoError(t, json.Unmarshal(data, &generic))
 
 			keys := map[string]bool{}
 			collectKeys(generic, keys)
@@ -134,7 +130,8 @@ func TestSerializationIgnoresDerivedFields(t *testing.T) {
 			}
 
 			var decoded Theme
-			require.NoError(t, yamlx.Decode(buf.Bytes(), &decoded))
+
+			require.NoError(t, jsonx.Decode(data, &decoded))
 			decoded = decoded.derive()
 
 			assert.Equal(t, theme, decoded, "derived values must round-trip through re-derivation")
@@ -142,12 +139,12 @@ func TestSerializationIgnoresDerivedFields(t *testing.T) {
 	}
 }
 
-// collectKeys records every map key in a decoded YAML tree.
+// collectKeys records every case-insensitive key in a decoded JSON tree.
 func collectKeys(value any, out map[string]bool) {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, child := range typed {
-			out[key] = true
+			out[strings.ToLower(key)] = true
 
 			collectKeys(child, out)
 		}

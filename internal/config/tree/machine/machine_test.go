@@ -102,7 +102,7 @@ func TestGetActiveSSH_Kexec_DefaultSSHPort(t *testing.T) {
 		Username:     "root",
 		IdentityFile: "/home/user/.ssh/bootstrap_key",
 	}
-	mach.Bootstrap.Kexec.SSHPort = 0 // not set in YAML
+	mach.Bootstrap.Kexec.SSHPort = 0 // not set in config
 	mach.State.Store(&State{ActiveSSH: SSHTypeKexec})
 
 	result := mach.GetActiveSSH()
@@ -783,7 +783,7 @@ func TestPostUnmarshalInit_NilLogsAndState(t *testing.T) {
 
 	mach := &Machine{} // Logs and State are nil
 
-	mach.PostUnmarshalInit("", nil)
+	mach.PostUnmarshalInit()
 
 	assertion := assert.New(t)
 	assertion.NotNil(mach.Logs, "Logs should be created")
@@ -793,13 +793,13 @@ func TestPostUnmarshalInit_NilLogsAndState(t *testing.T) {
 func TestPostUnmarshalInit_ExistingLogs_GetsInitialized(t *testing.T) {
 	t.Parallel()
 
-	// Logs exists but has nil internal fields (e.g. after YAML unmarshal)
+	// Logs exists but has nil internal fields (e.g. after JSON unmarshal).
 	existingLogs := &logs.Logs{}
 	mach := &Machine{
 		Logs: existingLogs,
 	}
 
-	mach.PostUnmarshalInit("", nil)
+	mach.PostUnmarshalInit()
 
 	assertion := assert.New(t)
 	assertion.Same(existingLogs, mach.Logs, "existing Logs pointer should be preserved")
@@ -817,7 +817,7 @@ func TestPostUnmarshalInit_ExistingLogsAndState_Preserved(t *testing.T) {
 		State: existingState,
 	}
 
-	mach.PostUnmarshalInit("", nil)
+	mach.PostUnmarshalInit()
 
 	assertion := assert.New(t)
 	assertion.Same(existingLogs, mach.Logs, "existing Logs should not be replaced")
@@ -831,7 +831,7 @@ func TestPostUnmarshalInit_NilState_Only(t *testing.T) {
 		Logs: logs.New(),
 	}
 
-	mach.PostUnmarshalInit("", nil)
+	mach.PostUnmarshalInit()
 
 	assertion := assert.New(t)
 	assertion.NotNil(mach.State, "State should be created")
@@ -846,7 +846,7 @@ func TestPostUnmarshalInit_NilLogs_ExistingState(t *testing.T) {
 		State: existingState,
 	}
 
-	mach.PostUnmarshalInit("", nil)
+	mach.PostUnmarshalInit()
 
 	assertion := assert.New(t)
 	assertion.NotNil(mach.Logs, "Logs should be created when nil")
@@ -858,37 +858,63 @@ func TestPostUnmarshalInit_NilLogs_ExistingState(t *testing.T) {
 func TestInit_CreatesInternalState(t *testing.T) {
 	t.Parallel()
 
-	parent := &attributes.Attributes{
-		SudoProgram: attributes.SudoProgram("doas"),
-		Tags:        []string{"infrastructure"},
-	}
-
-	mach := &Machine{}
-	err := mach.Init("test-machine", parent)
-
-	require.NoError(t, err)
+	mach := &Machine{Tags: []string{"custom"}}
+	mach.Init("test-machine", nil)
 
 	assertion := assert.New(t)
 	assertion.NotNil(mach.MetaInspect, "MetaInspect should be created")
 	assertion.NotNil(mach.State, "State should be created")
 	assertion.NotNil(mach.Logs, "Logs should be created")
 	assertion.Equal("test-machine", mach.Name.String())
-	assertion.Contains(mach.Tags, "test-machine", "machine name should be added as tag")
-	assertion.Contains(mach.Tags, "infrastructure", "parent tags should be inherited")
+	assertion.Equal([]string{"custom"}, mach.Tags)
+	assertion.Equal([]string{"test-machine"}, mach.ImplicitTags)
 }
 
-func TestInit_InheritsParentSudoProgram(t *testing.T) {
+func TestInitMaterializesMachineDefaults(t *testing.T) {
 	t.Parallel()
 
-	parent := &attributes.Attributes{
-		SudoProgram: attributes.SudoProgram("doas"),
-	}
-
 	mach := &Machine{}
-	err := mach.Init("m1", parent)
+	mach.Init("box", nil)
 
-	require.NoError(t, err)
+	assert.Equal(t, "sudo", mach.SudoProgram.String())
+	assert.Equal(t, []string{"rsync"}, mach.RsyncCommand)
+	assert.Equal(t, []string{"-rcEx", "--mkpath", "--perms"}, mach.RsyncDefaultFlags,
+		"rsync must preserve permissions and must not resume partial transfers by default")
+	assert.Equal(t, []string{"nixos-generate-config"}, mach.HardwareConfig.Generate.Command)
+	assert.Equal(t, []string{"--show-hardware-config", "--no-filesystems"}, mach.HardwareConfig.Generate.Args)
+	assert.Equal(t, []string{"curl"}, mach.Bootstrap.Nix.CurlCommand)
+	assert.Equal(t, []string{"--fail", "-#", "-L"}, mach.Bootstrap.Nix.CurlDefaultFlags)
+	assert.Equal(t, []string{"install", "--no-confirm"}, mach.Bootstrap.Nix.Args)
+	assert.Equal(t, []string{"curl"}, mach.Bootstrap.Kexec.CurlCommand)
+	assert.Equal(t, []string{"--fail", "-#", "-L"}, mach.Bootstrap.Kexec.CurlDefaultFlags)
+	assert.Equal(t, []string{"tar"}, mach.Bootstrap.Kexec.TarCommand)
+}
+
+func TestInitKeepsExplicitMachinePolicy(t *testing.T) {
+	t.Parallel()
+
+	mach := &Machine{
+		SudoProgram:       "doas",
+		RsyncCommand:      []string{"rsync-wrapper", "--quiet"},
+		RsyncDefaultFlags: []string{},
+		HardwareConfig: attributes.HardwareConfig{
+			Generate: attributes.Generator{Command: []string{"nixos-facter"}, Args: []string{}},
+		},
+		Bootstrap: attributes.Bootstrap{
+			Nix:   attributes.NixConfig{Args: []string{}, CurlCommand: []string{"curl-wrapper"}},
+			Kexec: attributes.KexecConfig{TarCommand: []string{"bsdtar"}},
+		},
+	}
+	mach.Init("box", nil)
+
 	assert.Equal(t, "doas", mach.SudoProgram.String())
+	assert.Equal(t, []string{"rsync-wrapper", "--quiet"}, mach.RsyncCommand)
+	assert.Equal(t, []string{}, mach.RsyncDefaultFlags)
+	assert.Equal(t, []string{"nixos-facter"}, mach.HardwareConfig.Generate.Command)
+	assert.Equal(t, []string{}, mach.HardwareConfig.Generate.Args)
+	assert.Equal(t, []string{}, mach.Bootstrap.Nix.Args)
+	assert.Equal(t, []string{"curl-wrapper"}, mach.Bootstrap.Nix.CurlCommand)
+	assert.Equal(t, []string{"bsdtar"}, mach.Bootstrap.Kexec.TarCommand)
 }
 
 func TestInit_SetsXpath(t *testing.T) {
@@ -899,16 +925,15 @@ func TestInit_SetsXpath(t *testing.T) {
 	}
 
 	mach := &Machine{}
-	err := mach.Init("my-machine", parent)
+	mach.Init("my-machine", parent)
 
-	require.NoError(t, err)
 	assert.Equal(t, "fleet/my-flake/my-config/my-machine", mach.Xpath.String())
 }
 
 func TestInit_OverwritesExistingInternalState(t *testing.T) {
 	t.Parallel()
 
-	// Internal state is always recreated, even if already set (e.g. YAML unmarshal).
+	// Live initialization starts with fresh runtime state.
 	oldState := atomicpointer.New[State]()
 	oldState.Store(&State{ActiveSSH: SSHTypeBootstrap})
 
@@ -916,27 +941,6 @@ func TestInit_OverwritesExistingInternalState(t *testing.T) {
 		State: oldState,
 	}
 
-	err := mach.Init("m1", &attributes.Attributes{})
-
-	require.NoError(t, err)
+	mach.Init("m1", nil)
 	assert.NotSame(t, oldState, mach.State, "State should be replaced with fresh instance")
-}
-
-func TestInit_EmptyName(t *testing.T) {
-	t.Parallel()
-
-	parent := &attributes.Attributes{
-		Tags:  []string{"parent-tag"},
-		Xpath: xpath.New("fleet"),
-	}
-
-	mach := &Machine{}
-	err := mach.Init("", parent)
-
-	require.NoError(t, err)
-
-	assertion := assert.New(t)
-	assertion.Empty(mach.Name.String(), "name should be empty when not provided")
-	assertion.NotContains(mach.Tags, "", "empty string should not be added as tag")
-	assertion.Equal("fleet", mach.Xpath.String(), "xpath should inherit from parent when name is empty")
 }

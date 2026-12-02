@@ -74,7 +74,7 @@ func (w *Workflow) runPhase(
 
 	executionerConf := executioner.ExecutionerConf{
 		Ctx:            ctx,
-		Timeout:        w.conf.Flags.Timeout,
+		Timeout:        w.conf.Flags.Timeout.Duration(),
 		DryRun:         dryRun,
 		Xpath:          xpath,
 		Machine:        fleetLeaf.Machine,
@@ -83,9 +83,9 @@ func (w *Workflow) runPhase(
 		OnUpdateHook:   w.updateHook.Signal,
 		MaxOutputLines: w.conf.Flags.Tui.CommandOutputMaxLines,
 		Timeouts: executioner.ExecutionerTimeouts{
-			Disconnect:      w.conf.Flags.Runtime.DisconnectTimeout,
-			Reconnect:       w.conf.Flags.Runtime.ReconnectTimeout,
-			SSHReachability: w.conf.Flags.Runtime.SSHReachabilityTimeout,
+			Disconnect:      w.conf.Flags.Runtime.DisconnectTimeout.Duration(),
+			Reconnect:       w.conf.Flags.Runtime.ReconnectTimeout.Duration(),
+			SSHReachability: w.conf.Flags.Runtime.SSHReachabilityTimeout.Duration(),
 		},
 	}
 	exc := executioner.NewExecutioner(executionerConf)

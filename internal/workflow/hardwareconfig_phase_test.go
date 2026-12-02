@@ -39,7 +39,7 @@ func newHardwarePhaseMachine(t *testing.T, name, hardwarePath string) *machine.M
 	mach.SudoProgram = attributes.SudoProgram("sudo")
 	mach.Xpath = xpath.New("flake", "nixosConfigurations", "cfg", name)
 	mach.HardwareConfig.Path = hardwarePath
-	structdefault.Apply(&mach.Attributes)
+	structdefault.Apply(mach)
 
 	return mach
 }
@@ -55,7 +55,7 @@ func TestWorkflow_HardwareConfigPhase(t *testing.T) {
 	fake := testutil.NewFaker()
 
 	conf := &config.Config{
-		Flags:  flags.Flags{WorkflowFlags: flags.WorkflowFlags{DryRun: true}},
+		Flags:  flags.Flags{WorkflowOptions: flags.WorkflowOptions{DryRun: true}},
 		Phases: []phase.Phase{phase.Inspect, phase.HardwareConfig},
 		Fleet:  fake.Fleet(fake.Flake(fake.Installable(mach))),
 	}

@@ -1,0 +1,106 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const webClosureRef = ".#nixosConfigurations.web.config.system.build.toplevel"
+
+func TestClosureEvalSelectedInstallable(t *testing.T) {
+	t.Parallel()
+
+	root := nixTestProject(t)
+	name := "panix-closure-eval-" + filepath.Base(filepath.Dir(root))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "flake.nix"), []byte(fmt.Sprintf(`{
+  inputs.fixture.url = "path:./input";
+  outputs = { self, fixture }: {
+    nixosConfigurations.web.config.system.build.toplevel = builtins.derivation {
+      name = %q;
+      system = "unsupported-panix-test-system";
+      builder = "/nonexistent-panix-test-builder";
+    };
+  };
+}`, name)), 0o600))
+
+	stdout, stderr, err := runCLI(t, root, nil, "eval")
+	require.NoError(t, err, "%s\n%s", stdout, stderr)
+	assert.NoFileExists(t, filepath.Join(root, "flake.lock"))
+	assert.NoFileExists(t, filepath.Join(root, "unexpected-build"))
+
+	var rows []struct {
+		Installable string `json:"installable"`
+		DrvPath     string `json:"drv_path"`
+	}
+
+	require.NoError(t, json.Unmarshal(stdout, &rows), "eval stdout must be a closure array")
+	require.Len(t, rows, 1, "both selected web machines share an installable")
+	assert.Equal(t, webClosureRef, rows[0].Installable)
+
+	// Ask Nix for both paths without building, and check that eval left the output absent.
+	probe := exec.CommandContext(t.Context(), "nix", "eval", //nolint:gosec // Fixed local Nix and fixture arguments.
+		"--extra-experimental-features", "nix-command flakes", "--offline", "--no-write-lock-file",
+		"--option", "allow-import-from-derivation", "false",
+		"--json", "--apply", "x: { drv = x.drvPath; out = x.outPath; }", "--", webClosureRef)
+	probe.Dir = root
+	probe.Env = []string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR")}
+
+	var diagnostic bytes.Buffer
+
+	probe.Stderr = &diagnostic
+
+	paths, err := probe.Output()
+	require.NoError(t, err, "%s", diagnostic.String())
+
+	var expected struct {
+		DrvPath string `json:"drv"`
+		OutPath string `json:"out"`
+	}
+
+	require.NoError(t, json.Unmarshal(paths, &expected), "%s", paths)
+	require.NotEmpty(t, expected.DrvPath)
+	assert.Equal(t, expected.DrvPath, rows[0].DrvPath)
+	require.True(t, filepath.IsAbs(expected.OutPath), "expected an absolute output path, got %q", expected.OutPath)
+	_, err = os.Lstat(expected.OutPath)
+	assert.ErrorIs(t, err, os.ErrNotExist, "output %s must not be realized", expected.OutPath)
+}
+
+func TestClosureEvalRejectsImportFromDerivation(t *testing.T) {
+	t.Parallel()
+
+	root := nixTestProject(t)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "flake.nix"), []byte(`{
+  inputs.fixture.url = "path:./input";
+  nixConfig.allow-import-from-derivation = true;
+  outputs = { self, fixture }: {
+    nixosConfigurations.web.config.system.build.toplevel = import (builtins.derivation {
+      name = "panix-closure-eval-ifd";
+      system = "unsupported-panix-test-system";
+      builder = "/nonexistent-panix-test-builder";
+    });
+  };
+}`), 0o600))
+
+	// Simulate trusting the flake setting without reading or changing the user's trust.
+	dataHome := t.TempDir()
+	trustDir := filepath.Join(dataHome, "nix")
+	require.NoError(t, os.Mkdir(trustDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(trustDir, "trusted-settings.json"),
+		[]byte(`{"allow-import-from-derivation":{"true":true}}`), 0o600))
+
+	env := []string{"XDG_DATA_HOME=" + dataHome, "NIX_CONFIG=builders =\nsubstitute = false"}
+	stdout, stderr, err := runCLI(t, root, env, "eval")
+	require.Error(t, err, "%s\n%s", stdout, stderr)
+	assert.Contains(t, string(stderr), "'allow-import-from-derivation' is disabled")
+	assert.Empty(t, stdout)
+	assert.NoFileExists(t, filepath.Join(root, "flake.lock"))
+	assert.NoFileExists(t, filepath.Join(root, "unexpected-build"))
+}

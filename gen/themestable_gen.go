@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"reflect"
 	"slices"
 
-	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
 )
 
@@ -38,10 +36,7 @@ func printTable() error {
 
 	modes := theme.BuiltinThemeModes()
 
-	defaultName, err := defaultThemeName()
-	if err != nil {
-		return err
-	}
+	defaultName := theme.DefaultName
 
 	if _, err := fmt.Fprintf(out, "| `%s` | %s (default) |\n", defaultName, modes[defaultName]); err != nil {
 		return err
@@ -58,21 +53,4 @@ func printTable() error {
 	}
 
 	return nil
-}
-
-// defaultThemeName reports the theme selected when none is configured, read
-// from the kong default declared on the Tui.Theme flag so the name is defined
-// exactly once, on the flag.
-func defaultThemeName() (string, error) {
-	field, ok := reflect.TypeFor[flags.Tui]().FieldByName("Theme")
-	if !ok {
-		return "", fmt.Errorf("flags.Tui has no Theme field")
-	}
-
-	name := field.Tag.Get("default")
-	if name == "" {
-		return "", fmt.Errorf("Tui.Theme has no kong default")
-	}
-
-	return name, nil
 }

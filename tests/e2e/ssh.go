@@ -619,9 +619,9 @@ const (
 // one marker of its pair so the command string and the check share one naming
 // source.
 const (
-	// nixinstallSecretRemotePath mirrors the secret remote_path in panix.yml.
+	// nixinstallSecretRemotePath mirrors the secret remote_path in panix.nix.
 	nixinstallSecretRemotePath = "/etc/panix-e2e-secret-nixinstall" //nolint:gosec // remote path name, not a credential
-	// nixinstallSecretFixtureName is the committed fixture panix.yml
+	// nixinstallSecretFixtureName is the committed fixture panix.nix
 	// transfers; readSecretFixture is the single reader of its bytes.
 	nixinstallSecretFixtureName = "secret-nixinstall-fixture.txt"
 	// bootstrappingRootPath is the root Machine.MaybeBootstrappingPath
@@ -792,7 +792,7 @@ func verifySystemManagerNixInstall(keyPath string) error {
 }
 
 const (
-	// secretsRemoteRoot is where panix.yml transfers every secret fixture.
+	// secretsRemoteRoot is where panix.nix transfers the ISO VMs' secret fixtures.
 	// The path is persistent across reboots: during install the bootstrapping
 	// prefix writes it into the target root, so it reappears at the final path.
 	//nolint:gosec // not a credential: the shared destination root for fixtures
@@ -818,7 +818,7 @@ type e2eSecretExpectation struct {
 
 // readSecretFixture reads a committed secret fixture from testflakes: the
 // fixture file is the single source of truth for the transferred bytes, so
-// panix.yml ships exactly these and the verifiers assert exactly these.
+// panix.nix ships exactly these and the verifiers assert exactly these.
 func readSecretFixture(name string) (string, error) {
 	fixturePath := filepath.Join(findProjectRoot(), "tests", "e2e", "testflakes", name)
 
@@ -830,7 +830,7 @@ func readSecretFixture(name string) (string, error) {
 	return string(fixture), nil
 }
 
-// e2eSecretExpectations returns every secret panix.yml transfers. The
+// e2eSecretExpectations returns the secrets panix.nix transfers to the ISO VMs. The
 // local_path fixture content is read from the committed fixture so config and
 // verification share one source of truth.
 func e2eSecretExpectations() ([]e2eSecretExpectation, error) {
@@ -954,7 +954,7 @@ func secretVerifyTargets() []secretVerifyTarget {
 // the intentionally tampered secret: a mode mismatch forces a fresh staged
 // write, so its inode and mtime change while the content and repaired mode are
 // still verified.
-func verifySecretsConditionalSkip(configPath string, res *testResources) error {
+func verifySecretsConditionalSkip(config panixConfig, res *testResources) error {
 	printPhasef("Phase: Secrets conditional skip")
 
 	targets := secretVerifyTargets()
@@ -979,12 +979,8 @@ func verifySecretsConditionalSkip(configPath string, res *testResources) error {
 		fmt.Printf("  %s: broke %s to mode %s before the rerun\n", target.label, tamperedPath, tamperedSecretMode)
 	}
 
-	err := runPanixSecretsStepWithArgs("Run panix secrets (skip proof)", configPath,
+	err := runPanixStepWithArgs(panixSecretsSubcommand, "Run panix secrets (skip proof)", config,
 		[]string{"--tags", "test-vm,test-vm-kexec,test-vm-remote"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
 	)
 	if err != nil {
 		return err

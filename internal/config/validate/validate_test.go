@@ -1,7 +1,6 @@
 package validate
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,7 +16,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
-	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -154,10 +152,7 @@ func TestHumanizeTagMessage_URLorFile(t *testing.T) {
 }
 
 // buildFleetWithTypes builds a minimal Fleet containing one flake with one
-// installable per given output type. Each installable is Init'd so its Xpath
-// is populated (validateOutputTypes reads installable.Xpath for error
-// messages). This avoids touching the network — validateOutputTypes is a pure
-// function that only checks IsKnown() on the type key.
+// installable per given output type.
 func buildFleetWithTypes(t *testing.T, types ...string) *fleet.Fleet {
 	t.Helper()
 
@@ -749,80 +744,189 @@ func runBootstrapModeRulesCase(t *testing.T, preset installablepkg.Preset, wantE
 	}
 }
 
-// newBuildModeMachine returns a machine whose SSH client is initialized with
-// the given hostname. The machine is local iff hostname matches the local
-// host "local-host". An explicit hostname avoids the SSH config alias lookup.
-func newBuildModeMachine(t *testing.T, hostname string) *machine.Machine {
-	t.Helper()
-
-	machineI := &machine.Machine{}
-	machineI.SSH.Hostname = hostname
-	require.NoError(t, machineI.SSH.Init(hostname, "local-host", nixver.Info{}))
-
-	return machineI
+type buildOnValidationCase struct {
+	name               string
+	buildOn            string
+	builderHostname    string
+	localPeer          bool
+	localBootstrapPeer bool
+	disabled           bool
+	tag                string
+	wantError          string
 }
 
-// newBuildModeInstallable returns an installable in the given build mode
-// owning the machines in declaration order.
-func newBuildModeInstallable(buildMode nix.BuildMode, machines ...*machine.Machine) *installablepkg.Installable {
-	inst := &installablepkg.Installable{Nix: nix.NixConfig{BuildMode: buildMode}}
-	inst.Machines = atomicorderedmap.New[string, *machine.Machine]()
+func TestValidateBuildOnAfterFiltering(t *testing.T) {
+	t.Parallel()
 
-	for i, m := range machines {
-		inst.Machines.Set(fmt.Sprintf("machine-%d", i), m)
+	const (
+		builder     = "z-builder"
+		remoteHost  = "10.0.0.2"
+		localHost   = "local-test"
+		absentError = "must name a machine in this installable after filtering"
+	)
+
+	tests := []buildOnValidationCase{
+		{name: "omitted permits local peer", builderHostname: remoteHost, localPeer: true},
+		{name: "exact remote name with remote peer", buildOn: builder, builderHostname: remoteHost},
+		{name: "missing named machine", buildOn: "missing", builderHostname: remoteHost, localPeer: true, wantError: absentError},
+		{name: "SSH hostname is not a machine key", buildOn: remoteHost, builderHostname: remoteHost, wantError: absentError},
+		{name: "disabled builder", buildOn: builder, builderHostname: remoteHost, disabled: true, wantError: absentError},
+		{name: "filtered builder", buildOn: builder, builderHostname: remoteHost, tag: "app", wantError: absentError},
+		{name: "local builder", buildOn: builder, builderHostname: localHost, wantError: "requires a non-local SSH connection"},
+		{
+			name: "remote build rejects local peer", buildOn: builder, builderHostname: remoteHost, localPeer: true,
+			wantError: `cannot deploy to local peer "app"; omit build_on or split`,
+		},
+		{name: "filtered local peer is ignored", buildOn: builder, builderHostname: remoteHost, localPeer: true, tag: builder},
+		{
+			name: "remote build rejects local bootstrap SSH", buildOn: builder, builderHostname: remoteHost, localBootstrapPeer: true,
+			wantError: `cannot deploy to local peer "app" via bootstrap.ssh; omit build_on or split`,
+		},
+		{name: "filtered local bootstrap peer is ignored", buildOn: builder, builderHostname: remoteHost, localBootstrapPeer: true, tag: builder},
 	}
 
-	inst.Xpath = xpath.New("fleet", "test")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	return inst
+			runBuildOnValidationCase(t, tt, builder, localHost)
+		})
+	}
 }
 
-// TestValidateBuildMode_LocalModeExempt verifies local mode never checks
-// machines: it passes with none declared.
-func TestValidateBuildMode_LocalModeExempt(t *testing.T) {
-	t.Parallel()
+func runBuildOnValidationCase(t *testing.T, tt buildOnValidationCase, builder, localHost string) {
+	t.Helper()
 
-	inst := newBuildModeInstallable(nix.BuildModeLocal)
+	fleetConfig, out := newMachineValidationFleet(t)
+	out.BuildOn = tt.buildOn
 
-	assert.Empty(t, validateBuildMode(inst, "test.xpath", nil))
+	peerHostname := "10.0.0.1"
+	if tt.localPeer {
+		peerHostname = localHost
+	}
+
+	peer := addValidationMachine(out, "app", peerHostname, false)
+	if tt.localBootstrapPeer {
+		peer.Bootstrap.SSH.Hostname = localHost
+	}
+
+	addValidationMachine(out, builder, tt.builderHostname, tt.disabled)
+
+	err := validateFilteredBuilderFleet(t, fleetConfig, localHost, tt.tag)
+
+	if tt.wantError == "" {
+		require.NoError(t, err)
+
+		return
+	}
+
+	require.ErrorContains(t, err, tt.wantError)
+	assert.ErrorContains(t, err, `flake0/nixosConfigurations/cfg0: build_on "`+tt.buildOn+`"`)
 }
 
-// TestValidateBuildMode_RemoteNoMachinesRejected verifies remote mode
-// requires at least 1 machine.
-func TestValidateBuildMode_RemoteNoMachinesRejected(t *testing.T) {
-	t.Parallel()
+func validateFilteredBuilderFleet(t *testing.T, fleetConfig *fleet.Fleet, localHost, tag string) error {
+	t.Helper()
 
-	inst := newBuildModeInstallable(nix.BuildModeRemote)
+	var opts flags.Flags
 
-	assert.Equal(t,
-		[]string{"test.xpath: remote mode requires at least 1 machine"},
-		validateBuildMode(inst, "test.xpath", nil))
+	if tag != "" {
+		opts.Tags = []string{tag}
+	}
+
+	require.NoError(t, fleetConfig.Filter(opts))
+
+	for _, leaf := range fleetConfig.AllMachines() {
+		require.NoError(t, leaf.Machine.InitSSH(localHost, nixver.Info{}))
+	}
+
+	conf := &struct{ Fleet *fleet.Fleet }{Fleet: fleetConfig}
+
+	return ValidateStructTags(conf, fleetConfig, nil, flags.ValidateFlags{}, 0)
 }
 
-// TestValidateBuildMode_RemoteFirstMachineRemote verifies remote mode passes
-// when the pinned builder (first declared machine) is remote.
-func TestValidateBuildMode_RemoteFirstMachineRemote(t *testing.T) {
+func TestValidateMachineSafetyThroughFleet(t *testing.T) {
 	t.Parallel()
 
-	inst := newBuildModeInstallable(nix.BuildModeRemote,
-		newBuildModeMachine(t, "10.0.0.1"),
-		newBuildModeMachine(t, "10.0.0.2"))
+	tests := []struct {
+		name      string
+		bootstrap attributes.Bootstrap
+		secrets   []attributes.TransferSource
+		wantError string
+	}{
+		{
+			name:      "force bootstrap without consent",
+			bootstrap: attributes.Bootstrap{ForceBootstrap: true},
+			wantError: "allow_destructive_actions",
+		},
+		{
+			name:      "force kexec without force bootstrap",
+			bootstrap: attributes.Bootstrap{ForceBootstrapKexec: true, AllowDestructiveActions: true},
+			wantError: "force_bootstrap",
+		},
+		{
+			name:      "explicit consent",
+			bootstrap: attributes.Bootstrap{ForceBootstrap: true, AllowDestructiveActions: true},
+		},
+		{
+			name:      "secret with no source",
+			secrets:   []attributes.TransferSource{{RemotePath: "/etc/key"}},
+			wantError: "one of command or local_path is required",
+		},
+		{
+			name:      "relative secret destination",
+			secrets:   []attributes.TransferSource{{Command: "generate-key", RemotePath: "etc/key"}},
+			wantError: "must be an absolute path",
+		},
+		{
+			name:      "invalid file mode bits",
+			secrets:   []attributes.TransferSource{{Command: "generate-key", RemotePath: "/etc/key", Permissions: 0o10000}},
+			wantError: "permissions",
+		},
+	}
 
-	assert.Empty(t, validateBuildMode(inst, "test.xpath", nil))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fleetConfig, out := newMachineValidationFleet(t)
+			out.Machines.Set("app", &machine.Machine{Bootstrap: tt.bootstrap, Secrets: tt.secrets})
+
+			conf := &struct{ Fleet *fleet.Fleet }{Fleet: fleetConfig}
+			err := ValidateStructTags(conf, fleetConfig, nil, flags.ValidateFlags{}, 0)
+
+			if tt.wantError == "" {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.ErrorContains(t, err, tt.wantError)
+		})
+	}
 }
 
-// TestValidateBuildMode_RemoteFirstMachineLocalRejected verifies the pinned
-// builder must not be the local machine.
-func TestValidateBuildMode_RemoteFirstMachineLocalRejected(t *testing.T) {
-	t.Parallel()
+func newMachineValidationFleet(t *testing.T) (*fleet.Fleet, *installablepkg.Installable) {
+	t.Helper()
 
-	inst := newBuildModeInstallable(nix.BuildModeRemote,
-		newBuildModeMachine(t, "local-host"),
-		newBuildModeMachine(t, "10.0.0.2"))
+	fleetConfig := buildFleetWithTypes(t, "nixosConfigurations")
+	flakeV, _ := fleetConfig.Flakes.Get("flake0")
+	flakeV.Init("flake0", nil)
 
-	assert.Equal(t,
-		[]string{"test.xpath: remote mode requires the first machine to be remote (not local)"},
-		validateBuildMode(inst, "test.xpath", nil))
+	group, _ := flakeV.Installables.Get("nixosConfigurations")
+	out, _ := group.Get("cfg0")
+	out.Init("nixosConfigurations", "cfg0", &flakeV.Attributes, nil)
+	out.Machines = atomicorderedmap.New[string, *machine.Machine]()
+
+	return fleetConfig, out
+}
+
+func addValidationMachine(out *installablepkg.Installable, name, hostname string, disabled bool) *machine.Machine {
+	mach := &machine.Machine{Disabled: disabled}
+	mach.SSH.Hostname = hostname
+	mach.Init(name, &out.Attributes)
+	out.Machines.Set(name, mach)
+
+	return mach
 }
 
 // snapshotDirFixture mirrors the loader: flags.Snapshot is embedded, so its
@@ -935,7 +1039,7 @@ func TestValidateStructTags_CommandPrefixRejectsEmptyElement(t *testing.T) {
 			t.Parallel()
 
 			conf := &struct {
-				Nix nix.NixConfig `yaml:"nix"`
+				Nix nix.NixConfig
 			}{Nix: tt.nix}
 
 			validate := validator.New()

@@ -59,7 +59,7 @@ func newHookTestMachine(t *testing.T) *machine.Machine {
 
 	mach.SSH = *client
 	mach.Name = stringbyte.StringByte("my-machine")
-	structdefault.Apply(&mach.Attributes)
+	structdefault.Apply(mach)
 	mach.MetaInspect.Store(&machine.MetaInspect{
 		IsRoot:      true,
 		Generations: &machine.Generations{Current: 42, Available: []uint{41, 42}},

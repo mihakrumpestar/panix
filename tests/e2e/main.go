@@ -119,12 +119,12 @@ const (
 	debianNonixVMPort   = 10028
 )
 
-// e2eHardwareConfigPath mirrors the ISO VM machine's hardware_config.path in
-// panix.yml: a path on the machine running panix, not on the target.
-const e2eHardwareConfigPath = "/tmp/e2e-hardware-config.nix"
+// e2eHardwareConfigPath supplies the ISO VM's hardware_config.path in
+// panix.nix. Set by initDirs inside this checkout's cache, not on the target.
+var e2eHardwareConfigPath string
 
-// e2eKexecHardwareConfigPath mirrors the kexec machine's hardware_config.path
-// in panix.yml and lives inside the testflakes source tree: the flake imports
+// e2eKexecHardwareConfigPath supplies the kexec VM's hardware_config.path
+// in panix.nix and lives inside the testflakes source tree: the flake imports
 // it, and flakes cannot import absolute paths outside their source. Set by initDirs.
 var e2eKexecHardwareConfigPath string
 
@@ -145,17 +145,6 @@ func main() {
 		_ = writeBadgeSVG(false)
 
 		failAndExit(err)
-	}
-}
-
-func killStaleQEMU() {
-	_ = exec.CommandContext(context.Background(), "pkill", "-f", "qemu-system-x86_64").Run()
-}
-
-func cleanupFifos() {
-	matches, _ := filepath.Glob(filepath.Join(logDirPath, "*-serial.fifo"))
-	for _, m := range matches {
-		_ = os.Remove(m)
 	}
 }
 
@@ -183,8 +172,6 @@ func cleanupGeneratedHardwareConfigs() {
 func run() error {
 	testStart = time.Now()
 
-	killStaleQEMU()
-
 	cacheServer, err := startNixCacheServer()
 	if err != nil {
 		return err
@@ -202,24 +189,22 @@ func run() error {
 		return err
 	}
 
-	projectRoot := findProjectRoot()
-	configPath := projectRoot + "/tests/e2e/panix.yml"
-
 	res, err := phase0Setup()
 	if err != nil {
 		return err
 	}
 
-	vms, err := startTestVMs(res)
+	vms := &testVMs{}
+	defer vms.kill()
+
+	err = startTestVMs(vms, res)
 	if err != nil {
 		return err
 	}
 
-	defer vms.kill()
-	defer cleanupFifos()
 	defer cleanupGeneratedHardwareConfigs()
 
-	err = runDeployPhases(configPath, res)
+	err = runDeployPhases(res)
 	if err != nil {
 		return err
 	}
@@ -231,16 +216,35 @@ func run() error {
 	return nil
 }
 
-func runDeployPhases(configPath string, res *testResources) error {
-	if phaseFlag == phaseBootstrap || phaseFlag == phaseAll {
-		err := runBootstrapPhase(configPath, res)
-		if err != nil {
-			return err
-		}
+func runDeployPhases(res *testResources) error {
+	inputs := panixFixtureInputs{
+		Scope:                   testScopeFlag,
+		E2EDir:                  filepath.Join(findProjectRoot(), "tests", "e2e"),
+		KeyPath:                 res.keyPath,
+		KexecInstallerPath:      res.kexecInstallerPath,
+		NixInstallerPath:        res.nixInstallerPath,
+		ISOHardwareConfigPath:   e2eHardwareConfigPath,
+		KexecHardwareConfigPath: e2eKexecHardwareConfigPath,
 	}
 
-	if phaseFlag == phaseDeploy || phaseFlag == phaseAll {
-		err := runDeployPhase(configPath, res)
+	phases := []struct {
+		phase deployPhase
+		run   func(panixConfig, *testResources) error
+	}{
+		{phaseBootstrap, runBootstrapPhase},
+		{phaseDeploy, runDeployPhase},
+	}
+
+	for _, step := range phases {
+		if phaseFlag != phaseAll && phaseFlag != step.phase {
+			continue
+		}
+
+		inputs.Phase = step.phase
+
+		err := withPanixConfig(inputs, func(config panixConfig) error {
+			return step.run(config, res)
+		})
 		if err != nil {
 			return err
 		}
@@ -249,7 +253,7 @@ func runDeployPhases(configPath string, res *testResources) error {
 	return nil
 }
 
-func runBootstrapPhase(configPath string, res *testResources) error {
+func runBootstrapPhase(config panixConfig, res *testResources) error {
 	printPhasef("Phase: Bootstrap deploy")
 
 	// Hardware configs are written LOCALLY during this phase: drop stale files
@@ -257,12 +261,7 @@ func runBootstrapPhase(configPath string, res *testResources) error {
 	_ = os.Remove(e2eHardwareConfigPath)
 	_ = os.Remove(e2eKexecHardwareConfigPath)
 
-	err := runPanixDeployStep("Run panix deploy", configPath,
-		"PANIX_TEST_MODE=bootstrap",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
+	err := runPanixDeployStep("Run panix deploy", config, nil)
 	if err != nil {
 		return err
 	}
@@ -271,18 +270,16 @@ func runBootstrapPhase(configPath string, res *testResources) error {
 }
 
 // runDeployPhase runs the deploy steps selected by --deploy-type. Local-only
-// fixtures (everything but the nixosConfigurations step) are rendered in
-// panix.yml only when PANIX_TEST_SCOPE includes local (`{{ if and $isLocal ... }}`),
-// so their tags match no installable in remote scope and the deploy would fail
-// the empty fleet filter. One localOnly guard in this dispatch loop skips every
-// such step there, rather than duplicating the check in each step.
-func runDeployPhase(configPath string, res *testResources) error {
+// fixtures (everything but the nixosConfigurations step) are defined in
+// panix.nix only when the test scope includes local. One localOnly guard
+// skips them in remote scope, where their tags would match no installable.
+func runDeployPhase(config panixConfig, res *testResources) error {
 	deploys := []struct {
 		typ deployType
 		// localOnly marks steps whose installables exist only when the test
-		// scope includes local (see the panix.yml template gates).
+		// scope includes local (see the panix.nix fixture gates).
 		localOnly bool
-		fn        func(string, *testResources) error
+		fn        func(panixConfig, *testResources) error
 	}{
 		{deployNixos, false, runDeployNixOS},
 		{deployHome, true, runDeployHome},
@@ -304,7 +301,7 @@ func runDeployPhase(configPath string, res *testResources) error {
 			continue
 		}
 
-		err := deploy.fn(configPath, res)
+		err := deploy.fn(config, res)
 		if err != nil {
 			return err
 		}
@@ -312,7 +309,7 @@ func runDeployPhase(configPath string, res *testResources) error {
 		// Auto-rollback needs the fresh known-good generation from the
 		// NixOS deploy, so run it immediately after.
 		if deploy.typ == deployNixos && testScopeFlag.local() {
-			err = runDeployAutoRollback(configPath, res)
+			err = runDeployAutoRollback(config, res)
 			if err != nil {
 				return err
 			}
@@ -322,17 +319,13 @@ func runDeployPhase(configPath string, res *testResources) error {
 	return nil
 }
 
-func runDeployNixOS(configPath string, res *testResources) error {
+func runDeployNixOS(config panixConfig, res *testResources) error {
 	printPhasef("Phase: Deploy NixOS")
 
-	err := runPanixDeployStepWithArgs("Run panix deploy (nixos)", configPath,
+	err := runPanixDeployStep("Run panix deploy (nixos)", config,
 		// Explicit attribute tags instead of the broad "nixosConfigurations"
 		// type tag: test-vm-failing is deployed only by the auto-rollback test.
 		[]string{"--tags", "test-vm,test-vm-kexec,test-vm-remote"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
 	)
 	if err != nil {
 		return err
@@ -343,13 +336,13 @@ func runDeployNixOS(configPath string, res *testResources) error {
 		return err
 	}
 
-	return verifySecretsConditionalSkip(configPath, res)
+	return verifySecretsConditionalSkip(config, res)
 }
 
 // runDeployAutoRollback deploys the always-failing test-vm-failing config
-// (auto_rollback: true) after the regular NixOS deploy has left a known-good
+// (auto_rollback = true) after the regular NixOS deploy has left a known-good
 // generation, expecting activation to fail and the previous closure restored.
-func runDeployAutoRollback(configPath string, res *testResources) error {
+func runDeployAutoRollback(config panixConfig, res *testResources) error {
 	printPhasef("Phase: Deploy NixOS with auto-rollback")
 
 	keyPath := res.keyPath
@@ -366,27 +359,26 @@ func runDeployAutoRollback(configPath string, res *testResources) error {
 
 	fmt.Printf("  before: closure=%s generation=%d\n", closureBefore, genBefore)
 
-	err = runPanixDeployWithArgs(configPath,
-		[]string{"--tags", "test-vm-failing"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
+	outputPath := filepath.Join(logDirPath, "panix-auto-rollback-output.log")
+
+	err = runPanixDeployToLog(config, []string{"--tags", "test-vm-failing"}, outputPath)
 	if err == nil {
-		return errors.New("expected auto-rollback deploy to fail")
+		return errors.Errorf("expected auto-rollback deploy to fail; see %s", outputPath)
 	}
 
-	fmt.Printf("  forced-failure deploy failed as expected: %v\n", err)
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() <= 0 {
+		return errors.Wrapf(err, "unexpected auto-rollback command failure; see %s", outputPath)
+	}
 
 	closureAfter, err := readSystemProfileClosure(keyPath)
 	if err != nil {
-		return errors.Wrap(err, "read system closure after rollback")
+		return errors.Wrapf(err, "read system closure after rollback; see %s", outputPath)
 	}
 
 	genAfter, err := readSystemProfileGeneration(keyPath)
 	if err != nil {
-		return errors.Wrap(err, "read system generation after rollback")
+		return errors.Wrapf(err, "read system generation after rollback; see %s", outputPath)
 	}
 
 	fmt.Printf("  after: closure=%s generation=%d\n", closureAfter, genAfter)
@@ -395,26 +387,22 @@ func runDeployAutoRollback(configPath string, res *testResources) error {
 	// (activation ran and mutated the profile before failing, rather than
 	// failing at build).
 	if closureAfter != closureBefore {
-		return errors.Errorf("expected rollback to restore closure %s, got %s", closureBefore, closureAfter)
+		return errors.Errorf("expected rollback to restore closure %s, got %s; see %s", closureBefore, closureAfter, outputPath)
 	}
 
 	if genAfter <= genBefore {
-		return errors.Errorf("expected generation to advance (activation ran), before=%d after=%d", genBefore, genAfter)
+		return errors.Errorf("expected generation to advance (activation ran), before=%d after=%d; see %s", genBefore, genAfter, outputPath)
 	}
+
+	fmt.Printf("  ✓ Rollback verified after intentional activation failure (details: %s)\n", outputPath)
 
 	return nil
 }
 
-func runDeployHome(configPath string, res *testResources) error {
+func runDeployHome(config panixConfig, res *testResources) error {
 	printPhasef("Phase: Deploy home-manager")
 
-	err := runPanixDeployStepWithArgs("Run panix deploy (home-manager)", configPath,
-		[]string{"--tags", "homeConfigurations"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
+	err := runPanixDeployStep("Run panix deploy (home-manager)", config, []string{"--tags", "homeConfigurations"})
 	if err != nil {
 		return err
 	}
@@ -422,16 +410,10 @@ func runDeployHome(configPath string, res *testResources) error {
 	return verifyHomeManager(res.keyPath)
 }
 
-func runDeployPackages(configPath string, res *testResources) error {
+func runDeployPackages(config panixConfig, res *testResources) error {
 	printPhasef("Phase: Deploy packages")
 
-	err := runPanixDeployStepWithArgs("Run panix deploy (packages)", configPath,
-		[]string{"--tags", "packages"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
+	err := runPanixDeployStep("Run panix deploy (packages)", config, []string{"--tags", "packages"})
 	if err != nil {
 		return err
 	}
@@ -439,16 +421,10 @@ func runDeployPackages(configPath string, res *testResources) error {
 	return verifyPackages(res.keyPath)
 }
 
-func runDeployMaid(configPath string, res *testResources) error {
+func runDeployMaid(config panixConfig, res *testResources) error {
 	printPhasef("Phase: Deploy maid")
 
-	err := runPanixDeployStepWithArgs("Run panix deploy (maid)", configPath,
-		[]string{"--tags", "maidConfigurations"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
+	err := runPanixDeployStep("Run panix deploy (maid)", config, []string{"--tags", "maidConfigurations"})
 	if err != nil {
 		return err
 	}
@@ -456,18 +432,14 @@ func runDeployMaid(configPath string, res *testResources) error {
 	return verifyMaidPackages(res.keyPath)
 }
 
-func runDeploySystemManager(configPath string, res *testResources) error {
+func runDeploySystemManager(config panixConfig, res *testResources) error {
 	printPhasef("Phase: Deploy system-manager")
 
-	err := runPanixDeployStepWithArgs("Run panix deploy (system-manager)", configPath,
+	err := runPanixDeployStep("Run panix deploy (system-manager)", config,
 		// Explicit attribute tag instead of the broad "systemConfigs" type
 		// tag: test-system-manager-nixinstall is deployed only by the
 		// nix-install bootstrap test.
 		[]string{"--tags", "test-system-manager"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
 	)
 	if err != nil {
 		return err
@@ -486,7 +458,7 @@ func runDeploySystemManager(configPath string, res *testResources) error {
 // and proof (nix runs, system-manager active, closure in the store, OS secret
 // on the live root without a bootstrapping-root redirect) bracket the deploy
 // so the scenario cannot pass without the bootstrap step.
-func runDeploySystemManagerNixInstall(configPath string, res *testResources) error {
+func runDeploySystemManagerNixInstall(config panixConfig, res *testResources) error {
 	printPhasef("Phase: Deploy system-manager (nix-install bootstrap)")
 
 	err := verifyNixAbsent(debianNonixVMPort, res.keyPath)
@@ -494,12 +466,8 @@ func runDeploySystemManagerNixInstall(configPath string, res *testResources) err
 		return err
 	}
 
-	err = runPanixDeployStepWithArgs("Run panix deploy (system-manager nix-install bootstrap)", configPath,
+	err = runPanixDeployStep("Run panix deploy (system-manager nix-install bootstrap)", config,
 		[]string{"--tags", "test-system-manager-nixinstall"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
 	)
 	if err != nil {
 		return err
@@ -850,31 +818,22 @@ type testVMs struct {
 	debianNonixVM *qemuVM
 }
 
-func startTestVMs(res *testResources) (*testVMs, error) {
-	vms := &testVMs{}
-
-	var err error
-
+func startTestVMs(vms *testVMs, res *testResources) error {
 	if testScopeFlag.local() {
-		err = startLocalVMs(vms, res)
+		err := startLocalVMs(vms, res)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 
 	if testScopeFlag.remote() {
-		err = startRemoteVMs(vms, res)
+		err := startRemoteVMs(vms, res)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 
-	err = waitForAllSSH(res.keyPath)
-	if err != nil {
-		return nil, err
-	}
-
-	return vms, nil
+	return waitForAllSSH(res.keyPath)
 }
 
 func startLocalVMs(vms *testVMs, res *testResources) error {
@@ -893,8 +852,6 @@ func startLocalVMs(vms *testVMs, res *testResources) error {
 		"-cdrom", res.cloudInitSeed,
 	)
 	if err != nil {
-		vms.kill()
-
 		return err
 	}
 
@@ -903,8 +860,6 @@ func startLocalVMs(vms *testVMs, res *testResources) error {
 		"-cdrom", res.cloudInitSeedNix,
 	)
 	if err != nil {
-		vms.kill()
-
 		return err
 	}
 
@@ -916,8 +871,6 @@ func startLocalVMs(vms *testVMs, res *testResources) error {
 		"-cdrom", res.cloudInitSeedNonix,
 	)
 	if err != nil {
-		vms.kill()
-
 		return err
 	}
 
@@ -932,8 +885,6 @@ func startRemoteVMs(vms *testVMs, res *testResources) error {
 		"-cdrom", res.installerISOPath,
 	)
 	if err != nil {
-		vms.kill()
-
 		return err
 	}
 
@@ -942,8 +893,6 @@ func startRemoteVMs(vms *testVMs, res *testResources) error {
 		"-cdrom", res.cloudInitSeedRemote,
 	)
 	if err != nil {
-		vms.kill()
-
 		return err
 	}
 
@@ -1087,42 +1036,21 @@ func simpleStep(name string, fn func() error) error {
 	return nil
 }
 
-func runPanixDeployStep(name, configPath string, envVars ...string) error {
-	return runPanixDeployStepWithArgs(name, configPath, nil, envVars...)
+func runPanixDeployStep(name string, config panixConfig, extraArgs []string) error {
+	return runPanixStepWithArgs(panixDeploySubcommand, name, config, extraArgs)
 }
 
-func runPanixDeployStepWithArgs(name, configPath string, extraArgs []string, envVars ...string) error {
-	return runPanixStepWithArgs(panixDeploySubcommand, name, configPath, extraArgs, envVars...)
-}
-
-// runPanixSecretsStepWithArgs runs the Inspect+Secrets-only subcommand in the
-// same step/elapsed style as the deploy steps.
-func runPanixSecretsStepWithArgs(name, configPath string, extraArgs []string, envVars ...string) error {
-	return runPanixStepWithArgs(panixSecretsSubcommand, name, configPath, extraArgs, envVars...)
-}
-
-func runPanixStepWithArgs(subcommand, name, configPath string, extraArgs []string, envVars ...string) error {
+func runPanixStepWithArgs(subcommand, name string, config panixConfig, extraArgs []string) error {
 	start := time.Now()
 
 	fmt.Printf("  → %s\n", name)
 
-	var err error
-	if subcommand == panixSecretsSubcommand {
-		err = runPanixSecretsWithArgs(configPath, extraArgs, envVars...)
-	} else {
-		err = runPanixDeployWithArgs(configPath, extraArgs, envVars...)
-	}
-
+	err := runPanixCommandWithArgs(subcommand, config, extraArgs)
 	elapsed := formatElapsed(time.Since(start))
 
 	if err != nil {
-		mode := envValue(envVars, "PANIX_TEST_MODE")
-		if mode == "" {
-			mode = "default"
-		}
-
 		fmt.Printf("  ✗ %s  FAILED (%s): %s\n", name, elapsed, err)
-		fmt.Printf("    see logs in: %s/panix-%s.*.log\n", logDirPath, mode)
+		fmt.Printf("    see logs in: %s/panix-%s.*.log\n", logDirPath, config.phase)
 
 		return err
 	}

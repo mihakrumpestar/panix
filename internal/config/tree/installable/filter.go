@@ -11,12 +11,16 @@ import (
 // Filter removes machines from this installable that are disabled or don't
 // match the requested tags.
 func (i *Installable) Filter(flags flags.Flags) {
-	i.Machines.DeleteFunc(func(name string, machineI *machine.Machine) bool {
-		if machineI == nil || machineI.Disabled || !machineContainsTags(machineI.Tags, flags.Tags) {
-			log.Debug().Bool("machine == nil", machineI == nil).
-				Bool("disabled", machineI != nil && machineI.Disabled).
-				Strs("machine.Tags", machineI.Tags).
-				Msgf("deleting machine %s", machineI.Name)
+	i.Machines.DeleteFunc(func(name string, mach *machine.Machine) bool {
+		if mach == nil {
+			return true
+		}
+
+		if mach.Disabled || !machineMatchesTags(mach, flags.Tags) {
+			log.Debug().Bool("disabled", mach.Disabled).
+				Strs("tags", mach.Tags).
+				Strs("implicit_tags", mach.ImplicitTags).
+				Msgf("deleting machine %s", name)
 
 			return true
 		}
@@ -27,13 +31,13 @@ func (i *Installable) Filter(flags flags.Flags) {
 
 // Helpers
 
-func machineContainsTags(tags, filterTags []string) bool {
+func machineMatchesTags(mach *machine.Machine, filterTags []string) bool {
 	if len(filterTags) == 0 {
 		return true
 	}
 
 	for _, filterTag := range filterTags {
-		if slices.Contains(tags, filterTag) {
+		if slices.Contains(mach.ImplicitTags, filterTag) || slices.Contains(mach.Tags, filterTag) {
 			return true
 		}
 	}

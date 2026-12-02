@@ -16,20 +16,20 @@ import (
 var commandEpoch atomic.Uint64
 
 type CommandLog struct {
-	Description     string          `yaml:"-" json:"description,omitempty"`
-	StatusIfRunning string          `yaml:"-" json:"-"`
-	StatusIfFailed  string          `yaml:"-" json:"-"`
-	Command         *buffer.LineBuf `yaml:"-" json:"command,omitempty"`
+	Description     string          `json:"description,omitempty"`
+	StatusIfRunning string          `json:"-"`
+	StatusIfFailed  string          `json:"-"`
+	Command         *buffer.LineBuf `json:"command,omitempty"`
 
-	Output         *buffer.LinesBufVer                    `yaml:"-" json:"output"`
-	TimeAndState   *atomictimeandstate.AtomicTimeAndState `yaml:"-" json:"time_and_state,omitempty"`
-	PendingNewline bool                                   `yaml:"-" json:"-"`
-	CarriageReturn bool                                   `yaml:"-" json:"-"` // cursor at column 0 after trailing \r
+	Output         *buffer.LinesBufVer                    `json:"output"`
+	TimeAndState   *atomictimeandstate.AtomicTimeAndState `json:"time_and_state,omitempty"`
+	PendingNewline bool                                   `json:"-"`
+	CarriageReturn bool                                   `json:"-"` // cursor at column 0 after trailing \r
 
-	Xpath       xpath.Xpath `yaml:"-" json:"xpath,omitzero"`
-	LabelXpath  xpath.Xpath `yaml:"-" json:"-"`
-	OutputXpath xpath.Xpath `yaml:"-" json:"-"`
-	ErrorXpath  xpath.Xpath `yaml:"-" json:"-"`
+	Xpath       xpath.Xpath `json:"xpath,omitzero"`
+	LabelXpath  xpath.Xpath `json:"-"`
+	OutputXpath xpath.Xpath `json:"-"`
+	ErrorXpath  xpath.Xpath `json:"-"`
 
 	epoch uint64
 }

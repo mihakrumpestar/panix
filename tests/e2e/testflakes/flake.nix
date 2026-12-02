@@ -17,9 +17,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    # nix-maid has no flake inputs of its own; it receives nixpkgs via its
-    # functor argument (nix-maid pkgs { ... }), so no "follows" override.
-    nix-maid.url = "github:viperML/nix-maid";
+    nix-maid.url = "git+https://codeberg.org/viperML/nix-maid";
 
     system-manager = {
       url = "github:numtide/system-manager";
@@ -107,6 +105,7 @@
             # activations (e.g. nix-maid's sd-switch) on the Debian-nix VM.
             # Without it there is no /run/user/<uid>/bus socket to connect to.
             "dbus-user-session"
+            "xz-utils"
           ];
           pkgLines = lib.concatMapStrings (p: "  - ${p}\n") packages;
 
@@ -114,7 +113,16 @@
           # (shutdown=true). Runtime seeds boot against already-baked images
           # where everything is pre-configured: they only need meta-data
           # (hostname/instance-id) with a minimal user-data.
-          nixInstallCmd = lib.optionalString withNix "  - curl -sSfL https://install.determinate.systems/nix | sh -s -- install --no-confirm\n";
+          # nix-maid runs nixpkgs' upstream nix-store during activation. Use
+          # the same Nix release for the guest so both read the same config.
+          nixInstallCmd = lib.optionalString withNix (
+            lib.concatStrings [
+              "  - |\n"
+              "    set -eu\n"
+              "    curl -fsSL https://releases.nixos.org/nix/nix-${pkgs.nix.version}/install -o /run/panix-e2e-install-nix\n"
+              "    HOME=/root NIX_EXTRA_CONF='extra-experimental-features = nix-command flakes' sh /run/panix-e2e-install-nix --daemon --yes --no-channel-add\n"
+            ]
+          );
           shutdownCmd = lib.optionalString shutdown "  - shutdown -h now\n";
           createUserCmd = lib.optionalString createUser (
             lib.concatStrings [
@@ -255,11 +263,9 @@
 
       # system-manager config for non-NixOS Linux (the Debian VMs).
       # Manages system-level packages and /etc files via systemd.
-      # NOTE: Do NOT include nix.settings here: both Debian VMs end up with
-      # /etc/nix/nix.conf from the nix-installer (baked at image bake time on
-      # debian-nix-vm, installed by the panix bootstrap on debian-nonix-vm),
-      # and system-manager will log a non-fatal (but confusing) warning if it
-      # tries to manage it.
+      # Don't set nix.settings here: both Debian guests already have
+      # /etc/nix/nix.conf from their installers, which system-manager should
+      # not replace.
       systemConfigs.test-system-manager = systemManagerConfig;
 
       # Same system-manager config, separate output for the nix-install
@@ -319,31 +325,21 @@
             ];
           }).config.system.build.kexecInstallerTarball;
 
-        # Pinned nix-installer binary for the air-gapped nix-install
+        # Locked nix-installer release binary for the air-gapped nix-install
         # bootstrap scenario (systemConfigs.test-system-manager-nixinstall):
         # panix transfers it to the target as a local path (rsync), so the
         # deploy never downloads anything. The self-contained binary embeds
         # the Nix closure it installs, so the offline install works.
-        # NOTE: The URL points to "latest"; when a release lands the hashes
-        # change and this will need updating. The fixed-output derivation
-        # failure reports the new hash (or prefetch each asset directly:
-        # `nix store prefetch-file --json --hash-type sha256 <asset-url>`).
-        # Per-asset sha256 digests from the GitHub release, converted to SRI.
+        # task update refreshes the release tag and published hashes together.
         nix-installer =
           let
+            release = lib.importJSON ./nix-installer.lock.json;
             hostPlatform = pkgs.stdenv.hostPlatform.system;
-            hashes = {
-              x86_64-linux = "sha256-Iu0U7hsk0QDTiPH8JF4wYr1ZgkM9FZz/pt7DTA6xXas=";
-              aarch64-linux = "sha256-r2UmroyBZU+JWzooYvZkhH8NPD+3v+w+b/KVnVNzj80=";
-            };
-            # Release assets are named nix-installer-<system>; only the host
-            # arch is supported because the e2e VMs run on the host arch.
-            hash =
-              hashes.${hostPlatform}
-                or (throw "nix-installer pin: unsupported platform ${hostPlatform}, expected x86_64-linux or aarch64-linux");
             src = pkgs.fetchurl {
-              url = "https://github.com/DeterminateSystems/nix-installer/releases/latest/download/nix-installer-${hostPlatform}";
-              inherit hash;
+              url = "https://github.com/DeterminateSystems/nix-installer/releases/download/${release.version}/nix-installer-${hostPlatform}";
+              sha256 =
+                release.hashes.${hostPlatform}
+                  or (throw "nix-installer: unsupported platform ${hostPlatform}, expected x86_64-linux or aarch64-linux");
             };
           in
           # fetchurl files are read-only (444); install mode 755 so the
@@ -352,14 +348,18 @@
             install -Dm755 ${src} $out
           '';
 
-        # Debian 12 cloud image (qcow2), used as base for Debian VMs.
-        # NOTE: The URL points to "latest"; when Debian bumps the point release
-        # the hash will change and this will need updating. The fixed-output
-        # derivation failure reports the new hash.
-        debian-cloud-image = pkgs.fetchurl {
-          url = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-amd64.qcow2";
-          hash = "sha256-skKsovbdL7pyyFbt8dmw33KpzQk1YFNRQvHpycgSj4A=";
-        };
+        # Pin a dated Bookworm image. Verify the image against the dated
+        # release's SHA512SUMS before updating the version and hash together.
+        debian-cloud-image =
+          let
+            version = "20261117-2665";
+            image = "debian-12-generic-amd64";
+          in
+          pkgs.fetchurl {
+            name = "${image}.qcow2";
+            url = "https://cloud.debian.org/images/cloud/bookworm/${version}/${image}-${version}.qcow2";
+            hash = "sha256-M1EFr/bjNaVhlAziUidEn85agMKwxSAE9hfOL2jbGdw=";
+          };
 
         # Cloud-init NoCloud seed ISOs, built via genisoimage (pkgs.cdrkit).
         # Each produces a store path that IS the ISO file, usable directly as

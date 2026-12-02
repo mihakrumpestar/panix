@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"sync"
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/phase"
@@ -15,7 +16,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/workflow/rollback"
 	"github.com/mihakrumpestar/panix/internal/workflow/secrets"
 	"github.com/mihakrumpestar/panix/internal/workflow/transfer"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/hook"
 	"github.com/mihakrumpestar/panix/pkg/onceasync"
 	"github.com/mihakrumpestar/panix/pkg/pool"
@@ -33,9 +33,11 @@ type Workflow struct {
 	updateHook *hook.Hook
 	done       chan struct{}
 
-	handlers     map[phase.Phase]phasehandler.Handler
-	onceRegistry *atomicorderedmap.AtomicOrderedMap[string, *onceasync.OnceAsync]
-	groupCtx     context.Context
+	handlers map[phase.Phase]phasehandler.Handler
+	groupCtx context.Context
+
+	onceRegistryMu sync.Mutex
+	onceRegistry   map[string]*onceasync.OnceAsync
 }
 
 type WorkflowState struct {
@@ -80,7 +82,7 @@ func NewWorkflow(ctx context.Context, conf *config.Config) (*Workflow, error) {
 				NixFlavor:        conf.Nix.GetFlavor(),
 			},
 		},
-		onceRegistry: atomicorderedmap.New[string, *onceasync.OnceAsync](),
+		onceRegistry: make(map[string]*onceasync.OnceAsync),
 	}
 
 	return workflow, nil

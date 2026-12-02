@@ -2,8 +2,7 @@
 // tags, so a built-in default is written once next to the field it belongs to.
 //
 // A list default is a bracket list, for example
-// `default:"[--no-link, --print-out-paths]"`. The same tag feeds the generated
-// JSON schema (pkg/yamlschema), so a default is never repeated elsewhere.
+// `default:"[--no-link, --print-out-paths]"`.
 package structdefault
 
 import (
@@ -21,9 +20,8 @@ const valueTag = "default"
 
 // Apply fills every unset string-slice field reachable from dst that declares a
 // `default` tag. Only a nil slice takes the default, because an explicit [] is a
-// value the operator chose. Apply runs after inheritance is merged, so a
-// configured or inherited value always wins. Only configuration packages are
-// walked, through struct fields only: no config block sits behind a pointer.
+// value the operator chose. Only configuration packages are walked, through
+// struct fields only: no config block sits behind a pointer.
 func Apply(dst any) {
 	value := reflect.ValueOf(dst)
 

@@ -9,23 +9,24 @@ Force Panix to bootstrap over an already running NixOS system, wiping and reinst
 
 The flags plug into the regular [bootstrap flow](/guides/bootstrap/); kexec settings follow [Kexec](/guides/bootstrap/kexec/) and connection details follow [Bootstrap SSH](/guides/bootstrap/ssh/).
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
+In the installable:
 
-```yaml
-machines:
-  existing-nixos:
-    ssh:
-      hostname: 192.168.1.100
-    bootstrap:
-      allow_destructive_actions: true    # Required for force_bootstrap
-      force_bootstrap: true              # Force bootstrap even if NixOS detected
-      force_bootstrap_kexec: true        # Use kexec to boot into installer first
-      kexec:
-        ssh_port: 22                     # SSH port for kexec installer (default: 22)
+```nix
+{
+  machines.existing-nixos = {
+    ssh.hostname = "192.0.2.100";
+    bootstrap = {
+      allow_destructive_actions = true; # Required for force_bootstrap.
+      force_bootstrap = true;
+      force_bootstrap_kexec = true;
+      kexec.ssh_port = 22;
+    };
+  };
+}
 ```
 
 :::caution
-This is highly experimental and has not yet been successful.
+This is highly experimental and has not yet been successful when testing. Please open a PR if you make it work or have a need for this.
 :::
 
 ## Options

@@ -143,8 +143,8 @@ func validatePhasesValidCases() []validatePhasesValidCase {
 		},
 		{
 			"out of order input reordered",
-			[]Phase{Activate, Inspect}, nil,
-			[]Phase{Inspect, Activate},
+			[]Phase{Activate, Transfer, Inspect, Build}, nil,
+			[]Phase{Inspect, Build, Transfer, Activate},
 		},
 		{
 			"single valid first phase",
@@ -170,8 +170,23 @@ func validatePhasesValidCases() []validatePhasesValidCase {
 		},
 		{
 			"skipping non-present phases",
-			[]Phase{Inspect, Activate}, []Phase{Bootstrap},
-			[]Phase{Inspect, Activate},
+			[]Phase{Inspect}, []Phase{Build, Transfer},
+			[]Phase{Inspect},
+		},
+		{
+			"secrets without build",
+			[]Phase{Inspect, Secrets}, []Phase{Build, Transfer},
+			[]Phase{Inspect, Secrets},
+		},
+		{
+			"rollback without build",
+			[]Phase{Inspect, Rollback}, []Phase{Build, Transfer},
+			[]Phase{Inspect, Rollback},
+		},
+		{
+			"skipping all build dependents",
+			[]Phase{Inspect, Build, Transfer, Activate}, []Phase{Build, Transfer, Activate},
+			[]Phase{Inspect},
 		},
 		{
 			"skip inspect for a build-only workflow",
@@ -214,6 +229,7 @@ func validatePhasesErrorCases() []validatePhasesErrorCase {
 		{"rollback first invalid", []Phase{Rollback}, nil, ErrInvalidFirstPhase},
 		{"all phases skipped", []Phase{Inspect}, []Phase{Inspect}, ErrAllPhasesSkipped},
 		{"empty requested", []Phase{}, nil, ErrAllPhasesSkipped},
+		{"inspect required before build", []Phase{Inspect, Build, Activate}, []Phase{Inspect, Build}, ErrInspectRequired},
 		{
 			"skipping inspect with bootstrap remaining",
 			[]Phase{Inspect, Bootstrap}, []Phase{Inspect},
@@ -272,6 +288,39 @@ func TestValidatePhasesErrorCases(t *testing.T) {
 
 			_, err := ValidatePhases(tt.requested, tt.skip)
 			require.ErrorIs(t, err, tt.wantErrIs)
+		})
+	}
+}
+
+func TestValidatePhasesRejectsUnknownSkip(t *testing.T) {
+	t.Parallel()
+
+	_, err := ValidatePhases([]Phase{Inspect}, []Phase{Build, "typo"})
+	require.ErrorIs(t, err, ErrUnknownPhase)
+	require.ErrorContains(t, err, "skip_phases")
+	require.ErrorContains(t, err, "typo")
+}
+
+func TestValidatePhasesRequiresBuild(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		requested []Phase
+		skip      []Phase
+		wantPhase Phase
+	}{
+		{"transfer remains", []Phase{Inspect, Build, Transfer, Activate}, []Phase{Build}, Transfer},
+		{"activate remains", []Phase{Inspect, Build, Transfer, Activate}, []Phase{Build, Transfer}, Activate},
+		{"build never requested", []Phase{Inspect, Activate}, nil, Activate},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := ValidatePhases(tt.requested, tt.skip)
+			require.ErrorContains(t, err, "cannot run "+tt.wantPhase.String()+" without build")
 		})
 	}
 }

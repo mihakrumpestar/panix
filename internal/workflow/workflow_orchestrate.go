@@ -90,21 +90,16 @@ func (w *Workflow) runPhaseForMachine(phase phase.Phase, fleetLeaf *fleet.FleetL
 }
 
 func (w *Workflow) getOrCreateOnceAsync(xpath xpath.Xpath) *onceasync.OnceAsync {
-	xpathS := xpath.String()
+	key := xpath.String()
 
-	once, ok := w.onceRegistry.Get(xpathS)
-	if ok {
-		return once
+	w.onceRegistryMu.Lock()
+	defer w.onceRegistryMu.Unlock()
+
+	once, ok := w.onceRegistry[key]
+	if !ok {
+		once = onceasync.NewOnceAsync()
+		w.onceRegistry[key] = once
 	}
 
-	newOnce := onceasync.NewOnceAsync()
-
-	existing, ok := w.onceRegistry.Get(xpathS)
-	if ok {
-		return existing
-	}
-
-	w.onceRegistry.Set(xpathS, newOnce)
-
-	return newOnce
+	return once
 }

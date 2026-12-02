@@ -7,7 +7,6 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
-	"github.com/mihakrumpestar/panix/internal/config/nix"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
@@ -23,18 +22,17 @@ import (
 )
 
 type Fleet struct {
-	attributes.Attributes `yaml:",inline"`
+	attributes.Attributes
 
-	Nix    nix.NixConfig                                            `yaml:"nix" json:"nix" desc:"Nix build and copy configuration"`
-	Flakes *atomicorderedmap.AtomicOrderedMap[string, *flake.Flake] `yaml:"flakes,required" json:"flakes" desc:"Flakes in the fleet"`
+	Flakes *atomicorderedmap.AtomicOrderedMap[string, *flake.Flake] `json:"flakes" desc:"Flakes in the fleet"`
 
 	// Internal
-	Logs *logs.Logs `yaml:"-" json:"logs,omitempty"`
+	Logs *logs.Logs `json:"logs,omitempty"`
 
 	// Caches for TUI representation
-	CacheMachineInfos       []MachineInfo             `yaml:"-" json:"-"`
-	CacheFlattenedLogs      []*logs.Logs              `yaml:"-" json:"-"`
-	CacheStatisticsPerPhase *stats.StatisticsPerPhase `yaml:"-" json:"-"`
+	CacheMachineInfos       []MachineInfo             `json:"-"`
+	CacheFlattenedLogs      []*logs.Logs              `json:"-"`
+	CacheStatisticsPerPhase *stats.StatisticsPerPhase `json:"-"`
 
 	// cachedTAS persists TimeAndState across frames so that stateVersion
 	// accumulates correctly. Cleared on ResetState (workflow restart).
@@ -63,20 +61,9 @@ type MachineInfo struct {
 	StatusMsgBytes stringbyte.StringByte
 }
 
-func (f *Fleet) Init() error {
-	err := f.Attributes.Init("", attributes.New())
-	if err != nil {
-		return errors.Wrap(err, "failed to initialize fleet attributes")
-	}
-
-	err = f.Nix.Init(nil)
-	if err != nil {
-		return errors.Wrap(err, "failed to initialize fleet nix config")
-	}
-
+func (f *Fleet) Init() {
+	f.Attributes.Init("", nil)
 	f.Logs = logs.New()
-
-	return nil
 }
 
 // PostUnmarshalInit recomputes derived state that is not serialized (json:"-").
@@ -86,6 +73,8 @@ func (f *Fleet) PostUnmarshalInit() {
 		if flakeV == nil {
 			return true
 		}
+
+		flakeV.RebuildPhaseXpaths()
 
 		if flakeV.Logs != nil {
 			flakeV.Logs.PostUnmarshalInit()
@@ -100,6 +89,8 @@ func (f *Fleet) PostUnmarshalInit() {
 				if cfg == nil {
 					return true
 				}
+
+				cfg.RebuildPhaseXpaths()
 
 				if cfg.Logs != nil {
 					cfg.Logs.PostUnmarshalInit()
@@ -126,7 +117,7 @@ func postUnmarshalMachine(mach *machine.Machine) {
 		return
 	}
 
-	mach.PostUnmarshalInit(mach.Name.String(), nil)
+	mach.PostUnmarshalInit()
 
 	if mach.Logs == nil {
 		return

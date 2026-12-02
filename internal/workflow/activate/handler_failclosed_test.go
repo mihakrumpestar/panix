@@ -27,6 +27,39 @@ func newBootstrapFleetLeaf(mach *machine.Machine) *fleet.FleetLeaf {
 	return leaf
 }
 
+func TestRunPhase_RequiresBuiltClosure(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		metaBuild *installable.MetaBuild
+	}{
+		{name: "missing build metadata"},
+		{name: "empty closure", metaBuild: &installable.MetaBuild{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mach := newActivateMachine(t, true)
+			mach.MetaInspect.Store(&machine.MetaInspect{Inspected: true, IsRoot: true, IsRootProbed: true})
+			leaf := newBootstrapFleetLeaf(mach)
+			leaf.Installable.MetaBuild = tt.metaBuild
+
+			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
+
+			var runErr error
+
+			require.NotPanics(t, func() {
+				runErr = Handler{}.RunPhase(exc, leaf)
+			})
+			assert.Empty(t, testutil.CommandLines(t, phaseLog), "refusal must happen before any command")
+			require.ErrorContains(t, runErr, "requires the build phase to have produced a closure")
+		})
+	}
+}
+
 // Unknown inspect metadata must never select the destructive NixOS install
 // path: no command may run (no copy to /mnt, no nixos-install, no reboot).
 func TestRunPhase_UnknownInspectRefusesNixOSInstall(t *testing.T) {

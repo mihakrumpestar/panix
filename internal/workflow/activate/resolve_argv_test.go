@@ -33,7 +33,7 @@ func newResolveMachine(t *testing.T) *machine.Machine {
 
 	mach.SSH = *client
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: true})
-	structdefault.Apply(&mach.Attributes)
+	structdefault.Apply(mach)
 
 	return mach
 }

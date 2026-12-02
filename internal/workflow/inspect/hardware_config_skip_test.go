@@ -30,7 +30,7 @@ func newSkipTestMachine(t *testing.T, requiresKexec bool, hardwarePath string) *
 
 	mach.SSH = *client
 	mach.SudoProgram = attributes.SudoProgram("sudo")
-	structdefault.Apply(&mach.Attributes)
+	structdefault.Apply(mach)
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: false, RequiresKexec: requiresKexec})
 
 	return mach

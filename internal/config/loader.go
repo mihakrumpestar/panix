@@ -2,58 +2,48 @@ package config
 
 import (
 	"os"
-	"strconv"
-	"strings"
 	"time"
 
-	"github.com/gookit/goutil/dump"
 	"github.com/mihakrumpestar/panix/gen"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
-	"github.com/mihakrumpestar/panix/internal/config/template"
-	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
-	installablepkg "github.com/mihakrumpestar/panix/internal/config/tree/installable"
-	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/validate"
 	"github.com/mihakrumpestar/panix/internal/logger"
+	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog/log"
 )
 
-// LoadConfig decodes the configuration file and resolves the effective flags
-// from all sources. Source precedence, highest first: explicit CLI flags,
-// explicitly set PANIX_* env vars, config file values, kong defaults. The explicit
-// set comes from flags.ExplicitMask at the command call sites, scoped to the flags
-// the running command declares.
-func LoadConfig(parsedFlags flags.Flags, explicit map[string]bool) (*Config, error) {
-	dump.Config(func(d *dump.Options) {
-		d.BytesAsString = true
-		d.SkipNilField = true
-		d.MaxDepth = 99
-	})
-
-	conf, err := decodeConfigFile(parsedFlags.Config)
+// LoadConfig evaluates the project module, applies invocation overrides and
+// resolves the selected fleet. Config eval requests full validation and keeps
+// stdout free for its JSON result.
+func LoadConfig(args flags.Args, fullValidation bool) (*Config, error) {
+	conf, err := loadProjectConfig(args)
 	if err != nil {
 		return nil, err
 	}
 
-	err = applyConfigDefaults(conf, parsedFlags, explicit)
-	if err != nil {
-		return nil, err
-	}
-
-	err = conf.initFleet()
+	err = phase.ValidateSkipPhases(conf.Flags.SkipPhases)
 	if err != nil {
 		return nil, errors.Wrap(err, "invalid configuration")
 	}
 
-	err = conf.Fleet.Filter(conf.Flags)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to filter config")
+	if fullValidation {
+		conf.Flags.Validate.Flakes = true
+		conf.Flags.Validate.BootstrapSecrets = true
 	}
 
-	// Detect nix implementation before SSH init so it can be injected into SSH clients.
+	err = conf.initRunOptions(fullValidation)
+	if err != nil {
+		return nil, err
+	}
+
+	err = conf.initAndFilterFleet()
+	if err != nil {
+		return nil, err
+	}
+
 	conf.Nix, err = nixver.Detect()
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to detect nix implementation")
@@ -61,211 +51,119 @@ func LoadConfig(parsedFlags flags.Flags, explicit map[string]bool) (*Config, err
 
 	log.Info().Str("nix", conf.Nix.GetRaw()).Msg("detected nix implementation")
 
-	// Initialize SSH for remaining machines after filtering.
-	err = conf.initFleetSSH()
+	for _, leaf := range conf.Fleet.AllMachines() {
+		err = leaf.Machine.InitSSH(conf.Flags.LocalMachineHostname, *conf.Nix)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to initialize machine SSH")
+		}
+	}
+
+	err = validate.ValidateStructTags(conf, conf.Fleet, conf.OutputTypes, conf.Flags.ValidateFlags, conf.Flags.Runtime.FlakeValidationTimeout.Duration())
 	if err != nil {
 		return nil, errors.Wrap(err, "invalid configuration")
 	}
 
-	err = validate.ValidateStructTags(conf, conf.Fleet, conf.OutputTypes, conf.Flags.ValidateFlags, conf.Flags.Runtime.FlakeValidationTimeout)
-	if err != nil {
-		return nil, errors.Wrap(err, "invalid configuration")
-	}
-
-	if conf.Flags.Logging.Debug {
-		dumpDebug(conf)
-	}
-
+	// The fleet contains secret sources and commands. Debug logging only
+	// includes the effective run flags.
+	log.Debug().Interface("flags", conf.Flags).Msg("resolved run flags")
 	conf.Snapshot.StartTime = time.Now()
 	conf.Snapshot.PanixVersion = gen.Version()
 
 	return conf, nil
 }
 
-// dumpDebug renders the resolved flags for --debug. The fleet is deliberately
-// omitted: it carries secret commands, paths and other material that must not
-// reach stdout.
-func dumpDebug(conf *Config) {
-	dump.P(conf.Flags)
-}
-
-// decodeConfigFile opens and decodes the YAML configuration file.
-func decodeConfigFile(configPath string) (*Config, error) {
-	//nolint:gosec // Config path is user-provided configuration file path by design
-	rawYAML, err := os.ReadFile(configPath)
+// LoadEvalTargets selects the unique closure references in fleet order without
+// running deployment validation or initializing deployment connections.
+func LoadEvalTargets(args flags.Args) ([]string, time.Duration, error) {
+	conf, err := loadProjectConfig(args)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed reading config %s", strconv.Quote(configPath))
+		return nil, 0, err
 	}
 
-	// Process templates before decoding
-	processedYAML, err := template.ProcessTemplate(rawYAML)
+	err = conf.initAndFilterFleet()
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to process templates in config")
+		return nil, 0, err
 	}
 
-	conf := &Config{}
+	seen := make(map[string]struct{})
 
-	err = yamlx.Decode(processedYAML, conf)
-	if err != nil {
-		hint := movedKeyHint(err)
-		if hint != "" {
-			return nil, errors.Wrapf(err, "failed to decode config (%s)", hint)
-		}
+	var refs []string
 
-		return nil, errors.Wrap(err, "failed to decode config")
-	}
-
-	return conf, nil
-}
-
-// movedKeyHints names replacements for keys that moved, so the strict-decode
-// error tells users where the setting went instead of only that it is unknown.
-// The map can be dropped once the moved keys are out of circulation.
-var movedKeyHints = map[string]string{
-	"hardware_config_path":    "hardware_config.path (the generator moved to hardware_config.generate)",
-	"generate_config_command": "hardware_config.generate.command",
-	"curl_command":            "bootstrap.nix.curl_command or bootstrap.kexec.curl_command",
-	"tar_command":             "bootstrap.kexec.tar_command",
-}
-
-// movedKeyHint returns a hint for the first moved key mentioned in a decode
-// error, or "" when the error is unrelated.
-func movedKeyHint(decodeErr error) string {
-	for key, replacement := range movedKeyHints {
-		if strings.Contains(decodeErr.Error(), strconv.Quote(key)) {
-			return key + " moved to " + replacement
+	for _, leaf := range conf.Fleet.AllMachines() {
+		ref := leaf.Installable.ClosureRef(leaf.Flake.URL)
+		if _, ok := seen[ref]; !ok {
+			seen[ref] = struct{}{}
+			refs = append(refs, ref)
 		}
 	}
 
-	return ""
+	return refs, conf.Flags.Timeout.Duration(), nil
 }
 
-// applyConfigDefaults resolves the effective flags from all sources (explicit CLI
-// flags, explicitly set PANIX_* env vars, config file values, kong defaults; see
-// flags.ApplySources) and applies derived defaults (theme resolution, hostname
-// fallback, output mode fallback, logging).
-func applyConfigDefaults(conf *Config, parsedFlags flags.Flags, explicit map[string]bool) error {
-	err := conf.Flags.ApplySources(parsedFlags, explicit)
+func loadProjectConfig(args flags.Args) (*Config, error) {
+	project, err := evaluateProject(args.Config)
 	if err != nil {
-		return errors.Wrap(err, "failed to apply flag sources")
+		return nil, err
 	}
 
-	err = conf.resolveTheme()
+	resolved, err := flags.Resolve(project.Flags, args)
+	if err != nil {
+		return nil, errors.Wrap(err, "resolve workflow flags")
+	}
+
+	return &Config{
+		Flags:       resolved,
+		Fleet:       project.Fleet,
+		OutputTypes: project.OutputTypes,
+	}, nil
+}
+
+func (c *Config) initRunOptions(eval bool) error {
+	err := c.resolveTheme()
 	if err != nil {
 		return err
 	}
 
-	if conf.Flags.LocalMachineHostname == "" {
-		var hostname string
-
-		hostname, err = os.Hostname()
-		if err != nil {
-			return errors.Wrap(err, "failed to get hostname")
+	if c.Flags.LocalMachineHostname == "" {
+		hostname, hostnameErr := os.Hostname()
+		if hostnameErr != nil {
+			return errors.Wrap(hostnameErr, "failed to get hostname")
 		}
 
-		conf.Flags.LocalMachineHostname = hostname
+		c.Flags.LocalMachineHostname = hostname
 	}
 
-	conf.Flags.DefaultIfNoTTY()
+	c.Flags.DefaultIfNoTTY()
 
-	err = logger.InitLogging(conf.Flags.Logging, conf.Flags.Output)
-	if err != nil {
-		return errors.Wrap(err, "failed to initialize logging")
+	if eval {
+		return errors.Wrap(logger.InitEvalLogging(c.Flags.Logging), "failed to initialize logging")
 	}
 
-	return nil
+	return errors.Wrap(logger.InitLogging(c.Flags.Logging, c.Flags.Output), "failed to initialize logging")
 }
 
-func (c *Config) initFleet() error {
-	err := c.Fleet.Init()
-	if err != nil {
-		return errors.Wrap(err, "failed to init fleet")
-	}
+func (c *Config) initAndFilterFleet() error {
+	c.initFleet()
+
+	return errors.Wrap(c.Fleet.Filter(c.Flags), "failed to filter config")
+}
+
+func (c *Config) initFleet() {
+	c.Fleet.Init()
 
 	for _, flakePair := range c.Fleet.Flakes.Pairs() {
-		flakeV := flakePair.Value
+		flake := flakePair.Value
+		flake.Init(flakePair.Key, &c.Fleet.Attributes)
 
-		err = flakeV.Init(flakePair.Key, &c.Fleet.Attributes, &c.Fleet.Nix)
-		if err != nil {
-			return errors.Wrap(err, "failed to init flake")
-		}
+		for _, typePair := range flake.Installables.Pairs() {
+			for _, installablePair := range typePair.Value.Pairs() {
+				output := installablePair.Value
+				output.Init(installable.FlakeOutputType(typePair.Key), installablePair.Key, &flake.Attributes, c.OutputTypes)
 
-		err = c.initInstallables(flakeV)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// initInstallables initializes the two-level installables map
-// (type -> name -> installable) and all machines within each installable.
-func (c *Config) initInstallables(flakeV *flake.Flake) error {
-	for _, typePair := range flakeV.Installables.Pairs() {
-		typeKey := typePair.Key
-
-		attrMap := typePair.Value
-		if attrMap == nil {
-			continue
-		}
-
-		for _, namePair := range attrMap.Pairs() {
-			nameKey := namePair.Key
-			installable := namePair.Value
-
-			// Key-only YAML entries decode to nil (intended), so materialize them.
-			if installable == nil {
-				installable = &installablepkg.Installable{}
-				attrMap.Set(namePair.Key, installable)
-			}
-
-			err := installable.Init(installablepkg.FlakeOutputType(typeKey), nameKey, &flakeV.Attributes, &flakeV.Nix, c.OutputTypes)
-			if err != nil {
-				return errors.Wrap(err, "failed to init installable")
-			}
-
-			err = initMachines(installable)
-			if err != nil {
-				return err
+				for _, machinePair := range output.Machines.Pairs() {
+					machinePair.Value.Init(machinePair.Key, &output.Attributes)
+				}
 			}
 		}
 	}
-
-	return nil
-}
-
-// initMachines materializes key-only machine entries (nil in YAML, intended)
-// into empty Machine structs.
-func initMachines(installable *installablepkg.Installable) error {
-	for _, machinePair := range installable.Machines.Pairs() {
-		machineV := machinePair.Value
-
-		// Machine may be nil when it only exists as a key (intended), so materialize it.
-		if machineV == nil {
-			machineV = &machine.Machine{}
-
-			installable.Machines.Set(machinePair.Key, machineV)
-		}
-
-		err := machineV.Init(machinePair.Key, &installable.Attributes)
-		if err != nil {
-			return errors.Wrap(err, "failed to init machine")
-		}
-	}
-
-	return nil
-}
-
-// initFleetSSH resolves SSH for machines surviving filtering; separate from
-// initFleet so filtered-out machines never trigger SSH config loading.
-func (c *Config) initFleetSSH() error {
-	for _, leaf := range c.Fleet.AllMachines() {
-		err := leaf.Machine.InitSSH(c.Flags.LocalMachineHostname, *c.Nix)
-		if err != nil {
-			return errors.Wrap(err, "failed to init machine SSH")
-		}
-	}
-
-	return nil
 }

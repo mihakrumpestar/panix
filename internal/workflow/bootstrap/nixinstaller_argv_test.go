@@ -210,7 +210,7 @@ func TestInstallNix_SourceKindDoesNotChangeRunArgv(t *testing.T) {
 			assert.Equal(t, "chmod +x "+installerPath, lines[2])
 			assert.Equal(t, installerPath+" install --no-confirm", lines[3],
 				"the run argv must not depend on the source kind")
-			assert.Equal(t, "nix --version", lines[4])
+			assert.Contains(t, lines[4], "exec nix --version")
 			assert.Equal(t, "rm -rf -- "+stagingDir, lines[5], "the per-run staging dir must be cleaned up")
 
 			assert.NotContains(t, strings.Join(lines, "\n"), "/tmp/panix-nix-installer")
@@ -229,6 +229,6 @@ func TestVerifyNixInstallation_RefreshesNixAvailable(t *testing.T) {
 
 	require.NoError(t, verifyNixInstallation(exc, mach))
 
-	assert.Equal(t, "nix --version", testutil.LastCommandLine(t, phaseLog))
+	assert.Contains(t, testutil.LastCommandLine(t, phaseLog), "exec nix --version")
 	assert.True(t, mach.MetaInspect.Load().NixAvailable)
 }

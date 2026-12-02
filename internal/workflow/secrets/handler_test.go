@@ -98,7 +98,7 @@ func newSecretTestMachine(t *testing.T) *machine.Machine {
 
 	mach.SSH = *client
 	mach.SudoProgram = attributes.SudoProgram("sudo")
-	structdefault.Apply(&mach.Attributes)
+	structdefault.Apply(mach)
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: true})
 
 	return mach

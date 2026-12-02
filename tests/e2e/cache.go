@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -28,6 +29,10 @@ var errKVM = errors.New("KVM not available (/dev/kvm missing)")
 
 var errNoISO = errors.New("no .iso found in build output")
 
+var errUnsafePostBuildHook = errors.New(
+	"Nix post-build-hook is active; use a trusted Nix user or run e2e tests on a store without a post-build hook",
+)
+
 var (
 	cacheDirPath string
 	logDirPath   string
@@ -37,6 +42,7 @@ func initDirs() error {
 	root := findProjectRoot()
 	cacheDirPath = filepath.Join(root, "tests", "e2e", cacheDirName)
 	logDirPath = filepath.Join(root, "tests", "e2e", logDirName)
+	e2eHardwareConfigPath = filepath.Join(cacheDirPath, "e2e-hardware-config.nix")
 	e2eKexecHardwareConfigPath = filepath.Join(root, "tests", "e2e", "testflakes", "hardware-configuration.nix")
 
 	err := os.MkdirAll(cacheDirPath, dirPerm)
@@ -67,9 +73,7 @@ func checkKVM() error {
 	return nil
 }
 
-// checkDeps verifies every tool the harness shells out to. age, age-keygen
-// and sops come from the devbox environment, so a miss there almost always
-// means the harness was started outside nix shell.
+// checkDeps verifies the harness tools and checks for a Nix post-build hook.
 func checkDeps() error {
 	deps := []string{"qemu-system-x86_64", "qemu-img", "nix", "curl", "age", "age-keygen", "sops"}
 
@@ -78,6 +82,41 @@ func checkDeps() error {
 		if err != nil {
 			return errors.Errorf("dependency %q not found: run the e2e tests inside the devbox shell (devbox run -- go run ./tests/e2e/)", dep)
 		}
+	}
+
+	return disableNixPostBuildHook()
+}
+
+func disableNixPostBuildHook() error {
+	// Probe errors are deliberately generic: Nix output can include private
+	// configuration values and paths.
+	hook, err := exec.CommandContext(context.Background(), "nix", "config", "show", "post-build-hook").Output()
+	if err != nil {
+		return errors.New("cannot check Nix post-build-hook; ensure `nix config show post-build-hook` succeeds before running e2e tests")
+	}
+
+	if strings.TrimSpace(string(hook)) == "" {
+		return nil
+	}
+
+	info, err := exec.CommandContext(context.Background(), "nix", "store", "info", "--json").Output()
+	if err != nil {
+		return errors.Wrap(errUnsafePostBuildHook, "could not check trust with `nix store info --json`")
+	}
+
+	var storeInfo struct {
+		Trusted bool `json:"trusted"`
+	}
+
+	err = json.Unmarshal(info, &storeInfo)
+	if err != nil || !storeInfo.Trusted {
+		return errors.Wrap(errUnsafePostBuildHook, "`nix store info --json` did not confirm trust")
+	}
+
+	// Set this on the harness process so both Nix and Panix inherit it.
+	err = os.Setenv("NIX_CONFIG", os.Getenv("NIX_CONFIG")+"\npost-build-hook =\n")
+	if err != nil {
+		return errors.Wrap(errUnsafePostBuildHook, "could not set the test process override")
 	}
 
 	return nil

@@ -1,0 +1,111 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var errTestPhase = errors.New("test phase failed")
+
+func TestWithPanixConfig(t *testing.T) {
+	t.Parallel()
+
+	inputs := panixFixtureInputs{
+		Phase:                   phaseBootstrap,
+		Scope:                   testScopeBoth,
+		E2EDir:                  "/example/e2e with spaces",
+		KeyPath:                 "/example/key-file",
+		KexecInstallerPath:      "/example/kexec.tar.gz",
+		NixInstallerPath:        "/example/nix-installer",
+		ISOHardwareConfigPath:   "/example/iso-hardware.nix",
+		KexecHardwareConfigPath: "/example/generated hardware.nix",
+	}
+
+	var configDir string
+
+	err := withPanixConfig(inputs, func(config panixConfig) error {
+		configDir = filepath.Dir(config.path)
+
+		require.Equal(t, phaseBootstrap, config.phase)
+		require.Equal(t, "panix.nix", filepath.Base(config.path))
+		require.FileExists(t, config.path)
+
+		data, err := os.ReadFile(filepath.Join(configDir, "fixture-input.json")) //nolint:gosec // test-owned scratch file
+		require.NoError(t, err, "read staged fixture inputs")
+
+		var got map[string]string
+
+		err = json.Unmarshal(data, &got)
+		require.NoError(t, err, "decode fixture input JSON")
+
+		expected := map[string]string{
+			"phase":                   "bootstrap",
+			"scope":                   "both",
+			"e2eDir":                  "/example/e2e with spaces",
+			"keyPath":                 "/example/key-file",
+			"kexecInstallerPath":      "/example/kexec.tar.gz",
+			"nixInstallerPath":        "/example/nix-installer",
+			"isoHardwareConfigPath":   "/example/iso-hardware.nix",
+			"kexecHardwareConfigPath": "/example/generated hardware.nix",
+		}
+		assert.Equal(t, expected, got)
+
+		return errTestPhase
+	})
+	require.ErrorIs(t, err, errTestPhase)
+
+	_, err = os.Stat(configDir)
+	assert.ErrorIs(t, err, os.ErrNotExist, "phase config directory not removed: %q", configDir)
+}
+
+func TestRunPanixDeployToLog(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-panix")
+
+	const script = `#!/bin/sh
+printf '%s\n' "$@"
+printf '%s\n' 'intentional activation failure' >&2
+exit 17
+`
+
+	err := os.WriteFile(bin, []byte(script), 0o700) //nolint:gosec // test-owned executable
+	require.NoError(t, err)
+	t.Setenv("PANIX_BIN", bin)
+
+	oldLogDir := logDirPath
+	logDirPath = dir
+
+	t.Cleanup(func() { logDirPath = oldLogDir })
+
+	config := panixConfig{path: filepath.Join(dir, "panix config.nix"), phase: phaseDeploy}
+	outputPath := filepath.Join(dir, "rollback-output.log")
+
+	err = runPanixDeployToLog(config, []string{"--tags", "test-vm-failing"}, outputPath)
+
+	var exitErr *exec.ExitError
+
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 17, exitErr.ExitCode())
+
+	data, err := os.ReadFile(outputPath) //nolint:gosec // test-owned scratch file
+	require.NoError(t, err)
+
+	expected := strings.Join([]string{
+		"deploy", "-c", config.path, "--exit-on-complete", "--log", "--log-file", filepath.Join(dir, "panix-deploy.log"),
+		"--tags", "test-vm-failing", "intentional activation failure", "",
+	}, "\n")
+	assert.Equal(t, expected, string(data))
+
+	t.Setenv("PANIX_BIN", filepath.Join(dir, "missing-panix"))
+
+	err = runPanixDeployToLog(config, nil, outputPath)
+	assert.ErrorIs(t, err, os.ErrNotExist, "a startup failure must remain a non-exit error")
+}

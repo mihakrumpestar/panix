@@ -14,6 +14,7 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
+	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/pkg/errors"
 )
 
@@ -27,50 +28,66 @@ const (
 
 //nolint:lll
 type Machine struct {
-	attributes.Attributes `yaml:",inline"`
+	attributes.Attributes
+
+	SSH     ssh.SSHClient               `json:"ssh" desc:"SSH configuration for remote access"`
+	Tags    []string                    `json:"tags,omitempty" desc:"Additional tags for this machine"`
+	Secrets []attributes.TransferSource `json:"secrets,omitempty" desc:"Files or directories to transfer to the remote machine" validate:"dive"`
+
+	Disabled          bool                   `json:"disabled,omitempty" desc:"Disable this machine"`
+	SudoProgram       attributes.SudoProgram `json:"sudo_program,omitempty" desc:"Override the elevation program used when the executing user (SSH or target user) is not root" default:"sudo"`
+	RsyncDefaultFlags []string               `json:"rsync_default_flags,omitempty" desc:"List of base flags for rsync, set to [] to pass none" default:"[-rcEx, --mkpath, --perms]"`
+	RsyncCommand      []string               `json:"rsync_command,omitempty" desc:"Command prefix for file transfers" validate:"nonempty,dive,required" default:"[rsync]"`
+	AutoRollback      bool                   `json:"auto_rollback,omitempty" desc:"Automatically roll back to the pre-deploy generation when activation fails"`
+
+	HardwareConfig  attributes.HardwareConfig  `json:"hardware_config" desc:"Hardware config generation during Inspect, Bootstrap, and the hardware-config phase"`
+	ActivationHooks attributes.ActivationHooks `json:"activation_hooks" desc:"Hooks around the activation step: pre hooks run before activation, post hooks after a mutating activation succeeds"`
+	Bootstrap       attributes.Bootstrap       `json:"bootstrap" desc:"Bootstrap configuration for initial provisioning"`
 
 	// Internal
-	MetaInspect *atomicpointer.AtomicPointer[MetaInspect] `yaml:"-" json:"meta_inspect,omitempty"` // Needs to be atomic (updates with executioner)
-	Logs        *logs.Logs                                `yaml:"-" json:"logs,omitempty"`
-	State       *atomicpointer.AtomicPointer[State]       `yaml:"-" json:"machine_state,omitempty"` // Needs to be atomic (updates from both workflow goroutines and UI)
+	MetaInspect *atomicpointer.AtomicPointer[MetaInspect] `json:"meta_inspect,omitempty"` // Needs to be atomic (updates with executioner)
+	Logs        *logs.Logs                                `json:"logs,omitempty"`
+	State       *atomicpointer.AtomicPointer[State]       `json:"machine_state,omitempty"` // Needs to be atomic (updates from both workflow goroutines and UI)
 }
 
 type MetaInspect struct {
-	Inspected      bool `yaml:"-" json:"inspected,omitempty"`
-	Reachable      bool `yaml:"-" json:"reachable,omitempty"`
-	SSHConnectable bool `yaml:"-" json:"ssh_connectable,omitempty"`
+	Inspected      bool `json:"inspected,omitempty"`
+	Reachable      bool `json:"reachable,omitempty"`
+	SSHConnectable bool `json:"ssh_connectable,omitempty"`
 	// Probed during the last RefreshSuperuser on the then-active SSH
 	// connection; not re-probed after kexec switches the active connection.
-	IsRoot bool `yaml:"-" json:"is_root,omitempty"`
+	IsRoot bool `json:"is_root,omitempty"`
 	// A real probe has run (vs. a dry-run placeholder), so a later dry-run
 	// re-probe does not clobber the real value.
-	IsRootProbed  bool `yaml:"-" json:"is_root_probed,omitempty"`
-	Bootstrapped  bool `yaml:"-" json:"bootstrapped,omitempty"`
-	RequiresKexec bool `yaml:"-" json:"requires_kexec,omitempty"`
-	NixAvailable  bool `yaml:"-" json:"nix_available,omitempty"`
+	IsRootProbed  bool `json:"is_root_probed,omitempty"`
+	Bootstrapped  bool `json:"bootstrapped,omitempty"`
+	RequiresKexec bool `json:"requires_kexec,omitempty"`
+	NixAvailable  bool `json:"nix_available,omitempty"`
 
-	OS           stringbyte.StringByte `yaml:"-" json:"os,omitempty"`
-	Architecture stringbyte.StringByte `yaml:"-" json:"architecture,omitempty"`
-	Generations  *Generations          `yaml:"-" json:"generations,omitempty"`
-	Date         stringbyte.StringByte `yaml:"-" json:"date,omitempty"`
-	OSVersion    stringbyte.StringByte `yaml:"-" json:"nixos,omitempty"`
-	Kernel       stringbyte.StringByte `yaml:"-" json:"kernel,omitempty"`
+	OS           stringbyte.StringByte `json:"os,omitempty"`
+	Architecture stringbyte.StringByte `json:"architecture,omitempty"`
+	Generations  *Generations          `json:"generations,omitempty"`
+	Date         stringbyte.StringByte `json:"date,omitempty"`
+	OSVersion    stringbyte.StringByte `json:"nixos,omitempty"`
+	Kernel       stringbyte.StringByte `json:"kernel,omitempty"`
 }
 
 type State struct {
-	Status    stats.StatsState      `yaml:"-" json:"status"`
-	StatusMsg stringbyte.StringByte `yaml:"-" json:"status_msg"`
-	Phase     phase.Phase           `yaml:"-" json:"phase"`
-	Error     *jsonerror.JSONError  `yaml:"-" json:"error,omitempty"`
-	ActiveSSH SSHType               `yaml:"-" json:"active_ssh,omitempty" default:"regular"`
+	Status    stats.StatsState      `json:"status"`
+	StatusMsg stringbyte.StringByte `json:"status_msg"`
+	Phase     phase.Phase           `json:"phase"`
+	Error     *jsonerror.JSONError  `json:"error,omitempty"`
+	ActiveSSH SSHType               `json:"active_ssh,omitempty" default:"regular"`
 }
 
 type Generations struct {
-	Current   uint   `yaml:"-" json:"current"`
-	Available []uint `yaml:"-" json:"available"`
+	Current   uint   `json:"current"`
+	Available []uint `json:"available"`
 }
 
-func (m *Machine) PostUnmarshalInit(name string, parentAttr *attributes.Attributes) {
+func (m *Machine) PostUnmarshalInit() {
+	m.RebuildPhaseXpaths()
+
 	if m.Logs == nil {
 		m.Logs = logs.New()
 	} else {
@@ -82,26 +99,29 @@ func (m *Machine) PostUnmarshalInit(name string, parentAttr *attributes.Attribut
 	}
 }
 
-func (m *Machine) Init(name string, parentAttributes *attributes.Attributes) error {
-	err := m.Attributes.Init(name, parentAttributes)
-	if err != nil {
-		return errors.Wrap(err, "failed to initialize machine")
-	}
+func (m *Machine) Init(name string, parent *attributes.Attributes) {
+	m.Attributes.Init(name, parent)
+	structdefault.Apply(m)
 
 	m.MetaInspect = atomicpointer.New[MetaInspect]()
 	m.State = atomicpointer.New[State]()
 
 	m.Logs = logs.New()
-
-	return nil
 }
 
 // InitSSH must be called after Init and after filtering, so only surviving
 // machines trigger SSH config loading (which may fail without ~/.ssh/config).
 func (m *Machine) InitSSH(localMachineHostname string, nixInfo nixver.Info) error {
-	err := m.Attributes.InitSSH(localMachineHostname, nixInfo)
+	err := m.SSH.Init(m.Name.String(), localMachineHostname, nixInfo)
 	if err != nil {
-		return errors.Wrap(err, "failed to initialize machine SSH")
+		return errors.Wrapf(err, "%s: failed to initialize machine SSH", m.Xpath)
+	}
+
+	if m.Bootstrap.SSH.IsInitialized() {
+		err = m.Bootstrap.SSH.Init(m.Name.String(), localMachineHostname, nixInfo)
+		if err != nil {
+			return errors.Wrapf(err, "%s: failed to initialize bootstrap SSH", m.Xpath)
+		}
 	}
 
 	return nil

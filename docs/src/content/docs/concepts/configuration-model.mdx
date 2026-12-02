@@ -11,7 +11,16 @@ Flakes contain installables, installables contain machines:
 **Fleet → Flake → Installable → Machine**
 </center>
 
-Attributes cascade down, **without overriding** child attributes. Slices (tags, secrets, disk encryption keys) **append**: define once at the fleet, extend at any level.
+Use `fleet.flakes.<flake>.installables.<type>.<name>.machines.<machine>`. Each level owns its settings; Panix does not copy policy down the tree. Use Nix values and functions to share settings explicitly.
+
+| Level | Owns |
+|-------|------|
+| `fleet` | Topology only |
+| Flake | `url` (defaults to `"."`), `disabled`, and its `installables` |
+| Installable | `nix` command, flags, and environment settings; `build_on`; `disabled`; `activation_mode`; `user`; and its `machines` |
+| Machine | SSH, custom tags, secrets, bootstrap, hardware config, activation hooks, rollback policy, and other physical target settings |
+
+Panix reads named entries in alphabetical order, not source order. Flake, type, installable, and machine names remain [tag selectors](/configuration/tag-filtering/).
 
 ## Why Installables Are Separate From Machines
 
@@ -28,28 +37,22 @@ The machine's role is purely operational: it holds the SSH connection, target ad
 
 A machine often needs more than a system configuration, for example a NixOS system plus a home-manager profile on the same box. Define multiple installable types under a single flake:
 
-```yaml
-fleet:
-  flakes:
-    my-flake:
-      installables:
-        nixosConfigurations:
-          server1:
-            machines:
-              server1:            # system-level activation (root)
+```nix
+{
+  fleet.flakes.my-flake.installables = {
+    nixosConfigurations.server1.machines.server1 = { }; # System-level activation.
 
-        homeConfigurations:
-          alice:
-            user: alice           # activation runs as alice via su -l alice
-            machines:
-              server1:
-                ssh:
-                  username: root  # SSH as root, but activate as alice
+    homeConfigurations.alice = {
+      user = "alice"; # Activate as alice via su -l.
+      machines.server1.ssh.username = "root";
+    };
+  };
+}
 ```
 
 For user-level types, activation runs as the SSH user by default. To deploy to a different user while SSHing as root, set the `user` field on the installable: Panix wraps activation in `su -l <user> -c`, running with that user's `$HOME` and profile; generation listing (`nix-env --list-generations`) also runs as that user.
 
-The `user` field is meaningful for every installable type. For user-level types (`homeConfigurations`, `nixOnDroidConfigurations`, `packages`, `maidConfigurations`) it selects the profile owner. For system-level types (`nixosConfigurations`, `darwinConfigurations`, `systemConfigs`) a non-root target user runs every privileged command (profile set, activation, rollback, generation listing) as that user via `su -l`, with each command elevated by the configured `sudo_program`, useful when a non-root user with passwordless sudo should activate the system. A system-level `user: root` is treated exactly like an unset `user` (the plain sudo path), never re-wrapped in `su -l`. `su -l` requires SSHing as root (su prompts for a password even when the SSH user already is the target user), and a non-root target user needs passwordless sudo; Inspect fails fast when the SSH user is not root, with guidance to unset `user` when it matches the SSH user. Activate re-probes rootness and re-validates after SSH connection switches (kexec, bootstrap reboot), and on local machines the executing user is the user actually running Panix, not the SSH username.
+The `user` field is meaningful for every installable type. For user-level types (`homeConfigurations`, `nixOnDroidConfigurations`, `packages`, `maidConfigurations`) it selects the profile owner. For system-level types (`nixosConfigurations`, `darwinConfigurations`, `systemConfigs`) a non-root target user runs every privileged command (profile set, activation, rollback, generation listing) as that user via `su -l`, with each command elevated by the machine's `sudo_program`. A system-level `user = "root";` is treated like an unset `user` (the plain sudo path). `su -l` requires SSHing as root, and a non-root system-level target user needs passwordless sudo. If the activation user is already the SSH user, omit `user`. On local machines the executing user is the user running Panix, not the SSH username.
 
 :::caution
 Each (installable, machine) pair is independent: no activation ordering, no gating when bootstrapping. If the target machine is in the NixOS installer, non-`nixosConfigurations` types also try to run; pass `--tags=nixosConfigurations` on bootstrap to exclude them.
@@ -57,15 +60,6 @@ Each (installable, machine) pair is independent: no activation ordering, no gati
 
 Each installable type auto-infers its build path, activation mechanism, profile path, whether profile setting is needed, and its bootstrap mode (NixOS bootstrap for `nixosConfigurations`, Nix installer bootstrap for the other built-in types; custom types declare `bootstrap_mode` under `output_types` to opt in, see the [Bootstrap guide](/guides/bootstrap/)). The built-in types, their activation mechanics, and custom type declarations under `output_types` are covered in [Output Types](/configuration/output-types/).
 
-## How Inheritance Works
-
-- **Tags**: every name (flake, installable type, installable, machine) is automatically a tag and accumulates. See [Tag Filtering](/configuration/tag-filtering/).
-- **Secrets**: secrets defined above machine level append down, never replaced. See [Secrets](/guides/secrets/).
-- **SSH and bootstrap**: settings cascade down; a machine can override any SSH parameter, and hooks at each level are collected. The rest of `bootstrap` inherits the same way, including `bootstrap.nix` (installer `url`, `args`, `curl_default_flags` and `curl_command`) and `bootstrap.kexec` (`curl_command`, `tar_command`), plus `disable_nix_install`.
-- `sudo_program`: the elevation program used whenever a command must run as root and the executing user is not (SSH user, target user; default `sudo`; `doas` and `run0` also work), inherits down.
-- `hardware_config`: `path` is where the target's generated hardware config is written on the machine running Panix, and `generate` holds the generator command prefix and its flags. When `path` is set on a machine being bootstrapped, Panix runs the generator on the target and writes what it prints to that path, so the generated file lands straight in your configuration. Inspect generates it when it finds the machine in the NixOS installer; on machines that still need kexec, Bootstrap generates it right after kexec and before the bootstrap build that may import it, so a single bootstrap produces the file. For a machine that is already installed, `panix hardware-config` generates it in the hardware-config phase after Inspect (see the [Bootstrap guide](/guides/bootstrap/) and [Other Commands](/cli/other-commands/#hardware-config)).
-- **Nix flags**: `extra_flags`, `build_flags`, `copy_flags` accumulate; `*_command` prefixes and `*_default_flags` replace. See [Nix Flags](/configuration/nix-flags/).
-
 ## Disabling Parts of the Configuration
 
-Set `disabled: true` on a flake, installable, or machine to skip it and its descendants: disabled sections are filtered out at evaluation and never run.
+Set `disabled = true;` on a flake, installable, or machine to exclude it and its descendants from the workflow. Disabled entries must still conform to the Nix schema.

@@ -276,7 +276,7 @@ func TestRunBootstrapModeInspect_DarwinHostGuard(t *testing.T) {
 			name:         "nix-install mode is allowed on a darwin host",
 			mode:         installable.BootstrapNixInstall,
 			os:           "Darwin",
-			wantCommands: []string{"nix --version"},
+			wantCommands: []string{"exec nix --version"},
 		},
 	}
 
@@ -297,13 +297,17 @@ func TestRunBootstrapModeInspect_DarwinHostGuard(t *testing.T) {
 			err := runBootstrapModeInspect(exc, leaf)
 
 			if tt.wantErr != "" {
-				require.Error(t, err)
 				require.ErrorContains(t, err, tt.wantErr)
 			} else {
 				require.NoError(t, err)
 			}
 
-			assert.Equal(t, tt.wantCommands, nonEmptyCommandLines(t, phaseLog))
+			lines := nonEmptyCommandLines(t, phaseLog)
+			require.Len(t, lines, len(tt.wantCommands))
+
+			for index, want := range tt.wantCommands {
+				assert.Contains(t, lines[index], want)
+			}
 		})
 	}
 }

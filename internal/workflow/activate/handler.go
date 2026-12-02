@@ -30,19 +30,18 @@ type Handler struct {
 }
 
 func (h Handler) RunPhase(exc *executioner.Executioner, fleetLeaf *fleet.FleetLeaf) error {
+	metaBuild := fleetLeaf.Installable.MetaBuild
+	if metaBuild == nil || metaBuild.Closure == "" {
+		return errors.New("activation requires the build phase to have produced a closure")
+	}
+
 	machine := fleetLeaf.Machine
+	systemClosure := metaBuild.Closure
 
-	systemClosure := fleetLeaf.Installable.MetaBuild.Closure
-
-	// Missing inspect data is unknown, not a fresh machine: the zero value
-	// must never decide that the target is unbootstrapped.
+	// Missing inspect data can neither confirm an existing installation nor
+	// authorize installing to /mnt. Validate the target before installing.
 	metaInspect := machine.MetaInspect.Load()
-
-	inspected := metaInspect != nil && metaInspect.Inspected
-	isBootstrapped := inspected && metaInspect.Bootstrapped
-
-	// Run the NixOS install path if not bootstrapped, or force bootstrap is set
-	shouldBootstrap := !isBootstrapped || machine.Bootstrap.ForceBootstrap
+	shouldBootstrap := !isConfirmedBootstrapped(metaInspect) || machine.Bootstrap.ForceBootstrap
 
 	if fleetLeaf.Installable.Preset.BootstrapsNixOS() && shouldBootstrap {
 		err := validateNixOSInstallTarget(metaInspect)
@@ -69,6 +68,10 @@ func (h Handler) RunPhase(exc *executioner.Executioner, fleetLeaf *fleet.FleetLe
 	}
 
 	return executeActivation(exc, h.ActivationMode, h.NixFlavor, fleetLeaf, systemClosure, &fleetLeaf.Installable.Nix)
+}
+
+func isConfirmedBootstrapped(metaInspect *machine.MetaInspect) bool {
+	return metaInspect != nil && metaInspect.Inspected && metaInspect.Bootstrapped
 }
 
 // validateNixOSInstallTarget fails closed before the destructive

@@ -1,25 +1,106 @@
-package fleet_test
+package fleet
 
 import (
 	"fmt"
 	"testing"
 
+	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
-	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/logs/stats"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
+	"github.com/mihakrumpestar/panix/pkg/jsonx"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var testWorkflowPhases = []phase.Phase{phase.Inspect, phase.Build, phase.Activate}
 
-func buildTestFleet(machines ...*machine.Machine) *fleet.Fleet {
+func TestPolicyOnlyDecodesAtItsOwningScope(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		target any
+		policy string
+		key    string
+	}{
+		{"no Nix policy at fleet", &Fleet{}, `{"nix":{"build_env":{"NIX_CONFIG":"unexpected"}}}`, "nix"},
+		{"no Nix policy at flake", &flake.Flake{}, `{"nix":{"build_flags":["--fallback"]}}`, "nix"},
+		{"no SSH policy at installable", &installable.Installable{}, `{"ssh":{"hostname":"must-not-leak"}}`, "ssh"},
+		{"no custom tags at flake", &flake.Flake{}, `{"tags":["must-not-leak"]}`, "tags"},
+		{"no destructive bootstrap at fleet", &Fleet{}, `{"bootstrap":{"allow_destructive_actions":true}}`, "bootstrap"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorContains(t, jsonx.Decode([]byte(tt.policy), tt.target), fmt.Sprintf("unknown field %q", tt.key))
+		})
+	}
+}
+
+func TestFilterKeepsImplicitSelectorsAndMachineLocalTags(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		tag  string
+		want []string
+	}{
+		{"flake0", []string{"m0", "m1"}},
+		{"nixosConfigurations", []string{"m0", "m1"}},
+		{"cfg0", []string{"m0", "m1"}},
+		{"m1", []string{"m1"}},
+		{"canary", []string{"m0"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.tag, func(t *testing.T) {
+			t.Parallel()
+
+			fleetConfig := buildTestFleet(&machine.Machine{Tags: []string{"canary"}}, &machine.Machine{}, &machine.Machine{Disabled: true})
+			fleetConfig.Init()
+
+			flakeV, _ := fleetConfig.Flakes.Get("flake0")
+			flakeV.Init("flake0", &fleetConfig.Attributes)
+
+			outputs, _ := flakeV.Installables.Get("nixosConfigurations")
+			out, _ := outputs.Get("cfg0")
+			out.Init("nixosConfigurations", "cfg0", &flakeV.Attributes, nil)
+
+			out.Machines.ForEach(func(name string, m *machine.Machine) bool {
+				m.Init(name, &out.Attributes)
+
+				return true
+			})
+			fleetConfig.Flakes.Set("disabled-flake", &flake.Flake{Disabled: true})
+			outputs.Set("disabled-output", &installable.Installable{Disabled: true})
+
+			var opts flags.Flags
+
+			opts.Tags = []string{tt.tag}
+			require.NoError(t, fleetConfig.Filter(opts))
+			assert.False(t, fleetConfig.Flakes.Exists("disabled-flake"))
+			assert.False(t, outputs.Exists("disabled-output"))
+
+			var got []string
+
+			for _, leaf := range fleetConfig.AllMachines() {
+				got = append(got, leaf.Machine.Name.String())
+			}
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func buildTestFleet(machines ...*machine.Machine) *Fleet {
 	machinesMap := atomicorderedmap.New[string, *machine.Machine]()
 	for i, m := range machines {
 		machinesMap.Set(fmt.Sprintf("m%d", i), m)
@@ -40,7 +121,7 @@ func buildTestFleet(machines ...*machine.Machine) *fleet.Fleet {
 	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
 	flakesMap.Set("flake0", flakeObj)
 
-	return &fleet.Fleet{Flakes: flakesMap}
+	return &Fleet{Flakes: flakesMap}
 }
 
 func newMachine(ph phase.Phase, status stats.StatsState, xp string) *machine.Machine {

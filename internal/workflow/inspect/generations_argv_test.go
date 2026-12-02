@@ -2,6 +2,10 @@ package inspect
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,7 +31,7 @@ func TestReadGenerations_CommandOverride(t *testing.T) {
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
 
 	nixCfg := &nix.NixConfig{NixEnvCommand: []string{"/run/wrappers/bin/nix-env"}}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
 	require.NoError(t, readGenerations(
 		exc,
@@ -55,7 +59,7 @@ func TestReadGenerations_DefaultFlagOverride(t *testing.T) {
 	nixCfg := &nix.NixConfig{
 		NixEnvListGenerationsDefaultFlags: []string{"--list-generations", "--profile", "$PANIX_PROFILE_PATH"},
 	}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
 	require.NoError(t, readGenerations(
 		exc,
@@ -80,7 +84,7 @@ func TestReadGenerations_UnavailableRuntimeVariableFails(t *testing.T) {
 	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
 
 	nixCfg := &nix.NixConfig{NixEnvListGenerationsDefaultFlags: []string{"--profile", "$PANIX_STORE_URL"}}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
 	err := readGenerations(
 		exc,
@@ -114,8 +118,9 @@ func TestGenerationsArgv_RequiresBuiltinOperands(t *testing.T) {
 			flags: []string{"--profile", "$PANIX_PROFILE_PATH", "--list-generations"},
 		},
 		{
-			name:  "built-in short operation form",
-			flags: []string{"--profile", "$PANIX_PROFILE_PATH", "-G"},
+			name:    "built-in -G switches generations, not lists them",
+			flags:   []string{"--profile", "$PANIX_PROFILE_PATH", "-G"},
+			wantErr: "dropped --list-generations",
 		},
 		{
 			name:    "built-in without the profile",
@@ -142,7 +147,7 @@ func TestGenerationsArgv_RequiresBuiltinOperands(t *testing.T) {
 				NixEnvCommand:                     tt.command,
 				NixEnvListGenerationsDefaultFlags: tt.flags,
 			}
-			require.NoError(t, nixCfg.Init(nil))
+			nixCfg.Init()
 
 			_, err := generationsArgv(
 				newSkipTestMachine(t, false, ""),
@@ -154,11 +159,9 @@ func TestGenerationsArgv_RequiresBuiltinOperands(t *testing.T) {
 
 			if tt.wantErr == "" {
 				require.NoError(t, err)
-
-				return
+			} else {
+				require.ErrorContains(t, err, tt.wantErr)
 			}
-
-			require.ErrorContains(t, err, tt.wantErr)
 		})
 	}
 }
@@ -170,10 +173,11 @@ func TestReadGenerations_ReplacementCommandFailurePropagates(t *testing.T) {
 
 	mach := newSkipTestMachine(t, false, "")
 	nixCfg := &nix.NixConfig{NixEnvCommand: []string{"sh", "-c", "exit 1"}}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
+	exc, _ := newGenerationsRealExecutioner(t, mach)
 	err := readGenerations(
-		newGenerationsRealExecutioner(t, mach),
+		exc,
 		mach,
 		installable.Preset{ProfilePath: "/nix/var/nix/profiles/system"},
 		"/nix/var/nix/profiles/system",
@@ -184,10 +188,84 @@ func TestReadGenerations_ReplacementCommandFailurePropagates(t *testing.T) {
 	require.Error(t, err)
 }
 
-// newGenerationsRealExecutioner runs readGenerations through the real local PTY
-// transport, so the OnSuccess postcondition is exercised rather than mocked.
-func newGenerationsRealExecutioner(t *testing.T, mach *machine.Machine) *executioner.Executioner {
+// A first deployment can have no profile directory yet. Listing it must not
+// put a lock-file error in the command log.
+func TestReadGenerations_FreshProfileIsQuiet(t *testing.T) {
+	t.Parallel()
+
+	_, err := exec.LookPath("nix-env")
+	if err != nil {
+		t.Skip("nix-env is not on PATH")
+	}
+
+	mach := newSkipTestMachine(t, false, "")
+	exc, phaseLog := newGenerationsRealExecutioner(t, mach)
+	profileDir := filepath.Join(t.TempDir(), "new state", "profiles")
+	profile := filepath.Join(profileDir, "home-manager")
+	nixCfg := &nix.NixConfig{}
+	nixCfg.Init()
+
+	require.NoError(t, readGenerations(exc, mach, installable.Preset{ProfilePath: profile}, profile, "", nixCfg))
+
+	commandLog, ok := phaseLog.CommandLogs.Last()
+	require.True(t, ok)
+	assert.Empty(t, strings.TrimSpace(commandLog.Output.String()))
+	assert.Nil(t, mach.MetaInspect.Load().Generations)
+	assert.NoDirExists(t, profileDir)
+}
+
+func TestReadGenerations_InvalidProfileDirectoryFails(t *testing.T) {
+	t.Parallel()
+
+	_, err := exec.LookPath("nix-env")
+	if err != nil {
+		t.Skip("nix-env is not on PATH")
+	}
+
+	mach := newSkipTestMachine(t, false, "")
+	exc, phaseLog := newGenerationsRealExecutioner(t, mach)
+	notADir := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(notADir, nil, 0o600))
+	profile := filepath.Join(notADir, "profiles", "home-manager")
+	nixCfg := &nix.NixConfig{}
+	nixCfg.Init()
+
+	require.Error(t, readGenerations(exc, mach, installable.Preset{ProfilePath: profile}, profile, "", nixCfg))
+
+	commandLog, ok := phaseLog.CommandLogs.Last()
+	require.True(t, ok)
+	assert.NotEmpty(t, strings.TrimSpace(commandLog.Output.String()))
+}
+
+// A profile with no current link can still have rollback generations.
+func TestReadGenerations_ListsHistoryWithoutCurrentLink(t *testing.T) {
+	t.Parallel()
+
+	_, err := exec.LookPath("nix-env")
+	if err != nil {
+		t.Skip("nix-env is not on PATH")
+	}
+
+	mach := newSkipTestMachine(t, false, "")
+	exc, _ := newGenerationsRealExecutioner(t, mach)
+	profile := filepath.Join(t.TempDir(), "home manager's profile")
+	require.NoError(t, os.Symlink(t.TempDir(), profile+"-2-link"))
+
+	nixCfg := &nix.NixConfig{}
+	nixCfg.Init()
+
+	require.NoError(t, readGenerations(exc, mach, installable.Preset{ProfilePath: profile}, profile, "", nixCfg))
+
+	gens := mach.MetaInspect.Load().Generations
+	require.NotNil(t, gens)
+	assert.Equal(t, []uint{2}, gens.Available)
+}
+
+// newGenerationsRealExecutioner runs readGenerations through the real local PTY.
+func newGenerationsRealExecutioner(t *testing.T, mach *machine.Machine) (*executioner.Executioner, *phaselogs.PhaseLog) {
 	t.Helper()
+
+	phaseLog := phaselogs.NewPhaseLog()
 
 	return executioner.NewExecutioner(executioner.ExecutionerConf{
 		Ctx:          context.Background(),
@@ -195,9 +273,9 @@ func newGenerationsRealExecutioner(t *testing.T, mach *machine.Machine) *executi
 		Xpath:        xpath.New("test"),
 		Machine:      mach,
 		Phase:        phase.Inspect,
-		PhaseLog:     phaselogs.NewPhaseLog(),
+		PhaseLog:     phaseLog,
 		OnUpdateHook: func() {},
-	})
+	}), phaseLog
 }
 
 // Exit 0 with output that is not a generation list means the configured
@@ -208,10 +286,11 @@ func TestReadGenerations_UnparseableOutputFails(t *testing.T) {
 
 	mach := newSkipTestMachine(t, false, "")
 	nixCfg := &nix.NixConfig{NixEnvCommand: []string{"sh", "-c", "echo 'not a generation list'"}}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
+	exc, _ := newGenerationsRealExecutioner(t, mach)
 	err := readGenerations(
-		newGenerationsRealExecutioner(t, mach),
+		exc,
 		mach,
 		installable.Preset{ProfilePath: "/nix/var/nix/profiles/system"},
 		"/nix/var/nix/profiles/system",
@@ -229,10 +308,11 @@ func TestReadGenerations_EmptyOutputIsFine(t *testing.T) {
 
 	mach := newSkipTestMachine(t, false, "")
 	nixCfg := &nix.NixConfig{NixEnvCommand: []string{"true"}}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
+	exc, _ := newGenerationsRealExecutioner(t, mach)
 	require.NoError(t, readGenerations(
-		newGenerationsRealExecutioner(t, mach),
+		exc,
 		mach,
 		installable.Preset{ProfilePath: "/nix/var/nix/profiles/system"},
 		"/nix/var/nix/profiles/system",
@@ -252,10 +332,11 @@ func TestReadGenerations_ParsesOutput(t *testing.T) {
 	nixCfg := &nix.NixConfig{
 		NixEnvCommand: []string{"sh", "-c", `printf '1   2026-08-01 15:00:44\n2   2026-08-01 15:10:22   (current)\n'`},
 	}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
+	exc, _ := newGenerationsRealExecutioner(t, mach)
 	require.NoError(t, readGenerations(
-		newGenerationsRealExecutioner(t, mach),
+		exc,
 		mach,
 		installable.Preset{ProfilePath: "/nix/var/nix/profiles/system"},
 		"/nix/var/nix/profiles/system",

@@ -40,7 +40,7 @@ func TestActivate_Composition(t *testing.T) {
 			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
 			nixCfg := &nix.NixConfig{}
-			require.NoError(t, nixCfg.Init(nil))
+			nixCfg.Init()
 
 			require.NoError(t, Activate(exc, mach, tt.preset, "/nix/store/abc-closure", "switch", tt.targetUser, nixCfg, nixver.FlavorNix))
 
@@ -64,7 +64,7 @@ func TestActivate_SuEnvRedactedInCommandLog(t *testing.T) {
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
 	nixCfg := &nix.NixConfig{Env: map[string]string{"NIX_CONFIG": "access-tokens=SUPERSECRET"}}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
 	// A package activation (no ActivationPath) is the real activatePackage
 	// shape: it injects the nix env pair before asUser joins the argv.
@@ -105,7 +105,7 @@ func TestActivate_ProfileSkipModes(t *testing.T) {
 	}
 
 	nixCfg := &nix.NixConfig{}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
 	require.NoError(t, Activate(exc, mach, preset, "/nix/store/abc-closure", "test", "", nixCfg, nixver.FlavorNix))
 
@@ -193,7 +193,7 @@ func TestActivate_CommandOverrides(t *testing.T) {
 		NixEnvCommand:     []string{"/run/wrappers/bin/nix-env"},
 		ProfileAddCommand: []string{"/run/wrappers/bin/nix", "profile", "add"},
 	}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
 	require.NoError(t, Activate(exc, mach, preset, "/nix/store/abc-closure", "switch", "", nixCfg, nixver.FlavorNix))
 
@@ -249,7 +249,7 @@ func TestActivate_DefaultFlagOverrides(t *testing.T) {
 			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
 			nixCfg := tt.nix
-			require.NoError(t, nixCfg.Init(nil))
+			nixCfg.Init()
 
 			require.NoError(t, Activate(
 				exc, mach, tt.preset, "/nix/store/abc-closure", "switch", "", &nixCfg, nixver.FlavorNix))
@@ -305,7 +305,7 @@ func TestActivate_DroppedOperandsFail(t *testing.T) {
 			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
 			nixCfg := tt.nix
-			require.NoError(t, nixCfg.Init(nil))
+			nixCfg.Init()
 
 			err := Activate(exc, mach, tt.preset, "/nix/store/abc-closure", "switch", "", &nixCfg, nixver.FlavorNix)
 
@@ -330,7 +330,7 @@ func TestActivate_EmptyFlagListRunsReplacementCommand(t *testing.T) {
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
 	nixCfg := &nix.NixConfig{NixEnvCommand: []string{"my-nix-env"}, NixEnvSetDefaultFlags: []string{}}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
 	require.NoError(t, Activate(exc, mach, preset, "/nix/store/abc-closure", "switch", "", nixCfg, nixver.FlavorNix))
 
@@ -354,7 +354,7 @@ func TestActivate_UnavailableRuntimeVariableFails(t *testing.T) {
 	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
 	nixCfg := &nix.NixConfig{NixEnvSetDefaultFlags: []string{"--set", "$PANIX_STORE_URL"}}
-	require.NoError(t, nixCfg.Init(nil))
+	nixCfg.Init()
 
 	err := Activate(exc, mach, preset, "/nix/store/abc-closure", "switch", "", nixCfg, nixver.FlavorNix)
 

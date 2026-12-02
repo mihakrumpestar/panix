@@ -29,7 +29,7 @@ type validator interface {
 // grammar: colors through style.ParseColor, border preset names through
 // style.BorderByName, padding and spinner interval bounds, glyph control
 // characters and spinner frame renderer constraints. Zero/empty values are valid
-// and mean "inherit from the base theme". The error names the YAML field path and
+// and mean "inherit from the base theme". The error names the field path and
 // the offending value.
 //
 // It runs on every theme parsed from a themes file, before merging, so garbage
@@ -69,9 +69,9 @@ func validateGlyphField(path, value string) error {
 	return nil
 }
 
-// validateThemeValue validates one theme value at the YAML field path: types
+// validateThemeValue validates one theme value at the serialized field path: types
 // implementing validator validate their fields, plain structs recurse field by
-// field deriving paths from the yaml tags.
+// field deriving paths from the JSON tags.
 func validateThemeValue(path string, value reflect.Value) error {
 	if value.CanInterface() {
 		if validatable, ok := reflect.TypeAssert[validator](value); ok {
@@ -91,7 +91,7 @@ func validateThemeValue(path string, value reflect.Value) error {
 			continue // derived render values are never user-supplied data
 		}
 
-		err := validateThemeValue(yamlFieldPath(path, field), value.Field(index))
+		err := validateThemeValue(jsonFieldPath(path, field), value.Field(index))
 		if err != nil {
 			return err
 		}
@@ -100,9 +100,9 @@ func validateThemeValue(path string, value reflect.Value) error {
 	return nil
 }
 
-// yamlFieldPath extends path with the field's yaml key ("section.field").
-func yamlFieldPath(path string, field reflect.StructField) string {
-	name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+// jsonFieldPath extends path with the field's JSON key ("section.field").
+func jsonFieldPath(path string, field reflect.StructField) string {
+	name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 	if name == "" {
 		name = field.Name
 	}

@@ -87,7 +87,7 @@ func rsyncCommandArgs(machine *machine.Machine, activeSSH ssh.SSHClient, source 
 // isBuiltinRsyncCommand reports whether the command is still the built-in one,
 // which needs no --rsync-path.
 func isBuiltinRsyncCommand(command []string) bool {
-	return slices.Equal(command, structdefault.List[attributes.Attributes]("RsyncCommand"))
+	return slices.Equal(command, structdefault.List[machine.Machine]("RsyncCommand"))
 }
 
 // remoteRsyncPath renders the --rsync-path value: the elevation command followed

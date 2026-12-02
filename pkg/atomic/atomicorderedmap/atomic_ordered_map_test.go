@@ -6,8 +6,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"sync"
 	"testing"
-
-	"github.com/goccy/go-yaml"
 )
 
 func TestNew(t *testing.T) {
@@ -296,12 +294,6 @@ func TestJSONUnmarshalNil(t *testing.T) {
 
 	err := json.Unmarshal([]byte(data), nilMap)
 	assert.Error(t, err, "UnmarshalJSON on nil should return error")
-}
-
-func TestYAMLMarshalUnmarshal(t *testing.T) {
-	t.Parallel()
-
-	testMarshalUnmarshal(t, yaml.Marshal, yaml.Unmarshal)
 }
 
 func TestConcurrentAccess(t *testing.T) {

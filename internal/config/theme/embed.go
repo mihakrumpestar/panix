@@ -8,20 +8,17 @@ import (
 
 	"github.com/pkg/errors"
 
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
+	"github.com/mihakrumpestar/panix/pkg/jsonx"
 )
 
-// baseThemeName is the embedded theme every partial theme merges onto: the full
-// built-in theme in builtin/panix.yml. The theme selected when none is configured
-// is the kong `default:"panix"` tag on Flags.Tui.Theme.
-const baseThemeName = "panix"
+// DefaultName names the full built-in theme that every partial theme merges onto.
+const DefaultName = "panix"
 
-// builtinDir is the committed embedded built-in theme directory: one
-// <name>.yml per built-in theme plus panix.yml for the full default, the single
-// source of truth for built-in themes.
+// builtinDir contains one <name>.json per built-in theme, including the full
+// default panix.json. These files are the source of truth for built-in themes.
 const builtinDir = "builtin"
 
-//go:embed builtin/*.yml
+//go:embed builtin/*.json
 var builtinFS embed.FS
 
 // embeddedThemes caches the parsed embedded built-in themes. Parsing and
@@ -33,7 +30,7 @@ var (
 	errEmbeddedThemes  error
 )
 
-// loadEmbeddedThemes parses every embedded builtin/*.yml exactly once and returns
+// loadEmbeddedThemes parses every embedded builtin/*.json exactly once and returns
 // the name-keyed themes. The returned map is the shared cache: callers must not
 // mutate it (use the accessors, which deep copy). Failures are cached too.
 func loadEmbeddedThemes() (map[string]Theme, error) {
@@ -48,7 +45,7 @@ func loadEmbeddedThemes() (map[string]Theme, error) {
 		themes := make(map[string]Theme, len(entries))
 
 		for _, entry := range entries {
-			name := strings.TrimSuffix(entry.Name(), ".yml")
+			name := strings.TrimSuffix(entry.Name(), ".json")
 
 			data, readErr := builtinFS.ReadFile(path.Join(builtinDir, entry.Name()))
 			if readErr != nil {
@@ -59,7 +56,7 @@ func loadEmbeddedThemes() (map[string]Theme, error) {
 
 			var theme Theme
 
-			err = yamlx.Decode(data, &theme)
+			err = jsonx.Decode(data, &theme)
 			if err != nil {
 				errEmbeddedThemes = errors.Wrapf(err, "decode embedded theme %q", name)
 
@@ -133,9 +130,9 @@ func BuiltinThemeModes() map[string]string {
 // defaultTheme returns a deep copy of the embedded full "panix" theme: the
 // merge base for every partial theme and the source of DefaultTheme.
 func defaultTheme() Theme {
-	theme, ok := builtinTheme(baseThemeName)
+	theme, ok := builtinTheme(DefaultName)
 	if !ok {
-		panic(errors.Errorf("embedded theme %q is missing", baseThemeName))
+		panic(errors.Errorf("embedded theme %q is missing", DefaultName))
 	}
 
 	return theme

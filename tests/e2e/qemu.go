@@ -47,7 +47,7 @@ type qemuVM struct {
 // nix-less VM runs netAirGapped so its scenario is enforced at the QEMU
 // level; VMs that bake images or substitute closures need netOpen.
 func userNetdev(hostFwdPort int, restrictNet netRestrict) string {
-	netdev := fmt.Sprintf("user,id=net0,hostfwd=tcp::%d-:22", hostFwdPort)
+	netdev := fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", hostFwdPort)
 
 	if restrictNet == netAirGapped {
 		netdev += ",restrict=on"
@@ -60,30 +60,34 @@ func startQEMU(logName string, hostFwdPort int, restrictNet netRestrict, extraAr
 	consolePath := filepath.Join(logDirPath, logName+"-"+consoleLogName)
 	fifoPath := filepath.Join(logDirPath, logName+"-serial.fifo")
 
-	_ = os.Remove(fifoPath)
-
 	err := syscall.Mkfifo(fifoPath, filePerm)
 	if err != nil {
 		return nil, errors.Wrap(err, "create FIFO")
 	}
 
+	guest := &qemuVM{fifoPath: fifoPath}
+
 	_, cancel, consoleFile, err := startConsoleLogger(fifoPath, consolePath)
 	if err != nil {
+		guest.kill()
+
 		return nil, err
 	}
 
-	args := buildQEMUArgs(hostFwdPort, restrictNet, fifoPath, extraArgs...)
-	cmd := exec.CommandContext(context.Background(), "qemu-system-x86_64", args...) //nolint:gosec
+	guest.cancelRead = cancel
 
-	err = cmd.Start()
+	args := buildQEMUArgs(hostFwdPort, restrictNet, fifoPath, extraArgs...)
+	guest.cmd = exec.CommandContext(context.Background(), "qemu-system-x86_64", args...) //nolint:gosec
+
+	err = guest.cmd.Start()
 	if err != nil {
-		cancel()
+		guest.kill()
 		closeWithoutErrCheck(consoleFile)
 
 		return nil, errors.Wrapf(err, "start QEMU %s", logName)
 	}
 
-	return &qemuVM{cmd: cmd, fifoPath: fifoPath, cancelRead: cancel}, nil
+	return guest, nil
 }
 
 func startConsoleLogger(fifoPath, consolePath string) (context.Context, context.CancelFunc, *os.File, error) {
@@ -139,18 +143,22 @@ func buildQEMUArgs(hostFwdPort int, restrictNet netRestrict, fifoPath string, ex
 }
 
 func (vm *qemuVM) kill() {
-	if vm == nil || vm.cmd == nil || vm.cmd.Process == nil {
+	if vm == nil {
 		return
 	}
 
-	_ = vm.cmd.Process.Kill()
-	_ = vm.cmd.Wait()
+	if vm.cmd != nil && vm.cmd.Process != nil {
+		_ = vm.cmd.Process.Kill()
+		_ = vm.cmd.Wait()
+	}
 
 	if vm.cancelRead != nil {
 		vm.cancelRead()
 	}
 
-	_ = os.Remove(vm.fifoPath)
+	if vm.fifoPath != "" {
+		_ = os.Remove(vm.fifoPath)
+	}
 }
 
 func createDisk(name string, args ...string) (string, error) {

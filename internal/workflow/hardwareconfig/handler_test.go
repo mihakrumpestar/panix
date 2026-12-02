@@ -255,7 +255,7 @@ func TestPrepare(t *testing.T) {
 
 			fake := testutil.NewFaker()
 			conf := &config.Config{
-				Flags: flags.Flags{WorkflowFlags: flags.WorkflowFlags{
+				Flags: flags.Flags{WorkflowOptions: flags.WorkflowOptions{
 					EvalFlags: flags.EvalFlags{SkipPhases: tt.skipPhases},
 				}},
 				Fleet: fake.Fleet(fake.Flake(inst)),

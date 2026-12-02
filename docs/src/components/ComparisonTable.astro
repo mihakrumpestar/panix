@@ -23,7 +23,7 @@ import { fetchRepoStars } from "../lib/fetch-repo-stars";
 // - Health means service-level checks after activation. Activation failure
 //   and SSH liveness don't count; a rollback trigger is not a health check.
 // - Config changes asks what must change in your flake or configs. Fleet
-//   descriptor files beside your configs (panix.yml, krops.nix, nixops.nix)
+//   descriptor files beside your configs (panix.nix, krops.nix, nixops.nix)
 //   don't count; required dependencies like disko don't either.
 // - TONE_RANK linearizes the 2-axis tone system as good < warn < neutral <
 //   off: neutral below warn is deliberate (matches the legend order), so
@@ -1352,7 +1352,7 @@ const CAP_NOTES: Record<string, string> = {
     "Who drives the deployment: your machine, the targets, or a server?",
   state: "What does the tool remember between runs?",
   flake:
-    "Must the tool itself be wired into your flake or config (module, output, import)? Fleet descriptor files beside your configs (panix.yml, krops.nix, nixops.nix) don't count; required dependencies like disko don't either",
+    "Must the tool itself be wired into your flake or config (module, output, import)? Fleet descriptor files beside your configs (panix.nix, krops.nix, nixops.nix) don't count; required dependencies like disko don't either",
   secrets:
     "How are secrets delivered to machines and where are they decrypted?",
 };

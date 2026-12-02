@@ -1,62 +1,16 @@
 package theme
 
 import (
-	"reflect"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/mihakrumpestar/panix/pkg/tui/spinner"
-	"github.com/mihakrumpestar/panix/pkg/tui/style"
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// TestThemeBorderValidateTagsMatchRegistry pins the schema-facing validate tags on
-// ThemeBorder to the border preset registry. The generated schema enum and the
-// runtime Theme.Validate check must agree on exactly style.BorderNames().
-func TestThemeBorderValidateTagsMatchRegistry(t *testing.T) {
-	t.Parallel()
-
-	expected := style.BorderNames()
-	borderReflectType := reflect.TypeFor[ThemeBorder]()
-
-	for field := range borderReflectType.Fields() {
-		if field.Tag.Get("yaml") == "-" {
-			continue // derived render field: no validate tag
-		}
-
-		t.Run(field.Name, func(t *testing.T) {
-			t.Parallel()
-
-			got := oneofValues(t, field.Tag.Get("validate"))
-
-			assert.ElementsMatch(t, expected, got,
-				"validate tag enum must match style.BorderNames() exactly")
-		})
-	}
-}
-
-// oneofValues extracts the values of the first "oneof=" segment from a validate
-// tag (the grammar pkg/yamlschema consumes).
-func oneofValues(t *testing.T, validateTag string) []string {
-	t.Helper()
-
-	for segment := range strings.SplitSeq(validateTag, ",") {
-		value, ok := strings.CutPrefix(strings.TrimSpace(segment), "oneof=")
-		if ok {
-			return strings.Fields(value)
-		}
-	}
-
-	require.FailNow(t, "validate tag carries no oneof constraint", "tag: %q", validateTag)
-
-	return nil
-}
-
 // TestThemeValidate is the value rules table for Theme.Validate: every error names
-// the YAML field path and offending value, while zero/empty values stay valid.
+// the field path and offending value, while zero/empty values stay valid.
 //
 //nolint:funlen,maintidx // large validation table
 func TestThemeValidate(t *testing.T) {
@@ -100,19 +54,19 @@ func TestThemeValidate(t *testing.T) {
 		{
 			name: "valid spinner frames",
 			theme: Theme{
-				Spinner: ThemeSpinner{Frames: []string{"⣾", "⣽"}, Interval: yamlx.Duration(120 * time.Millisecond)},
+				Spinner: ThemeSpinner{Frames: []string{"⣾", "⣽"}, Interval: SpinnerInterval(120 * time.Millisecond)},
 			},
 		},
 		{
 			name: "valid spinner interval bounds",
 			theme: Theme{
-				Spinner: ThemeSpinner{Interval: yamlx.Duration(spinner.MinInterval)},
+				Spinner: ThemeSpinner{Interval: SpinnerInterval(spinner.MinInterval)},
 			},
 		},
 		{
 			name: "valid maximum spinner interval",
 			theme: Theme{
-				Spinner: ThemeSpinner{Interval: yamlx.Duration(spinner.MaxInterval)},
+				Spinner: ThemeSpinner{Interval: SpinnerInterval(spinner.MaxInterval)},
 			},
 		},
 		{
@@ -210,21 +164,21 @@ func TestThemeValidate(t *testing.T) {
 		{
 			name: "negative spinner interval",
 			theme: Theme{
-				Spinner: ThemeSpinner{Interval: yamlx.Duration(-time.Second)},
+				Spinner: ThemeSpinner{Interval: SpinnerInterval(-time.Second)},
 			},
 			wantErrSubstrs: []string{"spinner.interval", "-1s", "between"},
 		},
 		{
 			name: "nanosecond spinner interval",
 			theme: Theme{
-				Spinner: ThemeSpinner{Interval: yamlx.Duration(120 * time.Nanosecond)},
+				Spinner: ThemeSpinner{Interval: SpinnerInterval(120 * time.Nanosecond)},
 			},
 			wantErrSubstrs: []string{"spinner.interval", "120ns", "between"},
 		},
 		{
 			name: "too short spinner interval",
 			theme: Theme{
-				Spinner: ThemeSpinner{Interval: yamlx.Duration(5 * time.Millisecond)},
+				Spinner: ThemeSpinner{Interval: SpinnerInterval(5 * time.Millisecond)},
 			},
 			wantErrSubstrs: []string{"spinner.interval", "5ms", "between"},
 		},

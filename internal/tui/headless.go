@@ -43,7 +43,7 @@ func NewHeadless(ctx context.Context, conf *config.Config) error {
 
 	if interval := conf.Flags.Logging.ProgressInterval; interval != nil && *interval > 0 {
 		progress.Go(func() {
-			logWorkflowProgress(ctx, conf, workflowI.Done(), *interval)
+			logWorkflowProgress(ctx, conf, workflowI.Done(), interval.Duration())
 		})
 	}
 

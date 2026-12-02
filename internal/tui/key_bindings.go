@@ -266,7 +266,8 @@ func (m *model) handleForceQuit() zeroterm.Cmd {
 }
 
 func (m *model) setFailedMachinesErrorIfNil() {
-	if m.err != nil {
+	// Replay displays captured results and may not have live fleet logs.
+	if m.isSnapshot || m.err != nil {
 		return
 	}
 

@@ -9,9 +9,51 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/filepermissions"
+	"github.com/mihakrumpestar/panix/internal/config/theme"
+	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+//nolint:paralleltest // isolateReadEnvironment uses t.Chdir/t.Setenv.
+func TestReadReplaysLegacyExample(t *testing.T) {
+	example, err := filepath.Abs(filepath.Join("..", "..", "examples", "panix-snapshot-1786805167-1786805230-manual-x7k2m9.json"))
+	require.NoError(t, err)
+
+	isolateReadEnvironment(t)
+
+	conf, err := Read(example, nil)
+	require.NoError(t, err)
+	requireBuiltinTheme(t, conf, theme.DefaultName)
+
+	assert.Equal(t, []phase.Phase{phase.Inspect, phase.Build, phase.Transfer, phase.Activate}, conf.Phases)
+	require.NotNil(t, conf.Fleet)
+	require.Len(t, conf.Fleet.CacheMachineInfos, 2)
+
+	for _, leaf := range conf.Fleet.AllMachines() {
+		assert.NotEmpty(t, leaf.Machine.PhaseXpaths[phase.Transfer].String())
+		assert.NotEmpty(t, leaf.Installable.PhaseXpaths[phase.Build].String())
+		assert.Positive(t, leaf.Machine.Logs.PhaseLogs.Len())
+	}
+}
+
+//nolint:paralleltest // isolateReadEnvironment and nixInvocationCanary use t.Chdir/t.Setenv.
+func TestReadKeepsRecordedProjectAndProfilePassive(t *testing.T) {
+	workDir, _ := isolateReadEnvironment(t)
+	marker := nixInvocationCanary(t)
+
+	recorded := newSnapshotTestConfig()
+	recorded.Flags.Config = writeReadFixture(t, workDir, "project.nix", `throw "recorded project was evaluated"`)
+	recorded.Flags.Profile.CPU = filepath.Join(workDir, "cpu.pprof")
+	path := writeSnapshot(t, t.TempDir(), recorded)
+
+	conf, err := Read(path, nil)
+	require.NoError(t, err)
+	assert.Equal(t, recorded.Flags.Config, conf.Flags.Config)
+	assert.Equal(t, recorded.Flags.Profile.CPU, conf.Flags.Profile.CPU)
+	require.NoFileExists(t, marker, "the recorded project must not be evaluated")
+	require.NoFileExists(t, recorded.Flags.Profile.CPU, "replay must not start profiling")
+}
 
 func newSnapshotTestConfig() *config.Config {
 	conf := &config.Config{}

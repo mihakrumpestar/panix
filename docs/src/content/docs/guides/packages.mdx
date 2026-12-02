@@ -34,7 +34,7 @@ Export derivations under `packages.<system>.<name>`:
 }
 ```
 
-The attribute name in your panix YAML must match `packages.<system>.<name>` in the flake.
+The installable name in `panix.nix` must match `<name>` in `packages.<system>.<name>` in the flake.
 
 :::note
 Panix does not pass `--system` to `nix build`. Ensure your flake exports packages for the correct system(s).
@@ -42,21 +42,19 @@ Panix does not pass `--system` to `nix build`. Ensure your flake exports package
 
 ## Panix Configuration
 
-```yaml
-fleet:
-  flakes:
-    my-tools:
-      url: path:../my-tools-flake
-
-      installables:
-        packages:
-          my-tool:                     # Must match packages.<system>.my-tool
-            user: alice                # Install into alice's nix profile
-            machines:
-              workstation:
-                ssh:
-                  hostname: ws.lan
-                  username: root        # SSH as root, activate as alice
+```nix
+{
+  fleet.flakes.my-tools = {
+    url = "path:../my-tools-flake";
+    installables.packages.my-tool = {
+      user = "alice"; # Install into Alice's profile.
+      machines.workstation.ssh = {
+        hostname = "ws.lan";
+        username = "root";
+      };
+    };
+  };
+}
 ```
 
 A common pattern is deploying the system config as root and user tools as the target user, by defining both installable types under one flake. See [Configuration Model](/concepts/configuration-model/) for that layout.
@@ -65,7 +63,7 @@ A common pattern is deploying the system config as root and user tools as the ta
 During bootstrap, `packages` installs land in the in-memory installer's store and are lost on reboot. Exclude them during bootstrap with `--tags=nixosConfigurations` (see [Tag Filtering](/configuration/tag-filtering/)).
 :::
 
-Packages-specific nix flags (`profile_add_default_flags`, `profile_add_env`) follow the same [inheritance and override semantics](/configuration/nix-flags/) as other nix flags.
+Set package-specific options (`profile_add_default_flags`, `profile_add_env`) under the installable's [`nix`](/configuration/nix-flags/) settings.
 
 ## Deploying nixvim
 
@@ -79,7 +77,7 @@ packages.${system}.default = nixvim.lib.nixvim.modules.buildNixvimWith {
 ```
 
 
-The panix YAML is the same as any `packages` installable. For module-based integration with generation rollback and XDG config management, deploy nixvim through a `homeConfigurations` installable using `nixvim.homeModules.nixvim`.
+Use a `packages` installable in `panix.nix`. For module-based integration with generation rollback and XDG config management, deploy nixvim through a `homeConfigurations` installable using `nixvim.homeModules.nixvim`.
 
 ## Deploying nvf
 
@@ -93,11 +91,13 @@ packages.${system}.default =
   }).neovim;
 ```
 
-The panix YAML is identical to the nixvim case.
+Use the same `packages` configuration as for nixvim.
 
 ## Deploying nix-maid
 
-[nix-maid](https://github.com/viperML/nix-maid) manages declarative dotfiles and systemd user units through a bundle activated via `bin/activate` (systemd-tmpfiles + sd-switch), rather than `nix profile add`. Build a bundle under a `maidConfigurations` output using its callable flake API:
+[nix-maid](https://codeberg.org/viperML/nix-maid) manages dotfiles and systemd user units through a bundle activated via `bin/activate` (systemd-tmpfiles + sd-switch), rather than `nix profile add`.
+
+To define a new bundle, use `inputs.nix-maid.url = "git+https://codeberg.org/viperML/nix-maid";` and expose the bundle under `maidConfigurations` using the [standalone flake API](https://viperml.codeberg.page/nix-maid/installation.html#standalone-flakes):
 
 ```nix
 maidConfigurations.my-config = nix-maid pkgs {
@@ -106,16 +106,13 @@ maidConfigurations.my-config = nix-maid pkgs {
 };
 ```
 
-```yaml
-fleet:
-  flakes:
-    my-infra:
-      installables:
-        maidConfigurations:
-          my-config:
-            user: myuser
-            machines:
-              workstation:
+```nix
+{
+  fleet.flakes.my-infra.installables.maidConfigurations.my-config = {
+    user = "myuser";
+    machines.workstation = { };
+  };
+}
 ```
 
 :::caution
@@ -126,4 +123,4 @@ Activation requires a running systemd user session and D-Bus user bus on the tar
 
 - **No rollback for `packages` and `maidConfigurations`**: Panix rollback is skipped (no profile path). For `packages`, use `nix profile history` and `nix profile rollback` on the target machine directly.
 - **No activation modes**: both types activate immediately, no `switch`, `boot`, `test`, or `dry-activate` modes.
-- **Profile conflicts** (`packages` only): `nix profile add` uses the user's default profile. Use `profile_add_default_flags: ["--priority", "10", "$PANIX_CLOSURE"]` to control priority, keeping `$PANIX_CLOSURE` so Panix still passes the package.
+- **Profile conflicts** (`packages` only): `nix profile add` uses the user's default profile. Use `nix.profile_add_default_flags = [ "--priority" "10" "$PANIX_CLOSURE" ];` to control priority, keeping `$PANIX_CLOSURE` so Panix still passes the package.

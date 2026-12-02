@@ -28,34 +28,31 @@ These two are exact-match keywords, not shell commands: anything else, including
 
 ## Example
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
+Set the hook lists on the machine:
 
-```yaml
-machines:
-  server:
-    bootstrap:
-      post_bootstrap_hooks:
-        - systemd-cryptenroll --tpm2-device=auto /dev/sda2
-      post_bootstrap_install_hooks:
-        - echo "Installation complete, preparing for reboot"
-      post_bootstrap_provisioned_hooks:
-        - reboot # second reboot
-        - waitForOffline
-        - waitForOnline
-        - systemctl enable --now my-service
+```nix
+{
+  bootstrap = {
+    post_bootstrap_hooks = [ "systemd-cryptenroll --tpm2-device=auto /dev/sda2" ];
+    post_bootstrap_install_hooks = [ ''echo "Installation complete, preparing for reboot"'' ];
+    post_bootstrap_provisioned_hooks = [
+      "reboot" # Second reboot.
+      "waitForOffline"
+      "waitForOnline"
+      "systemctl enable --now my-service"
+    ];
+  };
+}
 ```
 
 ## Disable Automatic Reboot
 
-To prevent automatic reboot after `nixos-install` (useful for manual inspection or custom reboot handling):
+To prevent automatic reboot after `nixos-install`, set this on the machine:
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
-
-```yaml
-machines:
-  server:
-    bootstrap:
-      disable_automatic_reboot: true
+```nix
+{
+  bootstrap.disable_automatic_reboot = true;
+}
 ```
 
 When automatic reboot is disabled, `post_bootstrap_provisioned_hooks` still runs immediately after `nixos-install`, inside the installer environment over bootstrap SSH, before any reboot.

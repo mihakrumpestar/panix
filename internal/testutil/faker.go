@@ -48,7 +48,7 @@ func (f *Faker) Machine() *machine.Machine {
 	}
 	mach.SSH = f.SSHClient()
 	mach.SudoProgram = attributes.SudoProgram("sudo")
-	structdefault.Apply(&mach.Attributes)
+	structdefault.Apply(mach)
 
 	return mach
 }

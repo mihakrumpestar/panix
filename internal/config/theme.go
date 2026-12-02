@@ -15,11 +15,6 @@ type Theme struct {
 	Name     string
 }
 
-// defaultThemeName is the built-in theme selected when a snapshot has no usable
-// theme reference. It mirrors the kong default on Flags.Tui.Theme and the base
-// theme of the theme package.
-const defaultThemeName = "panix"
-
 // ResolveTheme returns the resolved runtime theme for Theme.Name, built fresh
 // from Theme.Registry. ok is false when the registry is missing or the name is
 // unknown.
@@ -31,10 +26,9 @@ func (c *Config) ResolveTheme() (*theme.Theme, bool) {
 	return c.Theme.Registry.Build(c.Theme.Name)
 }
 
-// resolveTheme is the single source of truth for theme resolution, called from
-// applyConfigDefaults and PostUnmarshalInit. It builds the registry (built-ins
+// resolveTheme is the single source of truth for theme resolution. It builds the registry (built-ins
 // plus the merged user themes files), loads the themes file selected by
-// Flags.Tui.ThemesFile (empty means implicit ./panix-themes.yml discovery) and
+// Flags.Tui.ThemesFile (empty means implicit ./panix-themes.nix discovery) and
 // validates that Flags.Tui.Theme names an existing theme. The resolved theme is
 // derived on use via ResolveTheme, never stored.
 func (c *Config) resolveTheme() error {
@@ -60,35 +54,31 @@ func (c *Config) resolveTheme() error {
 	return nil
 }
 
-// resolveSnapshotTheme installs a best-effort theme for a decoded snapshot.
-// Snapshots are debugging artifacts: every theme problem is swallowed and the
-// built-in default is used instead of failing the load. It still uses the normal
-// registry path, so a valid custom theme named in flags.tui.theme resolves when
-// its themes file is available. Normal config loading stays strict through
-// resolveTheme.
-func (c *Config) resolveSnapshotTheme() {
+// resolveSnapshotTheme reuses normal Nix theme lookup without treating theme
+// errors as replay errors. The override selects a file without changing the
+// snapshot's saved flags.
+func (c *Config) resolveSnapshotTheme(themesFile *string) {
+	registry := theme.NewRegistry()
 	name := c.Flags.Tui.Theme
+
 	if name == "" {
-		c.setDefaultSnapshotTheme()
+		c.Theme = Theme{Registry: registry, Name: theme.DefaultName}
 
 		return
 	}
 
-	registry := theme.NewRegistry()
+	path := c.Flags.Tui.ThemesFile
+	if themesFile != nil {
+		path = *themesFile
+	}
 
-	err := registry.LoadUserThemes(c.Flags.Tui.ThemesFile)
-	if err != nil || !registry.Has(name) {
-		c.setDefaultSnapshotTheme()
+	// A failed load leaves the registry unchanged, so built-in themes still work.
+	_ = registry.LoadUserThemes(path)
 
-		return
+	if !registry.Has(name) {
+		name = theme.DefaultName
+		registry = theme.NewRegistry()
 	}
 
 	c.Theme = Theme{Registry: registry, Name: name}
-}
-
-// setDefaultSnapshotTheme resets to a built-in-only registry: a snapshot without a
-// usable theme must render the built-in default even when a user themes file
-// shadows it.
-func (c *Config) setDefaultSnapshotTheme() {
-	c.Theme = Theme{Registry: theme.NewRegistry(), Name: defaultThemeName}
 }

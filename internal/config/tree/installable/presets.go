@@ -8,8 +8,7 @@ import (
 )
 
 // CustomOutputTypes maps user-declared custom flake output type names to their
-// presets, loaded from the top-level output_types section of panix.yml and
-// applied with the same merge semantics as built-in presets.
+// presets from the top-level output_types configuration.
 type CustomOutputTypes = *atomicorderedmap.AtomicOrderedMap[string, Preset]
 
 // BootstrapMode selects how a preset's targets are bootstrapped.
@@ -26,40 +25,31 @@ const (
 	BootstrapNixInstall BootstrapMode = "nix-install"
 )
 
-// Preset defines the build path, activation mechanism, and profile management
-// for a FlakeOutputType. Fields come in three kinds: user-overridable (a
-// non-zero per-installable value wins), type-level (intrinsic to the output
-// type, always from the default) and docs-only (never read from or written to
-// config).
+// Preset defines the build path, activation mechanism, profile management and
+// bootstrap behavior for a FlakeOutputType. An installable uses its type's
+// preset unchanged.
 //
 //nolint:lll
 type Preset struct {
-	// User-overridable fields.
-	OutputTypeAttr        string   `yaml:"output_type_attr,omitempty" json:"output_type_attr,omitempty" desc:"Top-level flake output attribute used in the attrpath (defaults to the output type key)"`
-	BuildPath             string   `yaml:"build_path,omitempty" json:"build_path,omitempty" desc:"Build path within the flake output"`
-	ProfilePath           string   `yaml:"profile_path,omitempty" json:"profile_path,omitempty" desc:"Nix profile path"`
-	ActivationPath        string   `yaml:"activation_path,omitempty" json:"activation_path,omitempty" desc:"Activation script path in the closure"`
-	SetProfile            *bool    `yaml:"set_profile,omitempty" json:"set_profile,omitempty" desc:"Run nix-env --profile --set before activation"`
-	ActivationModes       []string `yaml:"activation_supported_modes,omitempty" json:"activation_supported_modes,omitempty" desc:"Activation modes"`
-	NonMutatingModes      []string `yaml:"activation_non_mutating_modes,omitempty" json:"activation_non_mutating_modes,omitempty" desc:"Activation modes that do not mutate the target system (auto rollback is skipped for these modes)"`
-	ProfileSkipModes      []string `yaml:"activation_profile_skip_modes,omitempty" json:"activation_profile_skip_modes,omitempty" desc:"Activation modes that skip setting the profile before activation (the activation runs against the passed closure without switching the profile to it)"`
-	ActivationDefaultMode string   `yaml:"activation_default_mode,omitempty" json:"activation_default_mode,omitempty" desc:"Default activation mode"`
+	OutputTypeAttr        string   `json:"output_type_attr,omitempty" desc:"Top-level flake output attribute used in the attrpath (defaults to the output type key)"`
+	BuildPath             string   `json:"build_path,omitempty" desc:"Build path within the flake output"`
+	ProfilePath           string   `json:"profile_path,omitempty" desc:"Nix profile path"`
+	ActivationPath        string   `json:"activation_path,omitempty" desc:"Activation script path in the closure"`
+	SetProfile            *bool    `json:"set_profile,omitempty" desc:"Run nix-env --profile --set before activation"`
+	ActivationModes       []string `json:"activation_supported_modes,omitempty" desc:"Activation modes"`
+	NonMutatingModes      []string `json:"activation_non_mutating_modes,omitempty" desc:"Activation modes that do not mutate the target system (auto rollback is skipped for these modes)"`
+	ProfileSkipModes      []string `json:"activation_profile_skip_modes,omitempty" desc:"Activation modes that skip setting the profile before activation (the activation runs against the passed closure without switching the profile to it)"`
+	ActivationDefaultMode string   `json:"activation_default_mode,omitempty" desc:"Default activation mode"`
 
-	// Type-level fields: not user-configurable, always taken from the type
-	// default (for custom types, from their output_types declaration).
-	IsSystemLevel *bool `yaml:"system_level,omitempty" json:"system_level,omitempty" desc:"System-level (root) vs user-level. Type-level field: set only under output_types declarations"`
-	// Bootstrap is the bootstrap mode of the output type. Type-level like
-	// system_level: per-installable preset values are ignored, the declared
-	// (or built-in) type value always wins. The oneof values mirror the
-	// BootstrapMode constants; the schema test pins the sync.
-	Bootstrap            BootstrapMode `yaml:"bootstrap_mode,omitempty" json:"bootstrap_mode,omitempty" validate:"omitempty,oneof=nixos nix-install" desc:"Bootstrap mode for this output type: 'nixos' (full NixOS bootstrap) or 'nix-install' (install Nix on targets that lack it); empty disables bootstrap. Type-level field: set only under output_types declarations"`
-	OmitTypeFromAttrPath bool          `yaml:"omit_type_from_attr_path,omitempty" json:"omit_type_from_attr_path,omitempty" desc:"Omit output type from attrpath (for packages where nix auto-resolves bare names). Type-level field: set only under output_types declarations"`
+	IsSystemLevel        *bool         `json:"system_level,omitempty" desc:"System-level (root) vs user-level"`
+	Bootstrap            BootstrapMode `json:"bootstrap_mode,omitempty" desc:"Bootstrap mode for this output type: 'nixos' (full NixOS bootstrap) or 'nix-install' (install Nix on targets that lack it); empty disables bootstrap"`
+	OmitTypeFromAttrPath bool          `json:"omit_type_from_attr_path,omitempty" desc:"Omit output type from attrpath (for packages where nix auto-resolves bare names)"`
 
 	// Docs-only presentation metadata for the generated output-type tables;
 	// custom types leave these empty and are never listed.
-	DocOrder      int    `yaml:"-" json:"-"`
-	DocDeploys    string `yaml:"-" json:"-"`
-	DocActivation string `yaml:"-" json:"-"`
+	DocOrder      int    `json:"-"`
+	DocDeploys    string `json:"-"`
+	DocActivation string `json:"-"`
 }
 
 // IsSystemLevelValue treats nil (not declared) as user level.
@@ -158,7 +148,7 @@ var presets = map[FlakeOutputType]Preset{
 		DocDeploys:    "[Arbitrary packages](/guides/packages/)",
 		DocActivation: "`nix profile add` (nix profile install under Lix)",
 	},
-	// User-defined output convention for nix-maid (https://github.com/viperML/nix-maid)
+	// User-defined output convention for nix-maid (https://codeberg.org/viperML/nix-maid)
 	// configuration bundles; activated via bin/activate in the closure.
 	FlakeOutputType("maidConfigurations"): {
 		IsSystemLevel:  new(false),
@@ -166,7 +156,7 @@ var presets = map[FlakeOutputType]Preset{
 		Bootstrap:      BootstrapNixInstall,
 
 		DocOrder:      7,
-		DocDeploys:    "[nix-maid](https://github.com/viperML/nix-maid)",
+		DocDeploys:    "[nix-maid](https://codeberg.org/viperML/nix-maid)",
 		DocActivation: "`bin/activate`",
 	},
 }

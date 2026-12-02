@@ -5,7 +5,6 @@ import (
 	"maps"
 	"sync"
 
-	"github.com/goccy/go-yaml"
 	"github.com/pkg/errors"
 )
 
@@ -280,77 +279,6 @@ func (m *AtomicOrderedMap[K, V]) UnmarshalJSON(data []byte) error {
 		m.index[p.Key] = len(m.keys)
 		m.keys = append(m.keys, p.Key)
 		m.values[p.Key] = p.Value
-	}
-
-	return nil
-}
-
-// YAML marshaling/unmarshaling
-
-var _ yaml.InterfaceMarshaler = (*AtomicOrderedMap[string, any])(nil)
-
-func (m *AtomicOrderedMap[K, V]) MarshalYAML() (any, error) {
-	pairs := m.Pairs()
-
-	result := make(yaml.MapSlice, 0, len(pairs))
-	for _, p := range pairs {
-		result = append(result, yaml.MapItem{Key: p.Key, Value: p.Value})
-	}
-
-	return result, nil
-}
-
-var _ yaml.InterfaceUnmarshaler = (*AtomicOrderedMap[string, any])(nil)
-
-func (m *AtomicOrderedMap[K, V]) UnmarshalYAML(decode func(any) error) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if m.index == nil {
-		m.index = make(map[K]int)
-	}
-
-	if m.values == nil {
-		m.values = make(map[K]V)
-	}
-
-	m.keys = m.keys[:0]
-	for k := range m.index {
-		delete(m.index, k)
-	}
-
-	for k := range m.values {
-		delete(m.values, k)
-	}
-
-	typed := make(map[K]V)
-
-	err := decode(&typed)
-	if err != nil {
-		return errors.Wrap(err, "failed to decode ordered map")
-	}
-
-	var mapSlice yaml.MapSlice
-
-	err = decode(&mapSlice)
-	if err != nil {
-		return errors.Wrap(err, "failed to decode ordered map keys")
-	}
-
-	for _, item := range mapSlice {
-		key, ok := item.Key.(K)
-		if !ok {
-			continue
-		}
-
-		value, exists := typed[key]
-		if !exists {
-			continue
-		}
-
-		m.index[key] = len(m.keys)
-		m.keys = append(m.keys, key)
-		m.values[key] = value
 	}
 
 	return nil

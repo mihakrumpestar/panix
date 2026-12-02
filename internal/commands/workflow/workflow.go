@@ -2,8 +2,8 @@ package commands_workflow
 
 import (
 	"context"
-	"os"
 
+	"github.com/alecthomas/kong"
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/phase"
@@ -11,8 +11,8 @@ import (
 	"github.com/pkg/errors"
 )
 
-func runWorkflow(cmd any, f flags.Flags, commandPhases []phase.Phase, prepare func(*config.Config) error) error {
-	conf, err := config.LoadConfig(f, flags.ExplicitMask(os.Args[1:], cmd))
+func runWorkflow(ctx *kong.Context, configPath string, generation int, commandPhases []phase.Phase, prepare func(*config.Config) error) error {
+	conf, err := config.LoadConfig(flags.NewArgs(ctx, configPath, generation), false)
 	if err != nil {
 		return errors.Wrap(err, "failed to load config")
 	}

@@ -1,11 +1,10 @@
 package phaseops
 
 import (
-	"fmt"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config/nix"
@@ -13,136 +12,109 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/internal/phase"
+	"github.com/mihakrumpestar/panix/internal/testutil"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
+	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// newRemoteMachine returns a machine initialized enough for SSH store URL
-// generation (hostname, port, username, initialized state pointer).
-func newRemoteMachine(t *testing.T, hostname string) *machine.Machine {
-	t.Helper()
+//nolint:paralleltest // The subtests share the fixture and its process-wide cache environment.
+func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
+	// Maps decoded from Nix arrive in alphabetical order. The first machine
+	// and the goroutine executing the build must not decide who builds.
+	target := newRemoteMachine("10.0.0.1")
+	target.SSH.ExtraFlags = []string{"-o", "ConnectTimeout=12"}
+	builder := newRemoteMachine("10.0.0.2")
+	builder.SSH.Port = 2222
+	builder.SSH.ExtraFlags = []string{"-o", "ConnectTimeout=34"}
+
+	require.NoError(t, target.InitSSH("local-test", nixver.Info{}))
+	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}))
+
+	inst := newLocalInstallable(t)
+	inst.Machines.Set("app", target)
+	inst.Machines.Set("z-builder", builder)
+	inst.BuildOn = "z-builder"
+
+	leaf := &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: target}
+
+	buildExec, buildLog := testutil.NewDryRunExecutioner(t, target, phase.Build)
+	built, err := BuildInstallable(buildExec, leaf, []string{"flake#attr"}, "system", "")
+	require.NoError(t, err)
+
+	buildLine := testutil.LastCommandLine(t, buildLog)
+	assert.Contains(t, buildLine, "--store ssh-ng://root@10.0.0.2:2222")
+	assert.Contains(t, buildLine, "ConnectTimeout=34")
+	assert.NotContains(t, buildLine, "ConnectTimeout=12")
+	assert.Equal(t, "ssh-ng://root@10.0.0.2:2222", built.StoreURL)
+
+	snapshot, err := json.Marshal(built)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"closure":"system_BUILD_OUTPUT_PATH_PLACEHOLDER"}`, string(snapshot))
+
+	inst.Preset.Bootstrap = installable.BootstrapNixOS
+
+	for _, tt := range []struct {
+		name            string
+		transferClosure bool
+		destination     string
+	}{
+		{"installer tool goes to the live store", false, "ssh-ng://root@10.0.0.1:22 "},
+		{"system closure goes to the future root", true, "ssh-ng://root@10.0.0.1:22?remote-store=local?root=/mnt "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			copyExec, copyLog := testutil.NewDryRunExecutioner(t, target, phase.Transfer)
+			require.NoError(t, CopyClosure(copyExec, leaf, built, tt.transferClosure))
+
+			copyLine := testutil.LastCommandLine(t, copyLog)
+			assert.Contains(t, copyLine, "--from ssh-ng://root@10.0.0.2:2222")
+			assert.Contains(t, copyLine, "--to "+tt.destination)
+			assert.Contains(t, copyLine, "ConnectTimeout=12", "the copy must retain the destination's SSH options")
+			assert.NotContains(t, copyLine, "ConnectTimeout=34")
+		})
+	}
+}
+
+func TestBuildInstallable_RejectsConflictingStore(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	builder := newRemoteMachine("10.0.0.2")
+	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}))
+
+	inst := newLocalInstallable(t)
+	inst.BuildOn = "builder"
+	inst.Machines.Set("builder", builder)
+	inst.Nix.BuildFlags = []string{"--store", "local"}
+
+	leaf := &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: builder}
+	exc, phaseLog := testutil.NewDryRunExecutioner(t, builder, phase.Build)
+	_, err := BuildInstallable(exc, leaf, []string{"flake#attr"}, "system", "")
+
+	assert.Empty(t, testutil.CommandLines(t, phaseLog))
+	require.ErrorContains(t, err, "--store")
+}
+
+func newRemoteMachine(hostname string) *machine.Machine {
 	machineI := &machine.Machine{}
+	machineI.Init(hostname, nil)
 	machineI.SSH.Hostname = hostname
 	machineI.SSH.Port = 22
 	machineI.SSH.Username = "root"
-	machineI.State = atomicpointer.New[machine.State]()
 
 	return machineI
 }
 
-// newRemoteInstallable returns a remote-mode installable owning the given
-// machines in declaration order. Nix defaults are materialized as config init
-// does, so the argv asserts see the built-in prefixes and flags.
-func newRemoteInstallable(t *testing.T, machines ...*machine.Machine) *installable.Installable {
-	t.Helper()
-
-	inst := &installable.Installable{}
-	inst.Nix.BuildMode = nix.BuildModeRemote
-	require.NoError(t, inst.Nix.Init(nil))
-
-	inst.Machines = atomicorderedmap.New[string, *machine.Machine]()
-
-	for i, m := range machines {
-		inst.Machines.Set(fmt.Sprintf("machine-%d", i), m)
-	}
-
-	return inst
-}
-
-// TestNixBuildCommand_RemoteModePinnedToFirstMachine is the regression test
-// for remote builds racing: the Build phase is once-per-installable and any
-// machine's goroutine may execute it, but the --store URL must always target
-// the first declared machine, because the transfer phase copies the closure
-// --from that same machine. The command takes no executing-machine input, so
-// it is identical no matter which goroutine builds.
-func TestNixBuildCommand_RemoteModePinnedToFirstMachine(t *testing.T) {
-	t.Parallel()
-
-	first := newRemoteMachine(t, "10.0.0.1")
-	second := newRemoteMachine(t, "10.0.0.2")
-	inst := newRemoteInstallable(t, first, second)
-
-	cmd := nixBuildCommand(inst, []string{"flake#attr"}, "")
-
-	storeIdx := slices.Index(cmd, "--store")
-	require.NotEqual(t, -1, storeIdx, "remote build command must contain --store: %v", cmd)
-	assert.Equal(t, "ssh-ng://root@10.0.0.1:22", cmd[storeIdx+1])
-}
-
-// TestRemoteBuilderSSH_PanicsOnNoMachines verifies the invariant contract:
-// validation rejects remote mode without machines, so reaching this state at
-// runtime is an internal error that fails loudly (recovered into a phase
-// error by onceasync/pool), mirroring Machine.GetActiveSSH.
-func TestRemoteBuilderSSH_PanicsOnNoMachines(t *testing.T) {
-	t.Parallel()
-
-	inst := newRemoteInstallable(t)
-
-	assert.PanicsWithValue(
-		t,
-		"internal error: remote-mode installable has no machines (validation should have rejected it)",
-		func() { remoteBuilderSSH(inst) },
-	)
-}
-
-func TestNixBuildCommand_LocalModeHasNoStoreFlag(t *testing.T) {
-	t.Parallel()
-
-	m := newRemoteMachine(t, "10.0.0.1")
-	inst := newRemoteInstallable(t, m)
-	inst.Nix.BuildMode = nix.BuildModeLocal
-
-	cmd := nixBuildCommand(inst, []string{"flake#attr"}, "")
-
-	assert.Equal(t, -1, slices.Index(cmd, "--store"))
-}
-
-// TestNixCopyBaseArgs_RemoteModeCopiesFromFirstMachine verifies the transfer
-// --from source stays pinned to the first declared machine, matching the
-// build --store target (see TestNixBuildCommand_RemoteModePinnedToFirstMachine).
-func TestNixCopyBaseArgs_RemoteModeCopiesFromFirstMachine(t *testing.T) {
-	t.Parallel()
-
-	first := newRemoteMachine(t, "10.0.0.1")
-	second := newRemoteMachine(t, "10.0.0.2")
-	inst := newRemoteInstallable(t, first, second)
-
-	args, err := nixCopyBaseArgs(inst, "ssh-ng://root@10.0.0.2:22")
-	require.NoError(t, err)
-
-	fromIdx := slices.Index(args, "--from")
-	require.NotEqual(t, -1, fromIdx, "remote copy command must contain --from: %v", args)
-	assert.Equal(t, "ssh-ng://root@10.0.0.1:22", args[fromIdx+1])
-}
-
-// TestNixBuildEnv_RemoteModeUsesBuilderSSHOptions verifies NIX_SSHOPTS is
-// generated from the pinned builder machine's SSH settings, not from
-// whichever machine's goroutine executed the build.
-func TestNixBuildEnv_RemoteModeUsesBuilderSSHOptions(t *testing.T) {
-	t.Parallel()
-
-	first := newRemoteMachine(t, "10.0.0.1")
-	first.SSH.IdentityFile = "/tmp/test-key"
-	second := newRemoteMachine(t, "10.0.0.2")
-	inst := newRemoteInstallable(t, first, second)
-
-	env, err := nixBuildEnv(inst, second)
-	require.NoError(t, err)
-
-	assert.Contains(t, strings.Join(env, " "), "IdentitiesOnly=yes")
-}
-
-// newLocalInstallable returns a local-mode installable with materialized nix
+// newLocalInstallable returns an installable without a named builder, with nix
 // defaults, matching config init.
 func newLocalInstallable(t *testing.T) *installable.Installable {
 	t.Helper()
 
 	inst := &installable.Installable{}
-	inst.Nix.BuildMode = nix.BuildModeLocal
-	require.NoError(t, inst.Nix.Init(nil))
+	inst.Nix.Init()
 
 	inst.Machines = atomicorderedmap.New[string, *machine.Machine]()
 
@@ -156,7 +128,7 @@ func TestNixBuildCommand_OutLinkReplacesNoLink(t *testing.T) {
 
 	inst := newLocalInstallable(t)
 
-	cmd := nixBuildCommand(inst, []string{"flake#attr"}, ".panix/my-flake/nixosConfigurations/server1")
+	cmd := nixBuildCommand(inst, []string{"flake#attr"}, ".panix/my-flake/nixosConfigurations/server1", "")
 
 	assert.Equal(t, -1, slices.Index(cmd, "--no-link"), "--no-link must be dropped: %v", cmd)
 
@@ -175,7 +147,7 @@ func TestNixBuildCommand_NoOutLinkKeepsNoLink(t *testing.T) {
 
 	inst := newLocalInstallable(t)
 
-	cmd := nixBuildCommand(inst, []string{"flake#attr"}, "")
+	cmd := nixBuildCommand(inst, []string{"flake#attr"}, "", "")
 
 	assert.Contains(t, cmd, "--no-link")
 	assert.Equal(t, -1, slices.Index(cmd, "--out-link"))
@@ -189,7 +161,7 @@ func TestCombineBuildFlags_CustomDefaultsWithoutNoLink(t *testing.T) {
 	inst := newLocalInstallable(t)
 	inst.Nix.BuildDefaultFlags = []string{"--print-out-paths"}
 
-	cmd := nixBuildCommand(inst, []string{"flake#attr"}, "out/link")
+	cmd := nixBuildCommand(inst, []string{"flake#attr"}, "out/link", "")
 
 	assert.Equal(t, []string{
 		"nix", "build", "--extra-experimental-features", "nix-command flakes",
@@ -220,7 +192,7 @@ func TestNixBuildCommand_CommandOverride(t *testing.T) {
 	inst := newLocalInstallable(t)
 	inst.Nix.BuildCommand = []string{"nom", "build"}
 
-	cmd := nixBuildCommand(inst, []string{"flake#attr"}, "")
+	cmd := nixBuildCommand(inst, []string{"flake#attr"}, "", "")
 
 	assert.Equal(t, []string{
 		"nom", "build",
@@ -230,88 +202,94 @@ func TestNixBuildCommand_CommandOverride(t *testing.T) {
 	}, cmd)
 }
 
-// TestNixCopyBaseArgs_CommandOverride covers the copy counterpart.
-func TestNixCopyBaseArgs_CommandOverride(t *testing.T) {
-	t.Parallel()
-
-	inst := newLocalInstallable(t)
-	inst.Nix.CopyCommand = []string{"nom", "copy"}
-
-	args, err := nixCopyBaseArgs(inst, "ssh-ng://root@10.0.0.2:22")
-	require.NoError(t, err)
-
-	assert.Equal(t, []string{
-		"nom", "copy",
-		"--extra-experimental-features", "nix-command flakes",
-		"--to", "ssh-ng://root@10.0.0.2:22",
-		"--no-check-sigs",
-	}, args)
+type copyRouteTestCase struct {
+	name         string
+	defaultFlags []string
+	extraFlags   []string
+	copyFlags    []string
+	command      []string
+	wantError    string
 }
 
-// The destination store is a configured flag value, so a replacement tool can
-// place it where its own CLI expects, next to other operands.
-func TestNixCopyBaseArgs_StoreURLFromDefaultFlags(t *testing.T) {
-	t.Parallel()
+//nolint:paralleltest // Cache setup is process-wide via t.Setenv.
+func TestCopyClosure_BuiltInRoutes(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
-	tests := []struct {
-		name  string
-		flags []string
-		want  []string
-	}{
-		{
-			name:  "reordered with an extra flag",
-			flags: []string{"--no-check-sigs", "--to", "$PANIX_STORE_URL", "--keep-going"},
-			want: []string{
-				"nix", "copy",
-				"--extra-experimental-features", "nix-command flakes",
-				"--no-check-sigs", "--to", "ssh-ng://root@10.0.0.2:22", "--keep-going",
-			},
-		},
-		{
-			name:  "empty list passes no store at all",
-			flags: []string{},
-			want: []string{
-				"nix", "copy",
-				"--extra-experimental-features", "nix-command flakes",
-			},
-		},
+	const (
+		destination = "ssh-ng://root@10.0.0.1:22"
+		source      = "ssh-ng://root@10.0.0.2:22"
+		wrongStore  = "ssh-ng://root@10.0.0.3:22"
+	)
+
+	tests := []copyRouteTestCase{
+		{name: "built-in defaults"},
+		{name: "missing destination", defaultFlags: []string{}, wantError: "--to"},
+		{name: "wrong destination", defaultFlags: []string{"--to", wrongStore}, wantError: "--to"},
+		{name: "extra flags override destination", extraFlags: []string{"--to", wrongStore}, wantError: "--to"},
+		{name: "copy flags override destination", copyFlags: []string{"--to", wrongStore}, wantError: "--to"},
+		{name: "attached destination flag", copyFlags: []string{"--to=" + wrongStore}, wantError: "--to"},
+		{name: "end of options before destination", defaultFlags: []string{"--", "--to", destination}, wantError: "--to"},
+		{name: "copy flags override source", copyFlags: []string{"--from", wrongStore}, wantError: "--from"},
+		{name: "destination from extra flags", defaultFlags: []string{}, extraFlags: []string{"--to", destination}},
+		{name: "reordered default flags", defaultFlags: []string{"--no-check-sigs", "--to", "$PANIX_STORE_URL", "--keep-going"}},
+		{name: "unavailable runtime variable", defaultFlags: []string{"--to", "$PANIX_CLOSURE"}, wantError: "PANIX_CLOSURE"},
+		{name: "custom routing", command: []string{"nom", "copy"}, defaultFlags: []string{"--destination", "$PANIX_STORE_URL"}},
 	}
+
+	target := newRemoteMachine("10.0.0.1")
+	require.NoError(t, target.InitSSH("local-test", nixver.Info{}))
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			inst := newLocalInstallable(t)
-			inst.Nix.CopyDefaultFlags = tt.flags
-
-			args, err := nixCopyBaseArgs(inst, "ssh-ng://root@10.0.0.2:22")
-			require.NoError(t, err)
-
-			assert.Equal(t, tt.want, args)
+			runCopyRouteTestCase(t, tt, target, source, destination)
 		})
 	}
 }
 
-// A flag list referencing a value the copy step does not supply fails instead of
-// running a command with a half-expanded argument.
-func TestNixCopyBaseArgs_UnavailableRuntimeVariableFails(t *testing.T) {
-	t.Parallel()
+func runCopyRouteTestCase(t *testing.T, tt copyRouteTestCase, target *machine.Machine, source, destination string) {
+	t.Helper()
 
 	inst := newLocalInstallable(t)
-	inst.Nix.CopyDefaultFlags = []string{"--to", "$PANIX_CLOSURE"}
+	inst.BuildOn = "builder" // Copy may not look up the builder.
 
-	_, err := nixCopyBaseArgs(inst, "ssh-ng://root@10.0.0.2:22")
+	if tt.defaultFlags != nil {
+		inst.Nix.CopyDefaultFlags = tt.defaultFlags
+	}
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "copy_default_flags")
-	assert.Contains(t, err.Error(), "PANIX_CLOSURE")
+	if tt.command != nil {
+		inst.Nix.CopyCommand = tt.command
+	}
+
+	inst.Nix.ExtraFlags = tt.extraFlags
+	inst.Nix.CopyFlags = tt.copyFlags
+
+	built := installable.MetaBuild{Closure: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-stub", StoreURL: source}
+	leaf := &fleet.FleetLeaf{Installable: inst, Machine: target}
+	exc, phaseLog := testutil.NewDryRunExecutioner(t, target, phase.Transfer)
+	err := CopyClosure(exc, leaf, built, false)
+
+	if tt.wantError != "" {
+		assert.Empty(t, testutil.CommandLines(t, phaseLog), "routing failures must precede copy execution")
+		require.ErrorContains(t, err, tt.wantError)
+
+		return
+	}
+
+	require.NoError(t, err)
+
+	line := testutil.LastCommandLine(t, phaseLog)
+	if tt.command != nil {
+		assert.Contains(t, line, "nom copy --extra-experimental-features nix-command flakes --from "+source+" --destination "+destination)
+	} else {
+		assert.Contains(t, line, "nix copy --from "+source+" --to "+destination+" ")
+	}
 }
 
 // A configured build command must be able to satisfy the store-path contract end
 // to end: the executed binary runs through the real PTY transport and its last
 // output line is the closure. The argv-only tests elsewhere cannot prove that.
 func TestBuildInstallable_CommandOverrideEndToEnd(t *testing.T) {
-	t.Parallel()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 	binDir := t.TempDir()
 	binPath := filepath.Join(binDir, "build-stub")
@@ -329,11 +307,13 @@ func TestBuildInstallable_CommandOverrideEndToEnd(t *testing.T) {
 	mach := newLocalTransferMachine(t, true)
 	leaf := &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: mach}
 
-	exc, _ := realExecutionerFor(t, mach)
+	exc, phaseLog := realExecutionerFor(t, mach)
 
 	got, err := BuildInstallable(exc, leaf, []string{"flake#attr"}, "stub build", "")
 	require.NoError(t, err)
-	assert.Equal(t, storePath, got, "the last output line is the closure")
+	assert.Equal(t, storePath, got.Closure, "the last output line is the closure")
+	assert.Empty(t, got.StoreURL, "no named store for a local build")
+	assert.NotContains(t, testutil.LastCommandLine(t, phaseLog), "--store", "build_on omitted: build in the local store")
 }
 
 // The same stub without a store path as its last line must fail loudly, which is

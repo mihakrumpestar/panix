@@ -200,8 +200,8 @@ func detectBootstrapStatus(exc *executioner.Executioner, machineI *machine.Machi
 // bootstrap.disable_nix_install opts out, which makes it a hard error.
 func checkNixForInstall(exc *executioner.Executioner, machineI *machine.Machine) error {
 	err := phaseops.ProbeNixAvailable(exc, machineI)
-	if err == nil {
-		return nil
+	if !errors.Is(err, phaseops.ErrNixMissing) {
+		return errors.Wrap(err, "check nix before installation")
 	}
 
 	if machineI.Bootstrap.DisableNixInstall {
@@ -396,6 +396,39 @@ func handleUnbootstrapped(exc *executioner.Executioner, machineI *machine.Machin
 	return phaseops.GenerateHardwareConfig(exc, machineI) //nolint:wrapcheck // error is pre-annotated with its own context
 }
 
+// Nix cannot list generations if the profile's parent directory doesn't exist.
+// Check as the same user as nix-env, and only skip an absent path under a
+// searchable directory. Existing files, broken links and permissions errors
+// are left to nix-env. No Nix at all is normal before bootstrap.
+const stockGenerationListScript = `
+if ! command -v nix-env >/dev/null && ! command -v nix >/dev/null; then exit 0; fi
+case "/$1/" in
+    */../*) shift; exec "$@" ;;
+esac
+dir=${1%/*}
+if [ "$dir" = "$1" ]; then dir=.; fi
+dir=${dir:-/}
+shift
+if [ ! -d "$dir" ]; then
+    while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
+        case "$dir" in
+            /|.) break ;;
+            */*) dir=${dir%/*}; dir=${dir:-/} ;;
+            *) dir=. ;;
+        esac
+    done
+    [ -d "$dir" ] && [ -x "$dir" ] && exit 0
+fi
+exec "$@"
+`
+
+// Only the stock argv puts the checked profile unambiguously under our
+// control. Leave custom flag lists and command wrappers on their own path.
+func usesStockGenerationList(nixCfg *nix.NixConfig) bool {
+	return slices.Equal(nixCfg.NixEnvCommand, []string{"nix-env"}) &&
+		slices.Equal(nixCfg.NixEnvListGenerationsDefaultFlags, []string{"--profile", "$PANIX_PROFILE_PATH", "--list-generations"})
+}
+
 // generationsArgv builds the privilege-wrapped generation listing command. The
 // env prefix stays inline (not WithEnv) so it sits inside the wrap regardless of
 // which user runs nix-env; NIX_PAGER=cat is required because panix runs on a PTY
@@ -412,9 +445,8 @@ func generationsArgv(
 		return nil, errors.Wrap(err, "nix_env_list_generations_default_flags")
 	}
 
-	// A built-in nix-env without the profile reads the default profile, and one
-	// without the operation exits 1, which the caller treats as a fresh profile.
-	// Either way auto-rollback silently works off the wrong generations.
+	// A built-in nix-env without the profile reads the default profile. Require
+	// the listing operation too: -G means switch-generation, not list.
 	if phaseops.CommandInvokes(nixCfg.NixEnvCommand, "nix-env") {
 		err = phaseops.RequireExpandedOperand(
 			"nix_env_list_generations_default_flags", "$PANIX_PROFILE_PATH", flags, profilePath)
@@ -422,17 +454,20 @@ func generationsArgv(
 			return nil, err //nolint:wrapcheck // error already names the field
 		}
 
-		if !slices.Contains(flags, "--list-generations") && !slices.Contains(flags, "-G") {
+		if !slices.Contains(flags, "--list-generations") {
 			return nil, errors.New("nix_env_list_generations_default_flags dropped --list-generations: " +
 				"the built-in nix-env then exits without a generation list, which disables auto-rollback")
 		}
 	}
 
-	return phaseops.WrapAsTargetUser(machineI, preset, targetUser,
-		slices.Concat(
-			[]string{"env", "NIX_PAGER=cat"},
-			argv.Argv(nixCfg.NixEnvCommand, nil, flags),
-		)), nil
+	args := argv.Argv(nixCfg.NixEnvCommand, nil, flags)
+	if usesStockGenerationList(nixCfg) {
+		args = append([]string{"sh", "-c", stockGenerationListScript, "panix-list-generations", profilePath}, args...)
+	}
+
+	args = append([]string{"env", "NIX_PAGER=cat"}, args...)
+
+	return phaseops.WrapAsTargetUser(machineI, preset, targetUser, args), nil
 }
 
 // readGenerations works for any profile path (system, home-manager,
@@ -450,7 +485,7 @@ func readGenerations(
 		return err
 	}
 
-	builtinNixEnv := phaseops.CommandInvokes(nixCfg.NixEnvCommand, "nix-env")
+	legacyNixEnv := phaseops.CommandInvokes(nixCfg.NixEnvCommand, "nix-env") && !usesStockGenerationList(nixCfg)
 
 	err = exc.Exec(
 		"list generations",
@@ -481,10 +516,11 @@ func readGenerations(
 			return nil
 		}),
 		executioner.OnFailure(func(_ *command.CommandLog, err error) error {
-			// A missing profile (1) or a missing built-in nix-env (127, e.g. in
-			// the kexec VM) are expected; a replacement command must exit 0.
+			// Preserve the old fallback for custom nix-env invocations. The
+			// stock preflight handles fresh profiles before invoking nix-env,
+			// so a failure from it is an actual error.
 			var exitErr *exec.ExitError
-			if builtinNixEnv && errors.As(err, &exitErr) {
+			if legacyNixEnv && errors.As(err, &exitErr) {
 				code := exitErr.ExitCode()
 				if code == 1 || code == 127 {
 					return nil

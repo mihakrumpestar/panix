@@ -11,26 +11,18 @@ The command format is identical to bootstrap hooks: shell script strings, each r
 
 ## Configuration
 
-`activation_hooks` is a regular attribute: set it at fleet, flake, installable, or machine level, and it is inherited downward. Fleet-wide defaults with a per-machine override:
+Set `activation_hooks` on the machine. For example, inside an installable:
 
-```yaml
-fleet:
-  activation_hooks:
-    post:
-      - waitForOnline
-  flakes:
-    my-flake:
-      installables:
-        nixosConfigurations:
-          webserver:
-            machines:
-              web-01:
-                activation_hooks:
-                  pre:
-                    - nix run nixpkgs#nvd -- diff /run/current-system "$PANIX_CLOSURE"
+```nix
+{
+  machines.web-01.activation_hooks = {
+    pre = [ ''echo "Activating $PANIX_CLOSURE on $PANIX_MACHINE"'' ];
+    post = [ "waitForOnline" ];
+  };
+}
 ```
 
-Each of `pre` and `post` is a list of commands. Omitting a list at a level inherits entries from parent levels (an explicitly empty list inherits too, it cannot clear); to run no hooks for a phase, omit or leave empty the list at every level.
+Each of `pre` and `post` is a list of commands. Omit a list or set it to `[ ]` for no hooks at that point.
 
 ## When hooks run
 
@@ -71,14 +63,14 @@ Every hook invocation receives:
 
 Show what changes before switching, using `nvd` via `nix run` so it does not need to be installed inside the closure:
 
-```yaml
-machines:
-  web-01:
-    activation_hooks:
-      pre:
-        - nix run nixpkgs#nvd -- diff /run/current-system "$PANIX_CLOSURE"
+```nix
+{
+  machines.web-01.activation_hooks.pre = [
+    ''nix run nixpkgs#nvd -- diff /run/current-system "$PANIX_CLOSURE"''
+  ];
+}
 ```
 
-The diff is informational: Panix does not gate or prompt on activation, so the switch proceeds regardless of what the diff shows.
+Panix does not interpret the diff text or ask for approval. If the diff command exits nonzero, the pre-hook fails and Panix skips activation for that machine.
 
 See the [phase pipeline](/concepts/phases/) for where activation sits in the deploy flow, [Auto Rollback](/guides/auto-rollback/) for what happens when activation itself fails, and the [configuration reference](/configuration/reference/) for the full attribute schema.

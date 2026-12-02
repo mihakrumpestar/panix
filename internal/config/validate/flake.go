@@ -14,6 +14,7 @@ import (
 	installablepkg "github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
+	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/pkg/errors"
 )
 
@@ -22,11 +23,6 @@ func validateFlakes(fleet *fleet.Fleet, timeout time.Duration) error {
 		mu   sync.Mutex
 		errs []string
 	)
-
-	// Use the fleet-level nix config for validation commands. Per-installable
-	// overrides don't apply here because validation runs before per-installable
-	// config is fully exercised.
-	nixCfg := &fleet.Nix
 
 	var waitGroup sync.WaitGroup
 
@@ -39,7 +35,7 @@ func validateFlakes(fleet *fleet.Fleet, timeout time.Duration) error {
 		flakeName := flakePair.Key
 
 		waitGroup.Go(func() {
-			err := checkFlakeURLExists(flakeURL, timeout, nixCfg)
+			err := checkFlakeURLExists(flakeURL, timeout)
 			if err == nil {
 				return
 			}
@@ -55,7 +51,7 @@ func validateFlakes(fleet *fleet.Fleet, timeout time.Duration) error {
 			mu.Unlock()
 		})
 
-		validateInstallablesExist(&waitGroup, &mu, &errs, flakePair.Value.Installables, flakeURL, flakeName, timeout, nixCfg)
+		validateInstallablesExist(&waitGroup, &mu, &errs, flakePair.Value.Installables, flakeURL, flakeName, timeout)
 	}
 
 	waitGroup.Wait()
@@ -76,7 +72,6 @@ func validateInstallablesExist(
 	installables *atomicorderedmap.AtomicOrderedMap[string, *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]],
 	flakeURL, flakeName string,
 	timeout time.Duration,
-	nixCfg *nix.NixConfig,
 ) {
 	for _, typePair := range installables.Pairs() {
 		typeKey := typePair.Key
@@ -106,7 +101,7 @@ func validateInstallablesExist(
 			go func(outputName, inst string) {
 				defer waitGroup.Done()
 
-				err := checkInstallableExists(inst, timeout, nixCfg)
+				err := checkInstallableExists(inst, timeout)
 				if err != nil && errors.Is(err, errProbeNegative) {
 					mu.Lock()
 
@@ -123,71 +118,28 @@ func validateInstallablesExist(
 	}
 }
 
-func checkFlakeURLExists(url string, timeout time.Duration, nixCfg *nix.NixConfig) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	argv := flakeMetadataArgv(nixCfg, url)
-
-	//nolint:gosec
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-
-	output, err := cmd.Output()
+func checkFlakeURLExists(url string, timeout time.Duration) error {
+	output, err := runNixProbe(timeout, []string{"flake", "metadata"}, []string{"--json"}, url)
 	if err != nil {
-		return probeError(err, argv)
+		return err
 	}
 
 	var metadata json.RawMessage
 
 	err = json.Unmarshal(output, &metadata)
 	if err != nil {
-		return errors.Errorf("flake metadata is not JSON (is %q the right command?): %v", argv[0], err)
+		return errors.Wrap(err, "nix flake metadata did not return JSON")
 	}
 
 	return nil
 }
 
-// probeError separates a broken probe from a negative answer: a missing or
-// unrunnable configured command would otherwise surface as "flake does not
-// exist", blaming the flake for a bad prefix.
-func probeError(err error, argv []string) error {
-	var execErr *exec.Error
-	if errors.As(err, &execErr) {
-		return errors.Errorf("cannot run configured command %q: %v (check the *_command setting)", argv[0], err)
-	}
-
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 127 {
-		return errors.Errorf("configured command %q is missing on PATH: %v", argv[0], err)
-	}
-
-	return errProbeNegative
-}
-
 var errProbeNegative = errors.New("probe returned a negative answer")
 
-// flakeMetadataArgv is the flake-existence probe argv: the configured command
-// prefix, the experimental features, then the JSON request for url.
-func flakeMetadataArgv(nixCfg *nix.NixConfig, url string) []string {
-	return argv.Argv(
-		nixCfg.FlakeMetadataCommand,
-		nixCfg.ExperimentalFeatures,
-		[]string{"--json", url},
-	)
-}
-
-func checkInstallableExists(installable string, timeout time.Duration, nixCfg *nix.NixConfig) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	argv := installableEvalArgv(nixCfg, installable)
-
-	//nolint:gosec
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-
-	output, err := cmd.Output()
+func checkInstallableExists(installable string, timeout time.Duration) error {
+	output, err := runNixProbe(timeout, []string{"eval"}, []string{"--apply", "x: true", "--json"}, installable)
 	if err != nil {
-		return probeError(err, argv)
+		return err
 	}
 
 	if strings.TrimSpace(string(output)) != "true" {
@@ -197,13 +149,32 @@ func checkInstallableExists(installable string, timeout time.Duration, nixCfg *n
 	return nil
 }
 
-// installableEvalArgv is the installable-existence probe argv: the configured
-// command prefix, the experimental features, then an eval that reduces the
-// installable to true.
-func installableEvalArgv(nixCfg *nix.NixConfig, installable string) []string {
-	return argv.Argv(
-		nixCfg.EvalCommand,
-		nixCfg.ExperimentalFeatures,
-		[]string{installable, "--apply", "x: true", "--json"},
-	)
+// runNixProbe uses fixed commands and built-in features rather than deploy
+// overrides. Probes may resolve inputs but must not write a lock file.
+func runNixProbe(timeout time.Duration, subcommand, flags []string, ref string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	features := structdefault.List[nix.NixConfig]("ExperimentalFeatures")
+
+	//nolint:gosec // Nix is fixed; its flags and operands are passed as separate arguments.
+	cmd := exec.CommandContext(ctx, "nix", argv.Argv(subcommand, features, []string{"--no-write-lock-file"}, flags, []string{"--", ref})...)
+
+	output, err := cmd.Output()
+	if err == nil {
+		return output, nil
+	}
+
+	// A missing executable is not an absent flake.
+	var execErr *exec.Error
+	if errors.As(err, &execErr) {
+		return nil, errors.Wrap(err, "cannot run nix validation command")
+	}
+
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 127 {
+		return nil, errors.Wrap(err, "nix validation command or one of its executables is missing on PATH")
+	}
+
+	return nil, errProbeNegative
 }

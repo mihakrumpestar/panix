@@ -44,57 +44,59 @@ ssh -i ./temp_key -o IdentitiesOnly=yes root@$REMOTE
 
 Panix reads `~/.ssh/config`. If your machine name matches a host alias, no connection parameters are needed:
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
+In the installable:
 
-```yaml
-machines:
-  production-server-01:     # Uses SSH config: HostName, Port, User (identity file etc. resolved by ssh via the alias)
+```nix
+{
+  machines.production-server-01 = { }; # Uses the SSH alias.
+}
 ```
 
 Your SSH config is the source of truth for connection parameters, no duplication.
 
 If you don't use SSH config or need to override something temporarily, specify SSH options directly:
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
-
-```yaml
-machines:
-  my-server:
-    ssh:
-      hostname: 192.168.1.100
-      port: 2222
-      username: admin
-      identity_file: ./keys/server.key
-      disable_strict_key_checking: false  # Enable strict host key checking
-      disable_auto_add_host_key: false    # Allow auto-adding host keys
+```nix
+{
+  machines.my-server.ssh = {
+    hostname = "192.0.2.100";
+    port = 2222;
+    username = "admin";
+    identity_file = "./keys/server.key";
+    disable_strict_key_checking = false;
+    disable_auto_add_host_key = false;
+  };
+}
 ```
+
+`identity_file` is a quoted runtime path relative to the directory where you run Panix.
 
 ## Local Machine Detection
 
-If the machine name matches the system hostname, Panix skips SSH entirely and executes commands via local shell:
+If `ssh.hostname` (or the machine name when unset) matches the local system hostname, Panix executes locally without SSH:
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
-
-```yaml
-# On a machine with hostname "workstation"
-machines:
-  workstation:              # Detected as local, no SSH
+```nix
+{
+  machines.workstation = { }; # Runs locally on a host named "workstation".
+}
 ```
 
 To prevent this (or when hostname detection does not work for you), override it:
 
-```yaml
-flags:
-  local_machine_hostname: my-local-machine
+```nix
+{
+  flags.local_machine_hostname = "my-local-machine";
+}
 ```
 
 ### Forcing SSH to Localhost
 
 To avoid passwordless sudo on your local machine (a security risk on desktops), force Panix to always SSH into it. Set `local_machine_hostname` to a value that will never match any real hostname:
 
-```yaml
-flags:
-  local_machine_hostname: never-match-anything
+```nix
+{
+  flags.local_machine_hostname = "never-match-anything";
+}
 ```
 
 The sentinel matches no real hostname, so Panix always connects via SSH, even when deploying from the machine itself, relying on key authentication instead of local sudo.

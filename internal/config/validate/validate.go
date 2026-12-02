@@ -8,7 +8,6 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
-	"github.com/mihakrumpestar/panix/internal/config/nix"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	installablepkg "github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
@@ -16,20 +15,9 @@ import (
 	"github.com/stoewer/go-strcase"
 )
 
-// ValidateStructTags validates the whole configuration: the output-type
-// checks first, then struct-tag validation over the whole configuration (via
-// reflection on conf, which must be the *config.Config value), followed by
-// the path, flake, and build-mode checks. The output-type checks run first
-// because validateDeclaredPresets is the authoritative bootstrap_mode check
-// (house-style messages naming the YAML keys): the schema's oneof tag on
-// Preset.Bootstrap is also enforced by the struct-tag walk, but the
-// type-level value is propagated to every installable of the type, so that
-// walk would report the same declaration mistake once per installable with
-// Go field paths. The declaration checks short-circuit first, so the
-// tag-driven message can never surface for output_types. The fleet and its
-// related settings are passed as explicit leaf-typed parameters rather than
-// derived from conf, because this package cannot import the config package
-// (the import direction is config -> validate).
+// ValidateStructTags checks the filtered configuration after SSH is resolved.
+// The builder is checked before filesystem and Nix probes. The fleet and its
+// related settings are passed separately to avoid an import cycle with config.
 func ValidateStructTags(
 	conf any,
 	fl *fleet.Fleet, //nolint:varnamelen
@@ -37,7 +25,7 @@ func ValidateStructTags(
 	vFlags flags.ValidateFlags,
 	flakeValidationTimeout time.Duration,
 ) error {
-	validate := validator.New(validator.WithRequiredStructEnabled(), validator.WithPrivateFieldValidation(), validator.WithRequiredStructEnabled())
+	validate := validator.New(validator.WithRequiredStructEnabled(), validator.WithPrivateFieldValidation())
 
 	registerPathValidators(validate)
 
@@ -51,6 +39,11 @@ func ValidateStructTags(
 		return errors.New(humanizeValidationErrors(err))
 	}
 
+	err = validateBuilders(fl)
+	if err != nil {
+		return errors.Wrap(err, "invalid builder configuration")
+	}
+
 	err = validatePaths(fl, vFlags)
 	if err != nil {
 		return err
@@ -61,11 +54,6 @@ func ValidateStructTags(
 		if err != nil {
 			return errors.Wrap(err, "invalid flakes configuration")
 		}
-	}
-
-	err = validateBuildModes(fl)
-	if err != nil {
-		return errors.Wrap(err, "invalid build mode configuration")
 	}
 
 	return nil
@@ -164,7 +152,7 @@ func humanizeRequiredWithout(fieldError validator.FieldError) string {
 	return fmt.Sprintf("one of %s is required", strings.Join(names, " or "))
 }
 
-func validateBuildModes(f *fleet.Fleet) error {
+func validateBuilders(f *fleet.Fleet) error {
 	var errs []string
 
 	for _, flakePair := range f.Flakes.Pairs() {
@@ -173,8 +161,15 @@ func validateBuildModes(f *fleet.Fleet) error {
 				return true
 			}
 
-			attrMap.ForEach(func(_ string, installable *installablepkg.Installable) bool {
-				errs = validateBuildMode(installable, installable.Xpath.String(), errs)
+			attrMap.ForEach(func(_ string, out *installablepkg.Installable) bool {
+				if out != nil {
+					builder, err := out.RemoteBuilder()
+					if err != nil {
+						errs = append(errs, err.Error())
+					} else if builder != nil {
+						errs = append(errs, validateRemoteBuildPeers(out)...)
+					}
+				}
 
 				return true
 			})
@@ -190,21 +185,31 @@ func validateBuildModes(f *fleet.Fleet) error {
 	return nil
 }
 
-func validateBuildMode(out *installablepkg.Installable, outPath string, errs []string) []string {
-	if out.Nix.BuildMode != nix.BuildModeRemote {
-		return errs
-	}
+// validateRemoteBuildPeers rejects targets that can use a local connection:
+// a remote build does not put the closure into their local store.
+func validateRemoteBuildPeers(out *installablepkg.Installable) []string {
+	var errs []string
 
-	// The builder is the first declared machine (Installable.RemoteBuilder);
-	// build (--store) and transfer (--from) both pin to it.
-	builder := out.RemoteBuilder()
+	for _, peer := range out.Machines.Pairs() {
+		mach := peer.Value
+		if mach == nil {
+			continue
+		}
 
-	if builder == nil {
-		errs = append(errs, outPath+": remote mode requires at least 1 machine")
-	}
+		var via string
 
-	if builder != nil && builder.SSH.IsLocal() {
-		errs = append(errs, outPath+": remote mode requires the first machine to be remote (not local)")
+		if !mach.SSH.IsLocal() {
+			if !mach.Bootstrap.SSH.IsInitialized() || !mach.Bootstrap.SSH.IsLocal() {
+				continue
+			}
+
+			via = " via bootstrap.ssh"
+		}
+
+		errs = append(errs, fmt.Sprintf(
+			"%s: build_on %q cannot deploy to local peer %q%s; omit build_on or split local and remote targets into separate installables",
+			out.Xpath, out.BuildOn, peer.Key, via,
+		))
 	}
 
 	return errs

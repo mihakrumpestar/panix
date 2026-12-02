@@ -10,8 +10,8 @@ import (
 
 // Logs holds the log state embedded in Fleet, Flake, Configuration, Machine.
 type Logs struct {
-	PhaseLogs *phaselogs.PhaseLogs             `yaml:"-" json:"phase_logs"`
-	TAS       *atomictimeandstate.TimeAndState `yaml:"-" json:"tas,omitempty"`
+	PhaseLogs *phaselogs.PhaseLogs             `json:"phase_logs"`
+	TAS       *atomictimeandstate.TimeAndState `json:"tas,omitempty"`
 }
 
 func New() *Logs {

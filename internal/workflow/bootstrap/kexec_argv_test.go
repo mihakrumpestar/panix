@@ -30,7 +30,7 @@ func newKexecMachine(t *testing.T, isRoot bool) *machine.Machine {
 	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
 
 	mach.SSH = *client
-	structdefault.Apply(&mach.Attributes)
+	structdefault.Apply(mach)
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
 
 	return mach

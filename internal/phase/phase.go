@@ -9,6 +9,7 @@ import (
 var (
 	ErrAllPhasesSkipped  = errors.New("all phases skipped")
 	ErrInspectRequired   = errors.New("inspect phase required")
+	ErrBuildRequired     = errors.New("build phase required")
 	ErrInvalidFirstPhase = errors.New("phase can't be first")
 	ErrUnknownPhase      = errors.New("unknown phase")
 )
@@ -98,15 +99,31 @@ func PhasesInOrder() []Phase {
 	return result
 }
 
-// ValidatePhases filters and validates the requested phases against the registry.
-// It preserves the execution order defined in PhaseRegistry, removes skipped phases,
-// and validates that the first phase is allowed to start a workflow.
+// ValidateSkipPhases checks skip names against the registry independently of
+// the selected workflow.
+func ValidateSkipPhases(skipPhases []Phase) error {
+	for _, p := range skipPhases {
+		if _, ok := GetPhaseMetadata(p); !ok {
+			return errors.Wrapf(ErrUnknownPhase, "invalid skip_phases entry %q", p)
+		}
+	}
+
+	return nil
+}
+
+// ValidatePhases checks phase names against the registry, then validates the
+// start phase and dependencies of the unskipped phases in execution order.
 func ValidatePhases(requestedPhases []Phase, skipPhases []Phase) ([]Phase, error) {
 	for _, p := range requestedPhases {
 		_, ok := GetPhaseMetadata(p)
 		if !ok {
 			return nil, errors.Wrapf(ErrUnknownPhase, "%s", p)
 		}
+	}
+
+	err := ValidateSkipPhases(skipPhases)
+	if err != nil {
+		return nil, err
 	}
 
 	var result []Phase
@@ -121,13 +138,22 @@ func ValidatePhases(requestedPhases []Phase, skipPhases []Phase) ([]Phase, error
 		return slices.Contains(skipPhases, phase)
 	})
 
-	if len(result) == 0 {
-		return nil, ErrAllPhasesSkipped
+	err = validatePhasePlan(result, skipPhases)
+	if err != nil {
+		return nil, err
 	}
 
-	inspectErr := validateInspectSkip(skipPhases, result)
-	if inspectErr != nil {
-		return nil, inspectErr
+	return result, nil
+}
+
+func validatePhasePlan(result, skipPhases []Phase) error {
+	if len(result) == 0 {
+		return ErrAllPhasesSkipped
+	}
+
+	err := validateInspectSkip(skipPhases, result)
+	if err != nil {
+		return err
 	}
 
 	firstPhase := result[0]
@@ -136,15 +162,15 @@ func ValidatePhases(requestedPhases []Phase, skipPhases []Phase) ([]Phase, error
 	if !ok || !meta.ValidFirst {
 		validFirst := validFirstPhases()
 
-		return nil, errors.Wrapf(ErrInvalidFirstPhase, "%s (allowed: %v)", firstPhase, validFirst)
+		return errors.Wrapf(ErrInvalidFirstPhase, "%s (allowed: %v)", firstPhase, validFirst)
 	}
 
-	inspectErr = validateInspectRequirement(result)
-	if inspectErr != nil {
-		return nil, inspectErr
+	err = validateInspectRequirement(result)
+	if err != nil {
+		return err
 	}
 
-	return result, nil
+	return validateBuildRequirement(result)
 }
 
 // validateInspectSkip fails closed when inspect is explicitly skipped: the
@@ -175,6 +201,20 @@ func requireBuildOnly(result []Phase) error {
 	for _, phase := range result {
 		if phase != Build {
 			return errors.Wrapf(ErrInspectRequired, "cannot run %s without inspect", phase)
+		}
+	}
+
+	return nil
+}
+
+func validateBuildRequirement(result []Phase) error {
+	if slices.Contains(result, Build) {
+		return nil
+	}
+
+	for _, p := range result {
+		if p == Transfer || p == Activate {
+			return errors.Wrapf(ErrBuildRequired, "cannot run %s without build", p)
 		}
 	}
 

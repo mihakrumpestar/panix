@@ -34,7 +34,7 @@ func (t Theme) Merge(override Theme) Theme {
 // follows "non-zero override wins, zero inherits". Empty slices and maps count as
 // zero even when non-nil, matching the documented "non-empty" wording.
 //
-// Fields tagged yaml:"-" are derived render values: they are never merged (they
+// Fields tagged json:"-" are derived render values: they are never merged (they
 // are recomputed by the single derive pass), so a stale derived field can never
 // leak through a merge.
 func mergeValue(base, over reflect.Value) reflect.Value {

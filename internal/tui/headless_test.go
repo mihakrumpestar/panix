@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mihakrumpestar/panix/internal/config"
+	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
@@ -30,7 +31,7 @@ func TestHeadlessWorkflowProgress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		interval := 2 * time.Second
 		conf := makeHeadlessProgressTestConfig(t)
-		conf.Flags.Logging.ProgressInterval = &interval
+		conf.Flags.Logging.ProgressInterval = new(flags.Duration(interval))
 
 		var records bytes.Buffer
 
@@ -288,7 +289,7 @@ func makeHeadlessProgressTestConfig(t *testing.T) *config.Config {
 	first.Machine.Xpath = xpath.New("m0")
 
 	second := &machine.Machine{}
-	require.NoError(t, second.Init("m1", &first.Installable.Attributes))
+	second.Init("m1", &first.Installable.Attributes)
 	first.Installable.Machines.Set("m1", second)
 
 	for _, leaf := range conf.Fleet.AllMachines() {

@@ -25,14 +25,14 @@ const (
 //nolint:lll,recvcheck
 type SSHClient struct {
 	// Machine key is ssh alias if hostname is not set
-	Hostname                 string         `yaml:"hostname,omitempty" json:"hostname,omitempty" desc:"SSH hostname or IP address" validate:"omitempty,hostname_rfc1123"`
-	Port                     uint16         `yaml:"port,omitempty" json:"port,omitempty" desc:"SSH port number" default:"22" validate:"omitempty,port"`
-	Username                 string         `yaml:"username,omitempty" json:"username,omitempty" desc:"SSH username" default:"root"`
-	IdentityFile             string         `yaml:"identity_file,omitempty" json:"identity_file,omitempty" validate:"omitempty,filepath" desc:"Path to SSH private key"`
-	DisableStrictKeyChecking bool           `yaml:"disable_strict_key_checking,omitempty" json:"disable_strict_key_checking,omitempty" desc:"Disable strict host key checking (default: false)"`
-	DisableAutoAddHostKey    bool           `yaml:"disable_auto_add_host_key,omitempty" json:"disable_auto_add_host_key,omitempty" desc:"Disable automatically adding host key to known_hosts on first connection (default: false)"`
-	KnownHostsFile           KnownHostsFile `yaml:"known_hosts_file,omitempty" json:"known_hosts_file,omitempty" validate:"omitempty,filepath" desc:"Path to known_hosts file for SSH host key verification (default: user's ~/.ssh/known_hosts, bootstrap SSH uses a temporary file)"`
-	ExtraFlags               []string       `yaml:"extra_flags,omitempty" json:"extra_flags,omitempty" desc:"Extra flags passed to ssh (e.g. '-o', 'StrictHostKeyChecking=yes')"`
+	Hostname                 string         `json:"hostname,omitempty" desc:"SSH hostname or IP address" validate:"omitempty,hostname_rfc1123"`
+	Port                     uint16         `json:"port,omitempty" desc:"SSH port number" default:"22" validate:"omitempty,port"`
+	Username                 string         `json:"username,omitempty" desc:"SSH username" default:"root"`
+	IdentityFile             string         `json:"identity_file,omitempty" validate:"omitempty,filepath" desc:"Path to SSH private key"`
+	DisableStrictKeyChecking bool           `json:"disable_strict_key_checking,omitempty" desc:"Disable strict host key checking (default: false)"`
+	DisableAutoAddHostKey    bool           `json:"disable_auto_add_host_key,omitempty" desc:"Disable automatically adding host key to known_hosts on first connection (default: false)"`
+	KnownHostsFile           KnownHostsFile `json:"known_hosts_file,omitempty" validate:"omitempty,filepath" desc:"Path to known_hosts file for SSH host key verification (default: user's ~/.ssh/known_hosts, bootstrap SSH uses a temporary file)"`
+	ExtraFlags               []string       `json:"extra_flags,omitempty" desc:"Extra flags passed to ssh (e.g. '-o', 'StrictHostKeyChecking=yes')"`
 
 	isLocal         bool
 	hostnameIsAlias bool
