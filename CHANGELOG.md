@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.13.0](https://github.com/mihakrumpestar/panix/compare/v0.12.0..v0.13.0) - 2026-12-02
+
+> [!WARNING]
+> **0.13.0 is the last release to use YAML-based configuration.** The next release will switch to Nix-based configuration. This will be a major breaking change: existing YAML configs will not work and will have to be migrated.
+
+**Highlights**
+
+- **Per-step command overrides:** Swap in your own tools for builds, closure copies, profile updates, file transfers, and bootstrap. The built-in flag defaults are now listed in the configuration reference and YAML schema.
+- **Hardware config without a deploy:** Run `panix hardware-config` to regenerate the hardware config for an installed NixOS machine and save it locally. Use `hardware_config.generate` to choose a different generator or arguments.
+- **Progress in console and JSON output:** See each machine's phase, status, elapsed time, and recent command output every 10 seconds by default. Change the interval with `--logging.progress-interval`, or set it to `0s` to disable progress logs.
+
+**Breaking changes in 0.13.0**
+
+- Replace `hardware_config_path` with `hardware_config.path`. The old key is no longer accepted.
+- If you override `*_default_flags`, keep the required arguments. Panix no longer appends the profile path, closure, or destination store URL for you. Use `$PANIX_PROFILE_PATH`, `$PANIX_CLOSURE`, or `$PANIX_STORE_URL` where needed. Built-in install and profile commands reject overrides that omit required arguments.
+
+`panix eval` now resolves logging and theme defaults correctly. Workflow logs keep queued machines pending and report the correct final status even for phases that ran no commands. Remote reboots no longer fail just because the target closes the SSH connection before returning an exit status.
+
+### Bug Fixes
+
+- Declare the flag groups eval loads by @mihakrumpestar ([bebad67](https://github.com/mihakrumpestar/panix/commit/bebad675eb90f173e1e37b5cb59ebac98d015843))
+- Report commandless phases and queued machines correctly by @mihakrumpestar ([e1988d5](https://github.com/mihakrumpestar/panix/commit/e1988d5b14a1b097bba020d16de3dcecffdba681))
+
+### Features
+
+- [**breaking**] Overridable deploy commands, tag defaults, and hardware-config command by @mihakrumpestar ([294d56a](https://github.com/mihakrumpestar/panix/commit/294d56a12757edefec7b6fe58d14de4fd4909aa2))
+- Log periodic workflow progress with per-machine output by @mihakrumpestar ([9b4e99c](https://github.com/mihakrumpestar/panix/commit/9b4e99c2d6643079ee2cf98348549626ef0c456c))
+
+### Miscellaneous
+
+- Remove Ko-fi funding link by @mihakrumpestar ([ccd5521](https://github.com/mihakrumpestar/panix/commit/ccd5521c8588a5e85ceb64d62334cbcea1dabca2))
+
 ## [0.12.0](https://github.com/mihakrumpestar/panix/compare/v0.11.0..v0.12.0) - 2026-10-24
 
 The TUI is now fully themeable, and flags resolve consistently:
@@ -555,4 +587,3 @@ fleet:
 ### MachineName
 
 - String -> url.URL by @mihakrumpestar ([dcc72bc](https://github.com/mihakrumpestar/panix/commit/dcc72bcfaf08884ed584034297b5079bcbc6c4a0))
-
