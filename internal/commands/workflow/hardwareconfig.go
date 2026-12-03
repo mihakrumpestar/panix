@@ -16,5 +16,5 @@ type HardwareConfigCmd struct {
 func (c *HardwareConfigCmd) Run(ctx *kong.Context) error {
 	commandPhases := []phase.Phase{phase.Inspect, phase.HardwareConfig}
 
-	return runWorkflow(ctx, c.Config, 0, commandPhases, hardwareconfig.Prepare)
+	return runWorkflow(ctx, commandPhases, hardwareconfig.Prepare)
 }

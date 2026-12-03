@@ -52,7 +52,7 @@ func (m *model) viewMainContentInto(buf *buffer.LinesBufDiff, renderCounter uint
 	}
 
 	if m.isSnapshot || finalRender {
-		m.conf.Fleet.RecalculateCachesOnly(m.conf.Phases)
+		m.conf.Fleet.RefreshMachineInfos()
 	} else {
 		m.conf.Fleet.Recalculate(m.conf.Phases)
 	}

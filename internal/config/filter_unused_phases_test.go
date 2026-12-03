@@ -113,7 +113,7 @@ func TestHasRequiredPhases(t *testing.T) {
 				fk := testutil.NewFaker()
 				inst := fk.Installable(fk.Machine())
 				inst.Preset.Bootstrap = installable.BootstrapNixInstall
-				inst.Machines.Pairs()[0].Value.Bootstrap.DisableNixInstall = true
+				inst.Machines[0].Value.Bootstrap.DisableNixInstall = true
 
 				return fk.Fleet(fk.Flake(inst))
 			},
@@ -125,7 +125,7 @@ func TestHasRequiredPhases(t *testing.T) {
 				fk := testutil.NewFaker()
 				inst := fk.Installable(fk.Machine())
 				inst.Preset.Bootstrap = installable.BootstrapNixInstall
-				disableNixInstallWithHooks(&inst.Machines.Pairs()[0].Value.Bootstrap)
+				disableNixInstallWithHooks(&inst.Machines[0].Value.Bootstrap)
 
 				return fk.Fleet(fk.Flake(inst))
 			},
@@ -137,7 +137,7 @@ func TestHasRequiredPhases(t *testing.T) {
 				fk := testutil.NewFaker()
 				inst := fk.Installable(fk.MachineWithForceBootstrap())
 				inst.Preset.Bootstrap = installable.BootstrapNone
-				inst.Machines.Pairs()[0].Value.Bootstrap.PostBootstrapHooks = []attributes.HookCommand{"echo hook-ran"}
+				inst.Machines[0].Value.Bootstrap.PostBootstrapHooks = []attributes.HookCommand{"echo hook-ran"}
 
 				return fk.Fleet(fk.Flake(inst))
 			},
@@ -266,7 +266,7 @@ func TestFilterOutUnusedPhases(t *testing.T) {
 				fk := testutil.NewFaker()
 				inst := fk.Installable(fk.Machine())
 				inst.Preset.Bootstrap = installable.BootstrapNixInstall
-				inst.Machines.Pairs()[0].Value.Bootstrap.DisableNixInstall = true
+				inst.Machines[0].Value.Bootstrap.DisableNixInstall = true
 
 				return fk.Fleet(fk.Flake(inst))
 			},
@@ -279,7 +279,7 @@ func TestFilterOutUnusedPhases(t *testing.T) {
 				fk := testutil.NewFaker()
 				inst := fk.Installable(fk.Machine())
 				inst.Preset.Bootstrap = installable.BootstrapNixInstall
-				disableNixInstallWithHooks(&inst.Machines.Pairs()[0].Value.Bootstrap)
+				disableNixInstallWithHooks(&inst.Machines[0].Value.Bootstrap)
 
 				return fk.Fleet(fk.Flake(inst))
 			},
@@ -292,7 +292,7 @@ func TestFilterOutUnusedPhases(t *testing.T) {
 				fk := testutil.NewFaker()
 				inst := fk.Installable(fk.MachineWithForceBootstrap())
 				inst.Preset.Bootstrap = installable.BootstrapNone
-				inst.Machines.Pairs()[0].Value.Bootstrap.PostBootstrapHooks = []attributes.HookCommand{"echo hook-ran"}
+				inst.Machines[0].Value.Bootstrap.PostBootstrapHooks = []attributes.HookCommand{"echo hook-ran"}
 
 				return fk.Fleet(fk.Flake(inst))
 			},

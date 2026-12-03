@@ -20,8 +20,8 @@ var spaces = bytes.Repeat([]byte(" "), maxSpacesLen)
 
 // Viewport renders scrollable, optionally bordered content with a scrollbar.
 type Viewport struct {
-	linesBuf         *buffer.LinesBuf // owned buffer (adopted via adoptLinesBuf), nil if main viewport
-	linesLen         int              // cached len(linesBuf.indexes), 0 if empty
+	linesBuf         *buffer.LinesBuf // owned content, pre-wrapped for main viewports
+	linesLen         int              // cached line count
 	lineWidths       []int
 	width            int
 	height           int
@@ -58,12 +58,12 @@ type Viewport struct {
 	borderBotL  []byte
 	borderBotR  []byte
 
-	// Contiguous padded-line buffer: all padded lines joined with '\n'.
+	// All padded lines stored back to back.
 	paddedBuf       []byte
 	lineOffsets     []int // byte offset of each line start; len = linesLen+1
 	paddedBufCW     int   // contentW paddedBuf was built for; -1 = invalid
 	paddedLineCount int   // how many lines are in paddedBuf; for incremental builds
-	contentChanged  bool  // set by SetContent, cleared by ensurePaddedCache
+	contentChanged  bool  // cleared by ensurePaddedCache
 
 	// Previous-frame snapshot for diff-based incremental rebuild (main viewport).
 	prevPaddedBuf   []byte
@@ -71,9 +71,8 @@ type Viewport struct {
 	prevContent     buffer.LinesBuf
 	prevLineWidths  []int
 
-	// wrappedContentW tracks the contentW used for the current wrapped
-	// content (non-main viewports). Used by adoptLinesBuf to detect
-	// whether the wrapping width changed, invalidating cached lineWidths.
+	// wrappedContentW tracks the width used to wrap non-main content.
+	// tryPreservePrefix uses it to detect a rewrap.
 	wrappedContentW int
 
 	// prevLineOffset tracks lineOffset of the last adopted LinesBuf.
@@ -294,30 +293,9 @@ func (m *Viewport) ViewLine(idx int) []byte {
 	return nil
 }
 
-// SetContent is the single content entry point. Main viewports (pre-wrapped)
-// store lines directly; non-main viewports wrap to width and adopt the pooled
-// LinesBuf. No deep copies.
-func (m *Viewport) SetContent(content [][]byte) error {
-	if m.main {
-		m.setLines(content)
-
-		return nil
-	}
-
-	// Convert [][]byte to LinesBuf for WrapBuf. Pre-size to avoid growth.
-	totalBytes := 0
-	for _, line := range content {
-		totalBytes += len(line)
-	}
-
-	contentBuf := buffer.NewLinesBuf(totalBytes)
-	contentBuf.WriteLines(content)
-
-	return m.SetContentBuf(contentBuf)
-}
-
-// SetContentBuf is the LinesBuf version of SetContent. Uses Line(i) for
-// zero-alloc access instead of requiring a [][]byte view.
+// SetContentBuf updates the viewport's content. Main viewports take ownership
+// of the pre-wrapped input and may release it on a later update. Non-main
+// viewports wrap into their own buffer; the caller retains ownership.
 func (m *Viewport) SetContentBuf(content *buffer.LinesBuf) error {
 	if m.main {
 		m.setLinesBuf(content)
@@ -359,13 +337,6 @@ func (m *Viewport) SetContentBuf(content *buffer.LinesBuf) error {
 	return nil
 }
 
-// SetContentLines stores pre-wrapped lines directly, bypassing wrapping.
-// Use when content is already formatted to the viewport's width.
-// For content that needs wrapping, use SetContent instead.
-func (m *Viewport) SetContentLines(lines [][]byte) {
-	m.setLines(lines)
-}
-
 // ensureLineWidths lazily allocates and initializes the width cache.
 // Uncached entries are represented by -1. Reuses existing capacity when possible.
 //
@@ -405,37 +376,10 @@ func (m *Viewport) invalidateLineWidths() {
 	}
 }
 
-// Sync updates content and dimensions in order. height > 0 is a fixed height;
-// height == 0 auto-sizes up to maxHeight. It is a no-op when content, width and
-// height are unchanged.
-func (m *Viewport) Sync(content [][]byte, width, height int) error {
-	wasAtBottom := m.ScrollPercent() == 1 && !m.main
-	yOffset := m.yOffset
-
-	m.SetWidth(width)
-
-	prelimH := m.preliminaryHeight(height)
-	if prelimH > 0 {
-		m.SetHeight(prelimH)
-	}
-
-	err := m.SetContent(content)
-	if err != nil {
-		return err
-	}
-
-	m.SetHeight(m.finalHeight(height))
-
-	if wasAtBottom {
-		m.GotoBottom()
-	} else {
-		m.SetYOffset(min(yOffset, max(0, m.linesLen-m.contentHeight())))
-	}
-
-	return nil
-}
-
-// SyncBuf is the LinesBuf version of Sync. Uses Line(i) for zero-alloc access.
+// SyncBuf updates content and dimensions. A positive height is fixed; zero
+// auto-sizes up to maxHeight. It preserves the scroll offset where possible
+// and follows the bottom in a non-main viewport already there. Input ownership
+// follows SetContentBuf.
 func (m *Viewport) SyncBuf(content *buffer.LinesBuf, width, height int) error {
 	wasAtBottom := m.ScrollPercent() == 1 && !m.main
 	yOffset := m.yOffset
@@ -720,12 +664,6 @@ func (m *Viewport) renderEmptyInto(buf *buffer.LinesBuf, contentW, contentH int,
 	}
 }
 
-// ensurePaddedCache builds the contiguous padded-line buffer if needed: lines
-// joined with '\n' in paddedBuf, with each start offset in lineOffsets. Widths
-// are computed eagerly so render paths never call fastWidth. Appends extend the
-// existing buffer instead of rebuilding it.
-//
-
 // ensureBufSizes pre-allocates paddedBuf and lineOffsets capacity,
 // accounting for existing content when doing incremental builds.
 func (m *Viewport) ensureBufSizes(contentW int) {
@@ -808,6 +746,7 @@ func (m *Viewport) padNewLine(idx int, contentW int) {
 	}
 }
 
+// ensurePaddedCache builds or extends the padded lines for contentW.
 func (m *Viewport) ensurePaddedCache(contentW int) {
 	if !m.contentChanged && m.paddedBufCW == contentW && len(m.lineOffsets) == m.linesLen+1 {
 		return
@@ -1040,8 +979,7 @@ func (m *Viewport) adoptLinesBuf(buf *buffer.LinesBuf, oldWrappedW int) {
 	contentShifted := newLineOffset != m.prevLineOffset
 	m.prevLineOffset = newLineOffset
 
-	// Skip release when the buffer is the same pointer (shared with model).
-	// The model owns the lifecycle; viewport must not return it to the pool.
+	// Do not return the buffer to the pool if it is still the viewport's input.
 	if m.linesBuf != buf {
 		m.releaseLinesBuf()
 	}
@@ -1164,65 +1102,6 @@ func (m *Viewport) setScrollbarColors(thumbColor, trackColor style.Color) {
 	m.trackStyle = style.NewStyle().Foreground(trackColor)
 	m.buildScrollbarCells()
 	m.cacheValid = false
-}
-
-// setLines stores pre-wrapped lines directly. Main viewports keep the padded
-// prefix when the width is unchanged, so padLines processes only new or changed
-// lines; the existing LinesBuf capacity is reused.
-func (m *Viewport) setLines(lines [][]byte) {
-	// Check if we can preserve the padded prefix (same width, main viewport).
-	canPreservePrefix := m.main && m.paddedLineCount > 0 && m.paddedBufCW == m.ContentWidth()
-
-	var (
-		savedPaddedCount int
-		savedWidths      []int
-	)
-
-	if canPreservePrefix {
-		savedPaddedCount = m.paddedLineCount
-		savedWidths = m.lineWidths
-	} else {
-		m.paddedLineCount = 0
-		m.paddedBuf = m.paddedBuf[:0]
-	}
-
-	// Reuse existing LinesBuf capacity instead of pool get/put.
-	var buf *buffer.LinesBuf
-	if m.linesBuf != nil {
-		buf = m.linesBuf
-		buf.Reset()
-
-		m.linesBuf = nil
-		m.linesLen = 0
-	} else {
-		// Pre-size new LinesBuf from pool to avoid incremental growth.
-		totalBytes := 0
-		for _, line := range lines {
-			totalBytes += len(line)
-		}
-
-		buf = buffer.NewLinesBuf(totalBytes)
-	}
-
-	buf.WriteLines(lines)
-	m.adoptLinesBuf(buf, m.wrappedContentW)
-
-	if canPreservePrefix {
-		m.paddedLineCount = min(savedPaddedCount, m.linesLen)
-
-		if savedWidths != nil {
-			if cap(savedWidths) >= m.linesLen {
-				m.lineWidths = savedWidths[:m.linesLen]
-			} else {
-				m.lineWidths = make([]int, m.linesLen)
-				copy(m.lineWidths, savedWidths[:min(len(savedWidths), m.linesLen)])
-			}
-
-			for i := m.paddedLineCount; i < m.linesLen; i++ {
-				m.lineWidths[i] = -1
-			}
-		}
-	}
 }
 
 // setLinesBuf adopts a LinesBuf without copying and resets the incremental

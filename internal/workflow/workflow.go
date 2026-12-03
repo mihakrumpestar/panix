@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"sync"
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/phase"
@@ -17,7 +16,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/workflow/secrets"
 	"github.com/mihakrumpestar/panix/internal/workflow/transfer"
 	"github.com/mihakrumpestar/panix/pkg/hook"
-	"github.com/mihakrumpestar/panix/pkg/onceasync"
 	"github.com/mihakrumpestar/panix/pkg/pool"
 	"github.com/mihakrumpestar/panix/pkg/retry"
 	"github.com/pkg/errors"
@@ -35,9 +33,6 @@ type Workflow struct {
 
 	handlers map[phase.Phase]phasehandler.Handler
 	groupCtx context.Context
-
-	onceRegistryMu sync.Mutex
-	onceRegistry   map[string]*onceasync.OnceAsync
 }
 
 type WorkflowState struct {
@@ -82,7 +77,6 @@ func NewWorkflow(ctx context.Context, conf *config.Config) (*Workflow, error) {
 				NixFlavor:        conf.Nix.GetFlavor(),
 			},
 		},
-		onceRegistry: make(map[string]*onceasync.OnceAsync),
 	}
 
 	return workflow, nil

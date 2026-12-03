@@ -3,6 +3,7 @@ package flags
 import (
 	"os"
 	"reflect"
+	"slices"
 
 	"github.com/alecthomas/kong"
 	"github.com/pkg/errors"
@@ -13,47 +14,64 @@ const EnvPrefix = "PANIX"
 
 // Args contains invocation arguments and any CLI or environment overrides.
 type Args struct {
-	Config     string
-	Generation int
+	Config      string
+	Generation  int
+	TagOverride []string // nil uses saved tags; an empty slice selects all enabled targets.
 
 	overrides map[string]any
 }
 
 // NewArgs captures the selected command's parsed arguments.
-func NewArgs(ctx *kong.Context, configPath string, generation int) Args {
-	overrides := make(map[string]any)
+//
+//nolint:forcetypeassert // ConfigFlags, RollbackFlags, and TargetFlags define the invocation flag types.
+func NewArgs(ctx *kong.Context) Args {
+	args := Args{overrides: make(map[string]any)}
+	cliFlags := make(map[*kong.Flag]bool)
 
-	// Kong already handled precedence and repeated flags. Check presence
+	// Kong already handled precedence and repeated flags. Track CLI presence
 	// separately so an explicitly provided zero value still overrides Nix.
 	for _, element := range ctx.Path {
 		if element.Flag != nil && !element.Resolved {
-			overrides[element.Flag.Name] = ctx.FlagValue(element.Flag)
+			cliFlags[element.Flag] = true
 		}
+	}
+
+	envIsSet := func(name string) bool {
+		_, ok := os.LookupEnv(name)
+
+		return ok
 	}
 
 	for _, flag := range ctx.Flags() {
-		if _, ok := overrides[flag.Name]; ok {
+		switch flag.Name {
+		case "config":
+			args.Config = ctx.FlagValue(flag).(string)
+
+			continue
+		case "gen":
+			args.Generation = ctx.FlagValue(flag).(int)
+
 			continue
 		}
 
-		for _, env := range flag.Envs {
-			if _, ok := os.LookupEnv(env); ok {
-				overrides[flag.Name] = ctx.FlagValue(flag)
+		if !cliFlags[flag] && !slices.ContainsFunc(flag.Envs, envIsSet) {
+			continue
+		}
 
-				break
-			}
+		value := ctx.FlagValue(flag)
+		if flag.Name == "tags" {
+			// A present empty environment value can be a nil slice in Kong.
+			args.TagOverride = append([]string{}, value.([]string)...)
+		} else {
+			args.overrides[flag.Name] = value
 		}
 	}
 
-	return Args{
-		Config:     configPath,
-		Generation: generation,
-		overrides:  overrides,
-	}
+	return args
 }
 
 // Resolve applies the explicitly provided CLI or environment values to the
-// saved workflow options.
+// saved workflow options. Target tags are already resolved by Nix.
 func Resolve(saved WorkflowOptions, args Args) (Flags, error) {
 	effective := Flags{
 		ConfigFlags:     ConfigFlags{Config: args.Config},

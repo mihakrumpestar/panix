@@ -1,15 +1,17 @@
 package bootstrap
 
 import (
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/mihakrumpestar/panix/internal/config/attributes"
-	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/internal/executioner"
+	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/mihakrumpestar/panix/pkg/urlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,20 +19,10 @@ import (
 
 type fetchNixInstallerCase struct {
 	name      string
-	nixCfg    *attributes.NixConfig
+	curlFlags []string
 	source    string
 	wantXfer  string
 	wantErrIs error
-}
-
-// applyNixDefaults materializes attr defaults on a table entry's bootstrap.nix
-// config, as config init does; a nil entry starts from an empty config.
-func applyNixDefaults(mach *machine.Machine, cfg *attributes.NixConfig) {
-	if cfg != nil {
-		mach.Bootstrap.Nix = *cfg
-	}
-
-	structdefault.Apply(&mach.Bootstrap.Nix)
 }
 
 // The staged fetch creates a unique private directory, transfers into it,
@@ -56,16 +48,16 @@ func TestFetchNixInstaller_Argv(t *testing.T) {
 			wantXfer: "rsync -rcEx --mkpath --perms --chmod=D700,F700 ./nix-installer ",
 		},
 		{
-			name:     "url fetched with the configured curl flags",
-			nixCfg:   &attributes.NixConfig{CurlDefaultFlags: []string{"-fsSL"}},
-			source:   "https://install.determinate.systems/nix",
-			wantXfer: "curl -fsSL --proto =https --proto-redir =https https://install.determinate.systems/nix -o ",
+			name:      "url fetched with the configured curl flags",
+			curlFlags: []string{"-fsSL"},
+			source:    "https://install.determinate.systems/nix",
+			wantXfer:  "curl -fsSL --proto =https --proto-redir =https https://install.determinate.systems/nix -o ",
 		},
 		{
-			name:     "configured resume flags are stripped for a fresh file",
-			nixCfg:   &attributes.NixConfig{CurlDefaultFlags: []string{"--fail", "-#", "-L", "-C", "-"}},
-			source:   "https://install.determinate.systems/nix",
-			wantXfer: "curl --fail -# -L --proto =https --proto-redir =https https://install.determinate.systems/nix -o ",
+			name:      "configured resume flags are stripped for a fresh file",
+			curlFlags: []string{"--fail", "-#", "-L", "-C", "-"},
+			source:    "https://install.determinate.systems/nix",
+			wantXfer:  "curl --fail -# -L --proto =https --proto-redir =https https://install.determinate.systems/nix -o ",
 		},
 		{
 			name:      "plain http source rejected",
@@ -87,7 +79,9 @@ func assertFetchNixInstallerArgv(t *testing.T, tt fetchNixInstallerCase) {
 	t.Helper()
 
 	mach := newKexecMachine(t, true)
-	applyNixDefaults(mach, tt.nixCfg)
+	if tt.curlFlags != nil {
+		mach.Bootstrap.Nix.CurlDefaultFlags = tt.curlFlags
+	}
 
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
 
@@ -128,31 +122,29 @@ func TestRunNixInstaller_Argv(t *testing.T) {
 	tests := []struct {
 		name   string
 		isRoot bool
-		nixCfg *attributes.NixConfig
+		args   []string
 		want   string
 	}{
 		{
 			name:   "non-root default args: sudo prefix",
 			isRoot: false,
-			nixCfg: &attributes.NixConfig{},
 			want:   "sudo " + installerPath + " install --no-confirm",
 		},
 		{
-			name:   "root, unset bootstrap.nix: tagged defaults",
+			name:   "root default args: bare command",
 			isRoot: true,
-			nixCfg: nil,
 			want:   installerPath + " install --no-confirm",
 		},
 		{
 			name:   "custom args fully replace defaults",
 			isRoot: false,
-			nixCfg: &attributes.NixConfig{Args: []string{"install", "--extra-flag"}},
+			args:   []string{"install", "--extra-flag"},
 			want:   "sudo " + installerPath + " install --extra-flag",
 		},
 		{
 			name:   "explicit empty args run the bare installer",
 			isRoot: true,
-			nixCfg: &attributes.NixConfig{Args: []string{}},
+			args:   []string{},
 			want:   installerPath,
 		},
 	}
@@ -162,7 +154,9 @@ func TestRunNixInstaller_Argv(t *testing.T) {
 			t.Parallel()
 
 			mach := newKexecMachine(t, tt.isRoot)
-			applyNixDefaults(mach, tt.nixCfg)
+			if tt.args != nil {
+				mach.Bootstrap.Nix.Args = tt.args
+			}
 
 			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
 
@@ -171,6 +165,47 @@ func TestRunNixInstaller_Argv(t *testing.T) {
 			assert.Equal(t, tt.want, testutil.LastCommandLine(t, phaseLog))
 		})
 	}
+}
+
+// Exercise the real transport without downloading, installing or rebooting.
+func TestBootstrap_StockInstallerAndTarArgv(t *testing.T) {
+	dir := t.TempDir()
+
+	installer := filepath.Join(dir, "installer")
+	for _, file := range []string{installer, filepath.Join(dir, "tar")} {
+		script := "#!/bin/sh\nprintf '%s\\n' \"$@\"\n"
+		//nolint:gosec // the test stub needs the executable bit
+		require.NoError(t, os.WriteFile(file, []byte(script), 0o700))
+	}
+
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	mach := newKexecMachine(t, true)
+	require.Equal(t, []string{"tar"}, mach.Bootstrap.Kexec.TarCommand)
+
+	phaseLog := phaselogs.NewPhaseLog()
+	exc := executioner.NewExecutioner(executioner.ExecutionerConf{
+		Ctx:          t.Context(),
+		Timeout:      5 * time.Second,
+		Machine:      mach,
+		Phase:        phase.Bootstrap,
+		PhaseLog:     phaseLog,
+		OnUpdateHook: func() {},
+	})
+
+	require.NoError(t, runNixInstaller(exc, mach, installer))
+
+	installLog, ok := phaseLog.CommandLogs.Last()
+	require.True(t, ok)
+	assert.Equal(t, "install\n--no-confirm", strings.TrimSpace(installLog.Output.String()))
+
+	staging := filepath.Join(dir, "kexec staging")
+	require.NoError(t, extractKexecTarball(exc, mach, "image.tar.gz", staging))
+
+	tarLog, ok := phaseLog.CommandLogs.Last()
+	require.True(t, ok)
+	assert.Equal(t, []string{"-xzf", filepath.Join(staging, "kexec.tar"), "-C", staging},
+		strings.Split(strings.TrimSpace(tarLog.Output.String()), "\n"))
 }
 
 // The runner never inspects the staged file: a shebang shell script source
@@ -194,8 +229,7 @@ func TestInstallNix_SourceKindDoesNotChangeRunArgv(t *testing.T) {
 			t.Parallel()
 
 			mach := newKexecMachine(t, true)
-			mach.Bootstrap.Nix = attributes.NixConfig{URL: tt.source}
-			structdefault.Apply(&mach.Bootstrap.Nix)
+			mach.Bootstrap.Nix.URL = tt.source
 			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
 
 			require.NoError(t, installNix(exc, mach))

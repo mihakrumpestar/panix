@@ -16,9 +16,8 @@ func TestInitDerivesIdentityFromTopology(t *testing.T) {
 	installable.Init("config", &flake, "nixosConfigurations")
 	machine.Init("box", &installable)
 
-	assert.Empty(t, root.ImplicitTags)
-	assert.Equal(t, []string{"lab"}, flake.ImplicitTags, "initializing children must not change parent selectors")
-	assert.Equal(t, []string{"lab", "nixosConfigurations", "config", "box"}, machine.ImplicitTags)
+	assert.Empty(t, root.Xpath.String())
+	assert.Equal(t, "lab", flake.Xpath.String(), "initializing children must not change the parent path")
 	assert.Equal(t, "box", machine.Name.String())
 	assert.Equal(t, "lab/nixosConfigurations/config/box", machine.Xpath.String())
 	assert.Equal(t, "lab/nixosConfigurations/config/box/inspect", machine.PhaseXpaths[phase.Inspect].String())

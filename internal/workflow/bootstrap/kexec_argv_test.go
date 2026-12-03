@@ -8,11 +8,9 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,15 +20,11 @@ import (
 func newKexecMachine(t *testing.T, isRoot bool) *machine.Machine {
 	t.Helper()
 
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-	}
+	mach := testutil.NewMachine()
 	client := &ssh.SSHClient{Hostname: "local-test", Username: "kexec-user"}
 	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
 
 	mach.SSH = *client
-	structdefault.Apply(mach)
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
 
 	return mach
@@ -231,7 +225,8 @@ func TestResolveKexecURL_Expansion(t *testing.T) {
 			name:  "default image is a $PANIX_ARCH template",
 			arch:  "aarch64",
 			image: attributes.KexecImage(""),
-			want:  strings.ReplaceAll(attributes.KexecImage("").String(), "$PANIX_ARCH", "aarch64"),
+			want: "https://github.com/nix-community/nixos-images/releases/latest/download/" +
+				"nixos-kexec-installer-noninteractive-aarch64-linux.tar.gz",
 		},
 		{
 			name:  "foreign references stay untouched",

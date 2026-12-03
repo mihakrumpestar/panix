@@ -10,6 +10,8 @@ import (
 	"github.com/alecthomas/kong"
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
+	"github.com/mihakrumpestar/panix/nix/config"
+	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/pkg/errors"
 )
 
@@ -27,7 +29,7 @@ type closureEvalResult struct {
 }
 
 func (c *ClosureEvalCmd) Run(ctx *kong.Context) error {
-	refs, timeout, err := config.LoadEvalTargets(flags.NewArgs(ctx, c.Config, 0))
+	refs, timeout, err := config.LoadEvalTargets(flags.NewArgs(ctx))
 	if err != nil {
 		return errors.Wrap(err, "evaluation failed")
 	}
@@ -58,15 +60,17 @@ func evaluateClosure(ref string, timeout time.Duration, dataHome string) (string
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	// Stdin stays unset so Nix never reads from the terminal.
-	//nolint:gosec // The command is fixed and the flake reference is a separate operand.
-	cmd := exec.CommandContext(ctx, "nix", "eval", "--extra-experimental-features", "nix-command flakes",
+	args := argv.Argv([]string{"eval"}, nixconfig.NixExperimentalFeatures(), []string{
 		"--no-write-lock-file",
 		"--option", "accept-flake-config", "false",
 		"--option", "allow-import-from-derivation", "false",
 		"--option", "eval-cache", "false",
 		"--raw", "--apply", evalDrvPath, "--", ref,
-	)
+	})
+
+	// Stdin stays unset so Nix never reads from the terminal.
+	//nolint:gosec // The command is fixed and the flake reference is a separate operand.
+	cmd := exec.CommandContext(ctx, "nix", args...)
 
 	cmd.Env = append(os.Environ(), "NIX_DATA_HOME="+dataHome, "XDG_DATA_HOME="+dataHome)
 

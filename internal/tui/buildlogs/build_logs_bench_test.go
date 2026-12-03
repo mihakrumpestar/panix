@@ -7,6 +7,7 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
+	configtree "github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -14,7 +15,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
 	"github.com/mihakrumpestar/panix/internal/tui/statstable"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
@@ -82,7 +82,7 @@ func setupRender(conf *config.Config) (
 	tableS := testTheme().Table
 
 	viewportsInst := viewports.New(&viewports.Dimensions{Width: 200, Height: 80},
-		conf.Flags.CommandOutputMaxHeight, tableS.Border.Style,
+		conf.Flags.Tui.CommandOutputMaxHeight, tableS.Border.Style,
 		tableS.SelectionHighlightBackground.Style, tableS.SelectionHighlightBorder.Style,
 	)
 	spinnersInst := spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
@@ -93,10 +93,10 @@ func setupRender(conf *config.Config) (
 }
 
 func initPhaseXpaths(xp xpath.Xpath) map[phase.Phase]xpath.Xpath {
-	phaseXpaths := make(map[phase.Phase]xpath.Xpath, len(phase.PhaseRegistry))
+	phaseXpaths := make(map[phase.Phase]xpath.Xpath, len(allPhases))
 
-	for _, pm := range phase.PhaseRegistry {
-		phaseXpaths[pm.Phase] = xp.NewXpathWithAppend(pm.Phase.String())
+	for _, p := range allPhases {
+		phaseXpaths[p] = xp.NewXpathWithAppend(p.String())
 	}
 
 	return phaseXpaths
@@ -106,7 +106,7 @@ func initPhaseXpaths(xp xpath.Xpath) map[phase.Phase]xpath.Xpath {
 func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 	const outputType = installable.FlakeOutputType("nixosConfigurations")
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
+	flakes := make(configtree.Entries[*flake.Flake], 0, flakesCount)
 
 	for flakeIdx := range flakesCount {
 		flakeName := "flake" + strconv.Itoa(flakeIdx)
@@ -115,10 +115,7 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 		flakeObj.Xpath = xpath.New(flakeName)
 		flakeObj.PhaseXpaths = initPhaseXpaths(flakeObj.Xpath)
 		flakeObj.Logs = logs.New()
-		flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]]()
-
-		attrMap := atomicorderedmap.New[string, *installable.Installable]()
-		flakeObj.Installables.Set("nixosConfigurations", attrMap)
+		outputs := make(configtree.Entries[*installable.Installable], 0, configsCount)
 
 		for confIdx := range configsCount {
 			cfgName := "cfg" + strconv.Itoa(confIdx)
@@ -128,7 +125,7 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 			out.Xpath = xpath.New(flakeName, cfgName)
 			out.PhaseXpaths = initPhaseXpaths(out.Xpath)
 			out.Logs = logs.New()
-			out.Machines = atomicorderedmap.New[string, *machine.Machine]()
+			out.Machines = make(configtree.Entries[*machine.Machine], 0, machinesN)
 
 			for machIdx := range machinesN {
 				machName := "m" + strconv.Itoa(machIdx)
@@ -149,17 +146,20 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 				mach.Name = stringbyte.StringByte(machName)
 				mach.Xpath = xpath.New(flakeName, cfgName, machName)
 				mach.PhaseXpaths = initPhaseXpaths(mach.Xpath)
-				out.Machines.Set(machName, mach)
+				out.Machines = append(out.Machines, configtree.Entry[*machine.Machine]{Key: machName, Value: mach})
 			}
 
-			attrMap.Set(cfgName, out)
+			outputs = append(outputs, configtree.Entry[*installable.Installable]{Key: cfgName, Value: out})
 		}
 
-		flakesMap.Set(flakeName, flakeObj)
+		flakeObj.Installables = configtree.Entries[configtree.Entries[*installable.Installable]]{
+			{Key: outputType.String(), Value: outputs},
+		}
+		flakes = append(flakes, configtree.Entry[*flake.Flake]{Key: flakeName, Value: flakeObj})
 	}
 
 	fleetInst := &fleet.Fleet{
-		Flakes: flakesMap,
+		Flakes: flakes,
 		Logs:   logs.New(),
 	}
 

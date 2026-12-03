@@ -1,15 +1,14 @@
 package attributes
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
 
 	"github.com/pkg/errors"
 
-	"github.com/mihakrumpestar/panix/pkg/filemode"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 )
 
 // KexecImage
@@ -20,11 +19,14 @@ var (
 
 type KexecImage string
 
-// Get returns the configured image or the built-in kexec tarball URL from the
-// KexecConfig.Image "default" tag ($PANIX_ARCH is expanded at runtime).
+const defaultKexecImage KexecImage = "https://github.com/nix-community/nixos-images/releases/latest/download/" +
+	"nixos-kexec-installer-noninteractive-$PANIX_ARCH-linux.tar.gz"
+
+// Get returns the configured image or the built-in kexec tarball URL
+// ($PANIX_ARCH is expanded at runtime).
 func (k KexecImage) Get() KexecImage {
 	if k == "" {
-		return KexecImage(structdefault.String[KexecConfig]("Image"))
+		return defaultKexecImage
 	}
 
 	return k
@@ -94,7 +96,7 @@ func (f FileMode) Get() FileMode {
 }
 
 func (f FileMode) String() string {
-	return filemode.Format(uint32(f.Get()))
+	return fmt.Sprintf("%04o", uint32(f.Get()))
 }
 
 // StatString returns the unpadded octal form emitted by stat -c %a.

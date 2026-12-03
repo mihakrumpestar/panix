@@ -28,22 +28,20 @@ const (
 // Preset defines the build path, activation mechanism, profile management and
 // bootstrap behavior for a FlakeOutputType. An installable uses its type's
 // preset unchanged.
-//
-//nolint:lll
 type Preset struct {
-	OutputTypeAttr        string   `json:"output_type_attr,omitempty" desc:"Top-level flake output attribute used in the attrpath (defaults to the output type key)"`
-	BuildPath             string   `json:"build_path,omitempty" desc:"Build path within the flake output"`
-	ProfilePath           string   `json:"profile_path,omitempty" desc:"Nix profile path"`
-	ActivationPath        string   `json:"activation_path,omitempty" desc:"Activation script path in the closure"`
-	SetProfile            *bool    `json:"set_profile,omitempty" desc:"Run nix-env --profile --set before activation"`
-	ActivationModes       []string `json:"activation_supported_modes,omitempty" desc:"Activation modes"`
-	NonMutatingModes      []string `json:"activation_non_mutating_modes,omitempty" desc:"Activation modes that do not mutate the target system (auto rollback is skipped for these modes)"`
-	ProfileSkipModes      []string `json:"activation_profile_skip_modes,omitempty" desc:"Activation modes that skip setting the profile before activation (the activation runs against the passed closure without switching the profile to it)"`
-	ActivationDefaultMode string   `json:"activation_default_mode,omitempty" desc:"Default activation mode"`
+	OutputTypeAttr        string   `json:"output_type_attr,omitempty"`
+	BuildPath             string   `json:"build_path,omitempty"`
+	ProfilePath           string   `json:"profile_path,omitempty"`
+	ActivationPath        string   `json:"activation_path,omitempty"`
+	SetProfile            *bool    `json:"set_profile,omitempty"`
+	ActivationModes       []string `json:"activation_supported_modes,omitempty"`
+	NonMutatingModes      []string `json:"activation_non_mutating_modes,omitempty"`
+	ProfileSkipModes      []string `json:"activation_profile_skip_modes,omitempty"`
+	ActivationDefaultMode string   `json:"activation_default_mode,omitempty"`
 
-	IsSystemLevel        *bool         `json:"system_level,omitempty" desc:"System-level (root) vs user-level"`
-	Bootstrap            BootstrapMode `json:"bootstrap_mode,omitempty" desc:"Bootstrap mode for this output type: 'nixos' (full NixOS bootstrap) or 'nix-install' (install Nix on targets that lack it); empty disables bootstrap"`
-	OmitTypeFromAttrPath bool          `json:"omit_type_from_attr_path,omitempty" desc:"Omit output type from attrpath (for packages where nix auto-resolves bare names)"`
+	IsSystemLevel        *bool         `json:"system_level,omitempty"`
+	Bootstrap            BootstrapMode `json:"bootstrap_mode,omitempty"`
+	OmitTypeFromAttrPath bool          `json:"omit_type_from_attr_path,omitempty"`
 
 	// Docs-only presentation metadata for the generated output-type tables;
 	// custom types leave these empty and are never listed.
@@ -208,6 +206,17 @@ func (t FlakeOutputType) IsKnown() bool {
 	_, ok := presets[t]
 
 	return ok
+}
+
+// ResolvePreset returns the built-in or declared preset. An unknown type has
+// no preset; deployment validation handles that separately.
+func (t FlakeOutputType) ResolvePreset(declared CustomOutputTypes) Preset {
+	preset, ok := presets[t]
+	if !ok && declared != nil {
+		preset, _ = declared.Get(t.String())
+	}
+
+	return preset
 }
 
 // ActivationModes returns nixosConfigurations modes, feeding the bare

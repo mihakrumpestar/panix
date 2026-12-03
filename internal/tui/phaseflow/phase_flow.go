@@ -1,6 +1,7 @@
 package phaseflow
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/mihakrumpestar/panix/internal/config/theme"
@@ -47,6 +48,7 @@ func New(fleet *fleet.Fleet, scheme *theme.Theme, workflowPhases []phase.Phase) 
 		phases:   workflowPhases,
 		Selected: Selected{Index: -1},
 		content:  buffer.NewLinesBuf(),
+		data:     make([]flow.PhaseData, len(names)),
 	}
 	phaseFlowState.ApplyTheme(scheme)
 
@@ -81,45 +83,14 @@ func flowStyles(scheme *theme.Theme) flow.Styles {
 
 // Render renders the phase flow and returns the output buffer.
 func (p *PhaseFlow) Render(width int) *buffer.LinesBuf {
-	spp := p.fleet.CacheStatisticsPerPhase
-	if spp == nil || len(p.phases) == 0 {
-		p.content.Reset()
+	p.content.Reset()
 
+	if len(p.phases) == 0 {
 		return p.content
 	}
 
-	p.data = p.data[:0]
-
-	// Iterate known workflow phases, not map keys: stale ordered-map entries
-	// (e.g. a "" phase) would shift the data alignment and corrupt the DONE
-	// column.
-	for _, ph := range p.phases {
-		phaseData := flow.PhaseData{}
-
-		statsPack, ok := spp.Get(ph)
-		if ok && statsPack != nil {
-			phaseData.Running = len(statsPack[stats.Running])
-			phaseData.Failed = len(statsPack[stats.Failed])
-		}
-
-		p.data = append(p.data, phaseData)
-	}
-
-	// The "DONE" pseudo-phase reads the Done count from the last real workflow
-	// phase, not spp.Last(), which would return the wrong phase on extra keys.
-	lastPhase := p.phases[len(p.phases)-1]
-	lastStats, _ := spp.Get(lastPhase)
-
-	doneData := flow.PhaseData{}
-	if lastStats != nil {
-		doneData.Done = len(lastStats[stats.Done])
-	}
-
-	p.data = append(p.data, doneData)
-
+	p.updateCounts()
 	p.pf.Width(width).SetDataNoCopy(p.data)
-
-	p.content.Reset()
 
 	p.scheme.Header.Title.Style.RenderLineInto(p.content, phaseFlowHeader)
 	p.content.EmptyLine()
@@ -152,6 +123,36 @@ func (p *PhaseFlow) HandleNavigation(key string, hasActiveInnerViewport bool) bo
 	}
 
 	return false
+}
+
+func (p *PhaseFlow) updateCounts() {
+	clear(p.data)
+
+	doneColumn := len(p.phases)
+	rows := p.fleet.CacheMachineInfos
+
+	for i := range rows {
+		state := &rows[i].State
+		if state.Phase == "" {
+			continue
+		}
+
+		idx := slices.Index(p.phases, state.Phase)
+		if idx < 0 {
+			continue
+		}
+
+		switch state.Status {
+		case stats.Running:
+			p.data[idx].Running++
+		case stats.Failed:
+			p.data[idx].Failed++
+		case stats.Done:
+			if idx == doneColumn-1 {
+				p.data[doneColumn].Done++
+			}
+		}
+	}
 }
 
 func (p *PhaseFlow) syncSelection() {

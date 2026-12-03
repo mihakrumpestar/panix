@@ -19,9 +19,17 @@ var schema []byte
 //go:embed workflow-defaults.json
 var workflowDefaults string
 
+//go:embed command-defaults.json
+var commandDefaults string
+
 // WorkflowDefaultsJSON returns the embedded workflow defaults keyed by long CLI flag name.
 func WorkflowDefaultsJSON() string {
 	return workflowDefaults
+}
+
+// CommandDefaultsJSON returns the embedded catalog used by the Nix projection.
+func CommandDefaultsJSON() string {
+	return commandDefaults
 }
 
 // Materialize writes the embedded Nix assets to a private temporary directory.
@@ -62,6 +70,11 @@ func writeAssets(dir string) error {
 	}
 
 	err = root.WriteFile("workflow-defaults.json", []byte(workflowDefaults), fileMode)
+	if err != nil {
+		return errors.Wrap(err, "write embedded workflow defaults")
+	}
 
-	return errors.Wrap(err, "write embedded workflow defaults")
+	err = root.WriteFile("command-defaults.json", []byte(commandDefaults), fileMode)
+
+	return errors.Wrap(err, "write embedded command defaults")
 }

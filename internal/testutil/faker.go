@@ -6,14 +6,12 @@ import (
 	"github.com/jaswdr/faker"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 )
 
 const (
@@ -42,13 +40,8 @@ func (f *Faker) SSHClient() ssh.SSHClient {
 }
 
 func (f *Faker) Machine() *machine.Machine {
-	mach := &machine.Machine{
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-		State:       atomicpointer.New[machine.State](),
-	}
+	mach := NewMachine()
 	mach.SSH = f.SSHClient()
-	mach.SudoProgram = attributes.SudoProgram("sudo")
-	structdefault.Apply(mach)
 
 	return mach
 }
@@ -82,20 +75,18 @@ func (f *Faker) MachineWithForceBootstrap() *machine.Machine {
 }
 
 func (f *Faker) Installable(machines ...*machine.Machine) *installable.Installable {
-	out := &installable.Installable{}
-	out.Machines = atomicorderedmap.New[string, *machine.Machine]()
+	out := &installable.Installable{
+		Nix:      *NewNixConfig(),
+		Machines: make(tree.Entries[*machine.Machine], 0, len(machines)),
+	}
 
 	// Flake registers every installable under the nixosConfigurations type
 	// key, so mirror the preset defaults production Init applies for that
 	// type (BootstrapNixOS) instead of leaving BootstrapNone.
 	out.Preset = installable.Preset{Bootstrap: installable.BootstrapNixOS}
 
-	// Production Init materializes the nix defaults too, so a test building an
-	// argv from this installable gets the same command line as a real run.
-	structdefault.Apply(&out.Nix)
-
 	for _, mach := range machines {
-		out.Machines.Set(f.nextID(), mach)
+		out.Machines = append(out.Machines, tree.Entry[*machine.Machine]{Key: f.nextID(), Value: mach})
 	}
 
 	return out
@@ -103,31 +94,29 @@ func (f *Faker) Installable(machines ...*machine.Machine) *installable.Installab
 
 func (f *Faker) Flake(outputs ...*installable.Installable) *flake.Flake {
 	flk := &flake.Flake{
-		URL: f.Internet().URL(),
+		URL:          f.Internet().URL(),
+		Installables: tree.Entries[tree.Entries[*installable.Installable]]{},
 	}
-	flk.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]]()
 
-	const typeKey = "nixosConfigurations"
-
-	for _, out := range outputs {
-		attrMap, _ := flk.Installables.Get(typeKey)
-		if attrMap == nil {
-			attrMap = atomicorderedmap.New[string, *installable.Installable]()
-			flk.Installables.Set(typeKey, attrMap)
+	if len(outputs) != 0 {
+		group := make(tree.Entries[*installable.Installable], 0, len(outputs))
+		for _, out := range outputs {
+			group = append(group, tree.Entry[*installable.Installable]{Key: f.nextID(), Value: out})
 		}
 
-		attrMap.Set(f.nextID(), out)
+		flk.Installables = append(flk.Installables, tree.Entry[tree.Entries[*installable.Installable]]{
+			Key: "nixosConfigurations", Value: group,
+		})
 	}
 
 	return flk
 }
 
 func (f *Faker) Fleet(flakes ...*flake.Flake) *fleet.Fleet {
-	flt := &fleet.Fleet{}
-	flt.Flakes = atomicorderedmap.New[string, *flake.Flake]()
+	flt := &fleet.Fleet{Flakes: make(tree.Entries[*flake.Flake], 0, len(flakes))}
 
 	for _, flk := range flakes {
-		flt.Flakes.Set(f.nextID(), flk)
+		flt.Flakes = append(flt.Flakes, tree.Entry[*flake.Flake]{Key: f.nextID(), Value: flk})
 	}
 
 	return flt

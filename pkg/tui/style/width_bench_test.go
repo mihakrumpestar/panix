@@ -170,47 +170,38 @@ func Benchmark_Lipgloss__Height_LongMultiLine(b *testing.B) {
 	}
 }
 
-// --- JoinHorizontal ---
+// --- Horizontal join ---
 
 func Benchmark__JoinHorizontal(b *testing.B) {
-	left := []byte("\x1b[1;34msrc/\x1b[0m \x1b[32mpackage\x1b[0m")
-	right := []byte("build output line here with some text")
+	blocks := strsToLineBufs("\x1b[1;34msrc/\x1b[0m \x1b[32mpackage\x1b[0m", "build output line here with some text")
+	defer releaseLineBufs(blocks)
 
 	b.ResetTimer()
 
 	for b.Loop() {
 		buf := buffer.NewLinesBuf()
-		JoinHorizontal(buf, Left, left, right)
+		JoinHorizontalBufs(buf, Top, blocks...)
 		buf.Release()
 	}
 }
 
 func Benchmark__JoinHorizontal_MultiLine(b *testing.B) {
-	var leftBuf, rightBuf []byte
+	leftBuf := buffer.NewLinesBuf()
+	defer leftBuf.Release()
 
-	var (
-		leftStrSb187  strings.Builder
-		rightStrSb187 strings.Builder
-	)
+	rightBuf := buffer.NewLinesBuf()
+	defer rightBuf.Release()
 
 	for row := range 20 {
-		if row > 0 {
-			leftStrSb187.WriteString("\n")
-			rightStrSb187.WriteString("\n")
-		}
-
-		fmt.Fprintf(&leftStrSb187, "\x1b[3%dmphase-%d\x1b[0m", row%6, row)
-		fmt.Fprintf(&rightStrSb187, "output for phase %d with some content here", row)
+		leftBuf.WriteLine1(fmt.Appendf(nil, "\x1b[3%dmphase-%d\x1b[0m", row%6, row))
+		rightBuf.WriteLine1(fmt.Appendf(nil, "output for phase %d with some content here", row))
 	}
-
-	leftBuf = []byte(leftStrSb187.String())
-	rightBuf = []byte(rightStrSb187.String())
 
 	b.ResetTimer()
 
 	for b.Loop() {
 		buf := buffer.NewLinesBuf()
-		JoinHorizontal(buf, Left, leftBuf, rightBuf)
+		JoinHorizontalBufs(buf, Top, leftBuf, rightBuf)
 		buf.Release()
 	}
 }

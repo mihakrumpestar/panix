@@ -17,10 +17,10 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/runtimevars"
 	"github.com/mihakrumpestar/panix/internal/workflow/phaseops"
+	"github.com/mihakrumpestar/panix/nix/config"
 	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/shellquote"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/pkg/errors"
 )
 
@@ -362,7 +362,7 @@ func nixosInstallArgv(
 ) ([]string, string, error) {
 	command := nixCfg.NixosInstallCommand
 	if len(command) == 0 {
-		command = structdefault.List[nix.NixConfig]("NixosInstallCommand")
+		command = nixconfig.StockNixosInstallCommand()
 	}
 
 	flags, err := runtimevars.Vars{runtimevars.Closure: systemClosure}.ExpandList(nixCfg.NixosInstallDefaultFlags)

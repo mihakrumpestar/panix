@@ -4,10 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/mihakrumpestar/panix/pkg/urlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -158,11 +156,8 @@ func TestBootstrap_PerConsumerCurlCommand(t *testing.T) {
 	t.Parallel()
 
 	mach := newKexecMachine(t, true)
-	mach.Bootstrap.Nix = attributes.NixConfig{
-		URL:         "https://example.com/installer.sh",
-		CurlCommand: []string{"nix-installer-curl"},
-	}
-	structdefault.Apply(&mach.Bootstrap.Nix)
+	mach.Bootstrap.Nix.URL = "https://example.com/installer.sh"
+	mach.Bootstrap.Nix.CurlCommand = []string{"nix-installer-curl"}
 	mach.Bootstrap.Kexec.CurlCommand = []string{"kexec-curl"}
 
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)

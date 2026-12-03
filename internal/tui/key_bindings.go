@@ -274,7 +274,7 @@ func (m *model) setFailedMachinesErrorIfNil() {
 	m.conf.Fleet.Recalculate(m.conf.Phases)
 	logFinalState(m.conf)
 
-	for _, fleetLeaf := range m.conf.Fleet.AllMachines() {
+	for fleetLeaf := range m.conf.Fleet.AllMachines() {
 		if fleetLeaf.Machine.State.Load().Status == stats.Failed {
 			m.err = errMachinesFailed
 

@@ -14,27 +14,22 @@ import (
 	"github.com/pkg/errors"
 )
 
-const projectDriver = `{ configFile }: import <panix/eval.nix> {
-		lib = import <panix-lib>;
-		modules = [ (/. + configFile) ];
-	}`
-
 // projectConfig is the input from the shipped Nix schema, not a snapshot or
-// a complete runtime Config. The evaluator maps named collections to sorted
-// pairs for the tree's ordered maps.
+// a complete runtime Config. The evaluator selects the fleet and maps named
+// collections to sorted key/value entries.
 type projectConfig struct {
 	Flags       flags.WorkflowOptions         `json:"flags"`
 	Fleet       *fleet.Fleet                  `json:"fleet"`
 	OutputTypes installable.CustomOutputTypes `json:"output_types"`
 }
 
-func evaluateProject(path string) (*projectConfig, error) {
+func evaluateProject(path string, tagOverride []string) (*projectConfig, error) {
 	file, err := projectFile(path)
 	if err != nil {
 		return nil, err
 	}
 
-	data, err := nixconfig.Evaluate(file, projectDriver)
+	data, err := nixconfig.EvaluateProject(file, tagOverride)
 	if err != nil {
 		return nil, err //nolint:wrapcheck // The runner provides the existing path-specific diagnostic.
 	}

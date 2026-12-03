@@ -20,7 +20,7 @@ func TestProjectSchemaDecodesIntoGo(t *testing.T) {
 	requireNix(t)
 
 	fixture := filepath.Join("..", "..", "nix", "config", "testdata", "panix.nix")
-	project, err := evaluateProject(fixture)
+	project, err := evaluateProject(fixture, nil)
 	require.NoError(t, err)
 
 	resolved, err := flags.Resolve(project.Flags, flags.Args{})
@@ -38,10 +38,16 @@ func TestProjectSchemaDecodesIntoGo(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "zulu", output.BuildOn)
 	assert.Equal(t, []string{}, output.Nix.BuildDefaultFlags)
-	assert.Nil(t, output.Nix.CopyDefaultFlags)
+	assert.Equal(t, []string{"--to", "$PANIX_STORE_URL", "--no-check-sigs"}, output.Nix.CopyDefaultFlags)
+	assert.Nil(t, output.Nix.ProfileAddCommand, "Go chooses at runtime for Nix or Lix")
 
 	host, ok := output.Machines.Get("zulu")
 	require.True(t, ok)
+	assert.Equal(t, []string{}, host.RsyncDefaultFlags)
+	assert.Equal(t, []string{"rsync"}, host.RsyncCommand)
+	assert.Equal(t, []string{"nixos-generate-config"}, host.HardwareConfig.Generate.Command)
+	assert.Equal(t, []string{"install", "--no-confirm"}, host.Bootstrap.Nix.Args)
+	assert.Equal(t, []string{"tar"}, host.Bootstrap.Kexec.TarCommand)
 	require.Len(t, host.Secrets, 2)
 	assert.Equal(t, new(uint(0)), host.Secrets[0].UID)
 	assert.Equal(t, new(uint(0)), host.Secrets[0].GID)
@@ -50,4 +56,21 @@ func TestProjectSchemaDecodesIntoGo(t *testing.T) {
 	preset, ok := project.OutputTypes.Get("zCustom")
 	require.True(t, ok)
 	assert.Equal(t, new(false), preset.SetProfile)
+
+	t.Run("override selects before Go initializes the fleet", func(t *testing.T) {
+		t.Parallel()
+
+		conf, loadErr := loadProjectConfig(flags.Args{Config: fixture, TagOverride: []string{"target"}})
+		require.NoError(t, loadErr)
+
+		assert.Equal(t, []string{"target"}, conf.Flags.Tags)
+		require.Equal(t, 1, conf.Fleet.MachineCount())
+		require.NoError(t, conf.initSelectedFleet())
+
+		for leaf := range conf.Fleet.AllMachines() {
+			assert.Equal(t, "target", leaf.Machine.Name.String())
+			assert.Empty(t, leaf.Machine.Tags, "implicit selectors must not be added to machine metadata")
+			assert.NotNil(t, leaf.Machine.Logs)
+		}
+	})
 }

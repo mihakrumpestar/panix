@@ -8,10 +8,8 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,16 +20,11 @@ import (
 func newLocalTransferMachine(t *testing.T, isRoot bool) *machine.Machine {
 	t.Helper()
 
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-	}
+	mach := testutil.NewMachine()
 	client := &ssh.SSHClient{Hostname: "local-test"}
 	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
 
 	mach.SSH = *client
-	mach.SudoProgram = attributes.SudoProgram("sudo")
-	structdefault.Apply(mach)
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
 
 	return mach
@@ -42,13 +35,8 @@ func newLocalTransferMachine(t *testing.T, isRoot bool) *machine.Machine {
 func newRemoteTransferMachine(t *testing.T, isRoot bool) *machine.Machine {
 	t.Helper()
 
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-	}
+	mach := testutil.NewMachine()
 	mach.SSH = ssh.SSHClient{Hostname: "10.0.0.1", Port: 22, Username: "deploy"}
-	mach.SudoProgram = attributes.SudoProgram("sudo")
-	structdefault.Apply(mach)
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
 
 	return mach
@@ -310,19 +298,21 @@ func TestRemoteRsyncPath(t *testing.T) {
 // it cannot be emitted only alongside sudo. Asserting on --rsync-path rather
 // than on the prefix name keeps the check honest, because the local argv already
 // begins with the prefix either way.
+//
+//nolint:paralleltest // stubCommandArgv uses t.Setenv to isolate PATH.
 func TestTransferFile_RsyncCommandOverrideWithoutElevation(t *testing.T) {
-	t.Parallel()
-
+	recorded := stubCommandArgv(t, "rsync", "")
 	mach := newRemoteTransferMachine(t, true)
-	mach.RsyncCommand = []string{"rsync-wrapper"}
+	mach.RsyncCommand = []string{"rsync", "--quiet"}
 
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Secrets)
+	exc, _ := realExecutionerFor(t, mach)
 	file := attributes.TransferSource{LocalPath: "/tmp/src.key", RemotePath: "/var/secrets/key"}
 
 	require.NoError(t, TransferFile(exc, mach, file, "secret", false))
 
-	assert.Contains(t, testutil.LastCommandLine(t, phaseLog), "--rsync-path=rsync-wrapper",
-		"root SSH user must still pass the configured prefix to the remote rsync")
+	args := readStubArgv(t, recorded)
+	require.GreaterOrEqual(t, len(args), 5)
+	assert.Equal(t, []string{"--quiet", "-rcEx", "--mkpath", "--perms", "--rsync-path=rsync --quiet"}, args[:5])
 }
 
 // Locally there is no remote side, so the prefix is the command itself and no

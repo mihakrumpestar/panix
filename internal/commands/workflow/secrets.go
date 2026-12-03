@@ -13,5 +13,5 @@ type SecretsCmd struct {
 func (c *SecretsCmd) Run(ctx *kong.Context) error {
 	commandPhases := []phase.Phase{phase.Inspect, phase.Secrets}
 
-	return runWorkflow(ctx, c.Config, 0, commandPhases, nil)
+	return runWorkflow(ctx, commandPhases, nil)
 }

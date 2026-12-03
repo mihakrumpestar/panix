@@ -13,6 +13,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/runtimevars"
 	"github.com/mihakrumpestar/panix/internal/workflow/phaseops"
+	"github.com/mihakrumpestar/panix/nix/config"
 	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/osrelease"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
@@ -425,8 +426,7 @@ exec "$@"
 // Only the stock argv puts the checked profile unambiguously under our
 // control. Leave custom flag lists and command wrappers on their own path.
 func usesStockGenerationList(nixCfg *nix.NixConfig) bool {
-	return slices.Equal(nixCfg.NixEnvCommand, []string{"nix-env"}) &&
-		slices.Equal(nixCfg.NixEnvListGenerationsDefaultFlags, []string{"--profile", "$PANIX_PROFILE_PATH", "--list-generations"})
+	return nixconfig.IsStockGenerationList(nixCfg.NixEnvCommand, nixCfg.NixEnvListGenerationsDefaultFlags)
 }
 
 // generationsArgv builds the privilege-wrapped generation listing command. The

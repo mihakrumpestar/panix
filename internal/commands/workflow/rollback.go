@@ -14,5 +14,5 @@ type RollbackCmd struct {
 func (c *RollbackCmd) Run(ctx *kong.Context) error {
 	commandPhases := []phase.Phase{phase.Inspect, phase.Rollback}
 
-	return runWorkflow(ctx, c.Config, c.Generation, commandPhases, nil)
+	return runWorkflow(ctx, commandPhases, nil)
 }

@@ -11,6 +11,7 @@
             "build"
           ];
           build_default_flags = [ ];
+          copy_default_flags = null;
           env.NIX_CONF_DIR = "./nix";
         };
 

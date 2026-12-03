@@ -8,15 +8,14 @@ import (
 )
 
 func Benchmark__JoinHorizontal_Top_SameHeight(b *testing.B) {
-	icon := []byte("📋 ")
-	label := []byte("BUILD")
-	dur := []byte(" (1.23s)")
+	blocks := strsToLineBufs("📋 ", "BUILD", " (1.23s)")
+	defer releaseLineBufs(blocks)
 
 	b.ResetTimer()
 
 	for b.Loop() {
 		buf := buffer.NewLinesBuf()
-		JoinHorizontal(buf, Top, icon, label, dur)
+		JoinHorizontalBufs(buf, Top, blocks...)
 		buf.Release()
 	}
 }
@@ -34,15 +33,14 @@ func Benchmark_Lipgloss__JoinHorizontal_Top_SameHeight(b *testing.B) {
 }
 
 func Benchmark__JoinHorizontal_Top_DiffHeight(b *testing.B) {
-	icon := []byte("📋 \n   ")
-	label := []byte("flake1\nflake2\nflake3")
-	dur := []byte(" (1.23s)")
+	blocks := strsToLineBufs("📋 \n   ", "flake1\nflake2\nflake3", " (1.23s)")
+	defer releaseLineBufs(blocks)
 
 	b.ResetTimer()
 
 	for b.Loop() {
 		buf := buffer.NewLinesBuf()
-		JoinHorizontal(buf, Top, icon, label, dur)
+		JoinHorizontalBufs(buf, Top, blocks...)
 		buf.Release()
 	}
 }
@@ -61,21 +59,19 @@ func Benchmark_Lipgloss__JoinHorizontal_Top_DiffHeight(b *testing.B) {
 
 func Benchmark__JoinHorizontal_Top_WithANSI(b *testing.B) {
 	sty := NewStyle().Foreground(Color("#8BE9FD"))
-	ansi := newANSIStyle(sty)
-	renderBuf := buffer.NewLinesBuf()
-	ansi.render(renderBuf, [][]byte{[]byte("📋 ")})
-	icon := renderBuf.Line(0)
-	ansi.render(renderBuf, [][]byte{[]byte("flake1\nflake2\nflake3")})
-	label := renderBuf.Line(0)
-	ansi.render(renderBuf, [][]byte{[]byte(" (1.23s)")})
-	dur := renderBuf.Line(0)
-	renderBuf.Release()
+
+	blocks := strsToLineBufs(
+		string(sty.RenderLine([]byte("📋 "))),
+		string(sty.RenderLine([]byte("flake1\nflake2\nflake3"))),
+		string(sty.RenderLine([]byte(" (1.23s)"))),
+	)
+	defer releaseLineBufs(blocks)
 
 	b.ResetTimer()
 
 	for b.Loop() {
 		buf := buffer.NewLinesBuf()
-		JoinHorizontal(buf, Top, icon, label, dur)
+		JoinHorizontalBufs(buf, Top, blocks...)
 		buf.Release()
 	}
 }
@@ -90,29 +86,5 @@ func Benchmark_Lipgloss__JoinHorizontal_Top_WithANSI(b *testing.B) {
 
 	for b.Loop() {
 		_ = lipgloss.JoinHorizontal(lipgloss.Top, icon, label, dur)
-	}
-}
-
-func Benchmark__JoinVertical(b *testing.B) {
-	top := []byte("\x1b[1;34mheader\x1b[0m")
-	bottom := []byte("content line with some text")
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		buf := buffer.NewLinesBuf()
-		JoinVertical(buf, Left, top, bottom)
-		buf.Release()
-	}
-}
-
-func Benchmark_Lipgloss__JoinVertical(b *testing.B) {
-	top := "\x1b[1;34mheader\x1b[0m"
-	bottom := "content line with some text"
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		_ = lipgloss.JoinVertical(lipgloss.Left, top, bottom)
 	}
 }

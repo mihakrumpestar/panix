@@ -23,6 +23,7 @@ func TestMaterialize(t *testing.T) {
 		"eval.nix":               evaluator,
 		"schema.nix":             schema,
 		"workflow-defaults.json": []byte(workflowDefaults),
+		"command-defaults.json":  []byte(commandDefaults),
 	}
 	for name, expected := range expectedFiles {
 		actual, readErr := fs.ReadFile(materialized, name)
@@ -39,6 +40,24 @@ func TestMaterialize(t *testing.T) {
 
 	_, err = os.Stat(dir)
 	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+func TestFixedCommandArgvIsIndependent(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		argv func() []string
+		want []string
+	}{
+		{NixExperimentalFeatures, []string{"--extra-experimental-features", "nix-command flakes"}},
+		{StockNixosInstallCommand, []string{"nixos-install"}},
+	} {
+		args := tt.argv()
+		require.Equal(t, tt.want, args)
+		args[0] = "changed"
+
+		assert.Equal(t, tt.want, tt.argv())
+	}
 }
 
 func checkPrivateModes(t *testing.T) fs.WalkDirFunc {

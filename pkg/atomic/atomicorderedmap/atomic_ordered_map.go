@@ -21,7 +21,7 @@ type AtomicOrderedMap[K comparable, V any] struct {
 	mu     sync.RWMutex
 	keys   []K
 	index  map[K]int
-	values map[K]V `validate:"dive"`
+	values map[K]V
 }
 
 func New[K comparable, V any]() *AtomicOrderedMap[K, V] {

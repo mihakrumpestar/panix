@@ -1,21 +1,21 @@
 package flake
 
 import (
+	"iter"
 	"strings"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 )
 
-//nolint:lll
 type Flake struct {
 	attributes.Attributes
 
-	Disabled     bool                                                                                                             `json:"disabled,omitempty" desc:"Disable this flake"`
-	URL          string                                                                                                           `json:"url" validate:"omitempty,uri|dir" default:"." desc:"Flake path (eg. './dir') or url (eg. 'path:...', 'ssh:...', 'github:...'), reference https://nix.dev/manual/nix/2.33/command-ref/new-cli/nix3-flake.html#url-like-syntax"`
-	Installables *atomicorderedmap.AtomicOrderedMap[string, *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]] `json:"installables" validate:"required" desc:"Installables (e.g. nixosConfigurations, homeConfigurations)"`
+	URL string `json:"url"`
+
+	Installables tree.Entries[tree.Entries[*installable.Installable]] `json:"installables"`
 
 	// Internal
 	Logs *logs.Logs `json:"logs,omitempty"`
@@ -23,13 +23,32 @@ type Flake struct {
 
 func (f *Flake) Init(name string, parent *attributes.Attributes) {
 	f.Attributes.Init(name, parent)
-
-	if f.URL == "" {
-		f.URL = "."
-	} else if strings.HasPrefix(f.URL, "-") {
-		// A dash-prefixed local path must stay an operand in build commands.
-		f.URL = "./" + f.URL
-	}
-
+	f.URL = f.ResolvedURL()
 	f.Logs = logs.New()
+}
+
+// ResolvedURL makes an empty or dash-prefixed reference a local path.
+func (f *Flake) ResolvedURL() string {
+	switch {
+	case f.URL == "":
+		return "."
+	case strings.HasPrefix(f.URL, "-"):
+		// A dash-prefixed local path must stay an operand in build commands.
+		return "./" + f.URL
+	default:
+		return f.URL
+	}
+}
+
+// AllInstallables visits installable entries with their group keys in topology order.
+func (f *Flake) AllInstallables() iter.Seq2[string, tree.Entry[*installable.Installable]] {
+	return func(yield func(string, tree.Entry[*installable.Installable]) bool) {
+		for _, group := range f.Installables {
+			for _, entry := range group.Value {
+				if !yield(group.Key, entry) {
+					return
+				}
+			}
+		}
+	}
 }

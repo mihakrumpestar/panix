@@ -35,6 +35,105 @@ func TestOnlyInvocationFlagsHaveParserDefaults(t *testing.T) {
 	assert.Empty(t, cli.Logging)
 }
 
+//nolint:paralleltest // Kong reads the process environment
+func TestNewArgsInvocationFlags(t *testing.T) {
+	clearPanixEnv(t)
+
+	tests := []struct {
+		name       string
+		args       []string
+		withEnv    bool
+		wantConfig string
+		wantGen    int
+	}{
+		{
+			name: "rollback defaults", args: []string{"rollback"},
+			wantConfig: "panix.nix", wantGen: -1,
+		},
+		{
+			name: "rollback env", args: []string{"rollback"}, withEnv: true,
+			wantConfig: "env.nix", wantGen: 12,
+		},
+		{
+			name: "rollback CLI beats env", args: []string{"rollback", "-csite.nix", "--gen=3", "--gen=0"}, withEnv: true,
+			wantConfig: "site.nix", wantGen: 0,
+		},
+		{
+			name: "build ignores rollback env", args: []string{"build"}, withEnv: true,
+			wantConfig: "env.nix", wantGen: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.withEnv {
+				t.Setenv("PANIX_CONFIG", "env.nix")
+				t.Setenv("PANIX_GEN", "12")
+			}
+
+			var cli struct {
+				Build    WorkflowFlags `cmd:""`
+				Rollback struct {
+					RollbackFlags
+					WorkflowFlags
+				} `cmd:""`
+			}
+
+			parser := kong.Must(&cli, kong.DefaultEnvars(EnvPrefix))
+			ctx, err := parser.Parse(tt.args)
+			require.NoError(t, err)
+
+			args := NewArgs(ctx)
+
+			assert.Equal(t, tt.wantConfig, args.Config)
+			assert.Equal(t, tt.wantGen, args.Generation)
+			assert.Empty(t, args.overrides, "invocation flags are not workflow overrides")
+		})
+	}
+}
+
+//nolint:paralleltest // Kong reads the process environment.
+func TestNewArgsTagOverridePresence(t *testing.T) {
+	clearPanixEnv(t)
+
+	tests := []struct {
+		name string
+		args []string
+		env  *string
+		want []string
+	}{
+		{name: "absent", args: []string{"build"}},
+		{name: "empty environment value", args: []string{"build"}, env: new(""), want: []string{}},
+		{name: "empty CLI value beats environment", args: []string{"build", "--tags="}, env: new("env"), want: []string{}},
+		{
+			name: "repeated CLI flags beat environment", args: []string{"build", "-tstage,canary", "--tags=local"},
+			env: new("env,shared"), want: []string{"stage", "canary", "local"},
+		},
+		{name: "command without tags ignores environment", args: []string{"replay"}, env: new("env")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.env != nil {
+				t.Setenv("PANIX_TAGS", *tt.env)
+			}
+
+			var cli struct {
+				Build  WorkflowFlags `cmd:""`
+				Replay struct{}      `cmd:""`
+			}
+
+			parser := kong.Must(&cli, kong.DefaultEnvars(EnvPrefix))
+			ctx, err := parser.Parse(tt.args)
+			require.NoError(t, err)
+
+			args := NewArgs(ctx)
+			assert.Equal(t, tt.want, args.TagOverride)
+			assert.NotContains(t, args.overrides, "tags")
+		})
+	}
+}
+
 func TestResolveProjectFlags(t *testing.T) {
 	t.Parallel()
 
@@ -63,7 +162,7 @@ func TestResolveProjectFlags(t *testing.T) {
 	ctx, err := parser.Parse([]string{"-csite.nix", "--gen=0"})
 	require.NoError(t, err)
 
-	args := NewArgs(ctx, cli.Config, cli.Generation)
+	args := NewArgs(ctx)
 	effective := resolveFlags(t, saved, args)
 
 	assert.Equal(t, "site.nix", args.Config)
@@ -127,13 +226,13 @@ func TestResolveCLIAndEnvOverrides(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	effective := resolveFlags(t, saved, NewArgs(ctx, cli.Build.Config, 0))
+	effective := resolveFlags(t, saved, NewArgs(ctx))
 
 	assert.Equal(t, "env.nix", effective.Config)
 	assert.False(t, effective.DryRun)
 	assert.Zero(t, effective.Runtime.MaxConcurrency)
 	assert.Equal(t, 125*time.Millisecond, effective.Runtime.SSHReachabilityTimeout.Duration())
-	assert.Equal(t, []string{"stage", "canary", "local"}, effective.Tags)
+	assert.Equal(t, []string{"saved", "deprecated"}, effective.Tags, "Go does not reapply the override")
 	assert.Empty(t, effective.SkipPhases)
 	assert.Zero(t, effective.Timeout)
 	require.NotNil(t, effective.Logging.ProgressInterval)
@@ -186,14 +285,16 @@ func TestResolveEvalKeepsProjectOptionsOutsideCommandScope(t *testing.T) {
 	ctx, err := parser.Parse([]string{"eval", "-o", "out.json", "--validate.flakes=false"})
 	require.NoError(t, err)
 
-	effective := resolveFlags(t, saved, NewArgs(ctx, cli.Eval.Config, 0))
+	args := NewArgs(ctx)
+	effective := resolveFlags(t, saved, args)
 
 	assert.Equal(t, "panix.nix", effective.Config)
 	assert.Zero(t, effective.Generation)
 	assert.True(t, effective.DryRun)
 	assert.Equal(t, OutputModeConsole, effective.Output)
 	assert.True(t, effective.Snapshot.OnExit)
-	assert.Equal(t, []string{"env-a", "env-b"}, effective.Tags)
+	assert.Equal(t, []string{"env-a", "env-b"}, args.TagOverride)
+	assert.Equal(t, []string{"saved"}, effective.Tags)
 	assert.Equal(t, 30*time.Second, effective.Timeout.Duration())
 	assert.False(t, effective.Validate.Flakes)
 }

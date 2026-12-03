@@ -8,12 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mihakrumpestar/panix/internal/config/theme"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/logs/stats"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
 )
@@ -21,23 +21,18 @@ import (
 // testFleet builds a fleet with machineCount machines and no machine infos:
 // MachineCount only walks the tree.
 func testFleet(machineCount int) *fleet.Fleet {
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
+	out := &installable.Installable{Machines: make(tree.Entries[*machine.Machine], 0, machineCount)}
+	for i := range machineCount {
+		out.Machines = append(out.Machines, tree.Entry[*machine.Machine]{Key: fmt.Sprintf("m%d", i), Value: &machine.Machine{}})
+	}
 
 	flakeObj := &flake.Flake{
-		Installables: atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]](),
+		Installables: tree.Entries[tree.Entries[*installable.Installable]]{
+			{Key: "nixosConfigurations", Value: tree.Entries[*installable.Installable]{{Key: "cfg0", Value: out}}},
+		},
 	}
 
-	out := &installable.Installable{Machines: atomicorderedmap.New[string, *machine.Machine]()}
-	for i := range machineCount {
-		out.Machines.Set(fmt.Sprintf("m%d", i), &machine.Machine{})
-	}
-
-	attrMap := atomicorderedmap.New[string, *installable.Installable]()
-	attrMap.Set("cfg0", out)
-	flakeObj.Installables.Set("nixosConfigurations", attrMap)
-	flakesMap.Set("flake0", flakeObj)
-
-	return &fleet.Fleet{Flakes: flakesMap}
+	return &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
 }
 
 func setMachineInfos(f *fleet.Fleet) {

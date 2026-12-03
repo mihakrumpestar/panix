@@ -9,6 +9,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/runtimevars"
+	"github.com/mihakrumpestar/panix/nix/config"
 	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/pkg/errors"
@@ -103,7 +104,7 @@ func planClosureCopy(
 
 	// A custom command may implement different routing. Don't assume that
 	// it would copy to the same store, even if the computed URL matches.
-	if built.StoreURL == toURL && isBuiltInNixCommand(out.Nix.CopyCommand, "copy") {
+	if built.StoreURL == toURL && nixconfig.IsStockNixCopyCommand(out.Nix.CopyCommand) {
 		return activeSSH, nil, nil
 	}
 
@@ -140,7 +141,7 @@ func nixCopyArgs(out *installable.Installable, built installable.MetaBuild, toUR
 
 	closure := []string{built.Closure}
 
-	if !isBuiltInNixCommand(nixCfg.CopyCommand, "copy") {
+	if !nixconfig.IsStockNixCopyCommand(nixCfg.CopyCommand) {
 		return argv.Argv(nixCfg.CopyCommand, nixCfg.ExperimentalFeatures, fromArgs, flags, nixCfg.ExtraFlags, nixCfg.CopyFlags, closure), nil
 	}
 

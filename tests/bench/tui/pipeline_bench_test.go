@@ -94,7 +94,7 @@ var (
 	statusDoneBytes    = []byte("\x1b[32mdone\x1b[0m")
 	statusRunningBytes = []byte("\x1b[33mrunning\x1b[0m")
 
-	// Pre-allocated line parts for pushIntf (avoids string→[]byte per frame).
+	// Pre-allocated line parts for WriteLineInt (avoids string→[]byte per frame).
 	linePrefix = []byte("\x1b[32mnew line ")
 	lineSuffix = []byte("\x1b[0m appended content here")
 )
@@ -103,7 +103,7 @@ var (
 // Same random seed ensures identical random values across all pools.
 // Each pool is in the framework's native format for fair comparison.
 var (
-	randomZerotermPool  [][][]byte
+	randomZerotermPool  []buffer.LinesBuf
 	randomBubbleteaPool [][]string
 	randomCviewPool     [][][]byte
 	randomCviewJoined   [][]byte
@@ -114,14 +114,14 @@ func ensureRandomPools() {
 	randomPoolOnce.Do(func() {
 		rng := newBenchRNG()
 
-		randomZerotermPool = make([][][]byte, randomPoolSize)
+		randomZerotermPool = make([]buffer.LinesBuf, randomPoolSize)
 		randomBubbleteaPool = make([][]string, randomPoolSize)
 		randomCviewPool = make([][][]byte, randomPoolSize)
 		randomCviewJoined = make([][]byte, randomPoolSize)
 
 		for idx := range randomPoolSize {
 			ansiLines := makeRandomBenchANSILines(rng, largeVPContentLines)
-			randomZerotermPool[idx] = ansiLines
+			randomZerotermPool[idx].WriteLines(ansiLines)
 
 			strs := make([]string, len(ansiLines))
 			for j, b := range ansiLines {
@@ -141,16 +141,17 @@ func ensureRandomPools() {
 // Shared data generators
 // ────────────────────────────────────────────────────────────────────────────
 
-func makeBenchANSILines(lineCount int) [][]byte {
-	lines := make([][]byte, lineCount)
+func makeBenchANSILines(lineCount int) *buffer.LinesBuf {
+	lines := buffer.NewLinesBuf()
+
 	for idx := range lineCount {
 		switch {
 		case idx%10 == 0:
-			lines[idx] = fmt.Appendf(nil, "\x1b[1;34msrc/pkg%-4d\x1b[0m \x1b[32mOK\x1b[0m package with a longer description that fills the line", idx)
+			lines.WriteLine1(fmt.Appendf(nil, "\x1b[1;34msrc/pkg%-4d\x1b[0m \x1b[32mOK\x1b[0m package with a longer description that fills the line", idx))
 		case idx%3 == 0:
-			lines[idx] = fmt.Appendf(nil, "\x1b[3%dmline %d: colored text with escape sequences\x1b[0m and plain suffix to fill width", idx%6, idx)
+			lines.WriteLine1(fmt.Appendf(nil, "\x1b[3%dmline %d: colored text with escape sequences\x1b[0m and plain suffix to fill width", idx%6, idx))
 		default:
-			lines[idx] = fmt.Appendf(nil, "line %d: plain text with some content that is reasonably long for testing purposes here  ", idx)
+			lines.WriteLine1(fmt.Appendf(nil, "line %d: plain text with some content that is reasonably long for testing purposes here  ", idx))
 		}
 	}
 
@@ -295,8 +296,7 @@ type zerotermPipeline struct {
 	tbl      *table.Table
 	sepStyle style.Style
 
-	largeLines [][]byte
-	smallLines [][]byte
+	largeLines *buffer.LinesBuf // caller-owned source for the append scenario
 	tblRows    [][][]byte
 
 	randomPoolIdx int
@@ -307,15 +307,11 @@ func newZerotermPipeline() *zerotermPipeline {
 
 	sepStyle := style.NewStyle().Foreground(style.Color("#6272A4")).Bold(true)
 
-	largeVP := viewport.New(viewport.WithWidth(benchWidth), viewport.WithHeight(largeVPVisibleLines))
-	smallVP := viewport.New(viewport.WithWidth(benchWidth), viewport.WithHeight(smallVPVisibleLines))
-
-	largeLines := makeBenchANSILines(largeVPContentLines)
-	smallLines := makeBenchANSILines(smallVPContentLines)
-
-	largeVP.SetContentLines(largeLines)
-	largeVP.GotoBottom()
-	smallVP.SetContentLines(smallLines)
+	// The fixtures are pre-wrapped. Main viewports adopt the buffers and use
+	// previous-frame comparisons instead of the non-main stable-prefix cache.
+	largeVP := viewport.New(viewport.WithWidth(benchWidth), viewport.WithHeight(largeVPVisibleLines), viewport.WithMain())
+	smallVP := viewport.New(viewport.WithWidth(benchWidth), viewport.WithHeight(smallVPVisibleLines), viewport.WithMain())
+	_ = smallVP.SetContentBuf(makeBenchANSILines(smallVPContentLines))
 
 	tbl := table.New(table.Config{
 		Width:  tableWidth,
@@ -332,16 +328,18 @@ func newZerotermPipeline() *zerotermPipeline {
 	})
 	tbl.SetRows(makeBenchTableRows())
 
-	return &zerotermPipeline{
+	pipe := &zerotermPipeline{
 		largeVP:    largeVP,
 		smallVP:    smallVP,
 		treeRoot:   buildZerotermTree(),
 		tbl:        tbl,
 		sepStyle:   sepStyle,
-		largeLines: largeLines,
-		smallLines: smallLines,
+		largeLines: makeBenchANSILines(largeVPContentLines),
 		tblRows:    makeBenchTableRows(),
 	}
+	pipe.setLargeViewport(pipe.largeLines)
+
+	return pipe
 }
 
 func buildZerotermTree() *tree.Node {
@@ -393,31 +391,31 @@ func (pipe *zerotermPipeline) renderInto(buf *buffer.LinesBufDiff) {
 	buf.AppendFrom(pipe.tbl.Render())
 }
 
-func (pipe *zerotermPipeline) randomizeLargeViewport() {
-	pipe.largeLines = randomZerotermPool[pipe.randomPoolIdx%randomPoolSize]
-	pipe.randomPoolIdx++
-	pipe.largeVP.SetContentLines(pipe.largeLines)
+func (pipe *zerotermPipeline) setLargeViewport(source *buffer.LinesBuf) {
+	// Hand off a copy; replacing the viewport content releases the old buffer.
+	content := buffer.NewLinesBuf()
+	content.CopyFrom(source)
+	_ = pipe.largeVP.SetContentBuf(content)
 	pipe.largeVP.GotoBottom()
 }
 
+func (pipe *zerotermPipeline) randomizeLargeViewport() {
+	pipe.setLargeViewport(&randomZerotermPool[pipe.randomPoolIdx%randomPoolSize])
+	pipe.randomPoolIdx++
+}
+
 func (pipe *zerotermPipeline) appendLargeViewport(frameCount int) {
-	if len(pipe.largeLines) >= maxLargeVPLines {
+	if pipe.largeLines.Len() >= maxLargeVPLines {
 		return
 	}
 
-	base := frameCount * 3
+	base := frameCount * linesPerUpdate
 
 	for i := range linesPerUpdate {
-		var line []byte
-
-		line = append(line, linePrefix...)
-		line = buffer.AppendInt(line, base+i)
-		line = append(line, lineSuffix...)
-		pipe.largeLines = append(pipe.largeLines, line)
+		pipe.largeLines.WriteLineInt(linePrefix, base+i, lineSuffix)
 	}
 
-	pipe.largeVP.SetContentLines(pipe.largeLines)
-	pipe.largeVP.GotoBottom()
+	pipe.setLargeViewport(pipe.largeLines)
 }
 
 func (pipe *zerotermPipeline) toggleTableStatus(frameCount int) {
@@ -437,6 +435,7 @@ func benchZerotermPipeline(b *testing.B, updateMode int) {
 	b.ReportAllocs()
 
 	pipe := newZerotermPipeline()
+	b.Cleanup(pipe.largeLines.Release)
 
 	frames := [2]*buffer.LinesBufDiff{
 		buffer.NewLinesBufDiff(),

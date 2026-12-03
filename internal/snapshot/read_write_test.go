@@ -10,6 +10,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/filepermissions"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
+	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,12 +30,33 @@ func TestReadReplaysLegacyExample(t *testing.T) {
 	assert.Equal(t, []phase.Phase{phase.Inspect, phase.Build, phase.Transfer, phase.Activate}, conf.Phases)
 	require.NotNil(t, conf.Fleet)
 	require.Len(t, conf.Fleet.CacheMachineInfos, 2)
+	assert.Nil(t, conf.Fleet.Logs, "the older snapshot lacks the live fleet log")
 
-	for _, leaf := range conf.Fleet.AllMachines() {
+	const capturedDuration = 42 * time.Second
+
+	for leaf := range conf.Fleet.AllMachines() {
 		assert.NotEmpty(t, leaf.Machine.PhaseXpaths[phase.Transfer].String())
 		assert.NotEmpty(t, leaf.Installable.PhaseXpaths[phase.Build].String())
 		assert.Positive(t, leaf.Machine.Logs.PhaseLogs.Len())
+
+		if leaf.Machine.Name.String() == "workstation" {
+			// Give the recording values a live fold would not produce.
+			leaf.Machine.State.Update(func(state *machine.State) { state.StatusMsg = "captured status" })
+			leaf.Machine.Logs.TAS.SetDuration(capturedDuration)
+		}
 	}
+
+	replay, err := Read(writeSnapshot(t, t.TempDir(), conf), nil)
+	require.NoError(t, err)
+
+	rows := replay.Fleet.CacheMachineInfos
+	require.Len(t, rows, 2)
+	assert.Equal(t, "workstation", rows[0].MachineName.String())
+	assert.Equal(t, "x86_64", rows[0].MetaInspect.Architecture.String())
+	assert.Equal(t, "captured status", rows[0].State.StatusMsg.String())
+	assert.Equal(t, capturedDuration, rows[0].Duration)
+	assert.Equal(t, "offline-host", rows[1].MachineName.String())
+	assert.Equal(t, "SSH unreachable", rows[1].State.StatusMsg.String())
 }
 
 //nolint:paralleltest // isolateReadEnvironment and nixInvocationCanary use t.Chdir/t.Setenv.

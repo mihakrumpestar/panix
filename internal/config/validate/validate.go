@@ -4,53 +4,42 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/go-playground/validator/v10"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	installablepkg "github.com/mihakrumpestar/panix/internal/config/tree/installable"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/pkg/errors"
-	"github.com/stoewer/go-strcase"
 )
 
-// ValidateStructTags checks the filtered configuration after SSH is resolved.
-// The builder is checked before filesystem and Nix probes. The fleet and its
-// related settings are passed separately to avoid an import cycle with config.
-func ValidateStructTags(
-	conf any,
-	fl *fleet.Fleet, //nolint:varnamelen
+// Deployment checks the selected fleet after flags and SSH are resolved.
+// Nix validates project shape; only the selected deployment is checked here.
+func Deployment(
+	fleetConfig *fleet.Fleet,
 	outputTypes installablepkg.CustomOutputTypes,
-	vFlags flags.ValidateFlags,
-	flakeValidationTimeout time.Duration,
+	effective *flags.Flags,
 ) error {
-	validate := validator.New(validator.WithRequiredStructEnabled(), validator.WithPrivateFieldValidation())
-
-	registerPathValidators(validate)
-
-	err := validateOutputTypes(fl, outputTypes)
+	err := validateOutputTypes(fleetConfig, outputTypes)
 	if err != nil {
 		return errors.Wrap(err, "invalid output type configuration")
 	}
 
-	err = validate.Struct(conf)
-	if err != nil {
-		return errors.New(humanizeValidationErrors(err))
-	}
-
-	err = validateBuilders(fl)
-	if err != nil {
-		return errors.Wrap(err, "invalid builder configuration")
-	}
-
-	err = validatePaths(fl, vFlags)
+	err = validateResolvedValues(fleetConfig, effective)
 	if err != nil {
 		return err
 	}
 
-	if vFlags.Validate.Flakes {
-		err = validateFlakes(fl, flakeValidationTimeout)
+	err = validateBuilders(fleetConfig)
+	if err != nil {
+		return errors.Wrap(err, "invalid builder configuration")
+	}
+
+	err = validatePaths(fleetConfig, effective.ValidateFlags)
+	if err != nil {
+		return err
+	}
+
+	if effective.Validate.Flakes {
+		err = validateFlakes(fleetConfig, effective.Runtime.FlakeValidationTimeout.Duration())
 		if err != nil {
 			return errors.Wrap(err, "invalid flakes configuration")
 		}
@@ -59,123 +48,23 @@ func ValidateStructTags(
 	return nil
 }
 
-func humanizeValidationErrors(err error) string {
-	var validationErrors validator.ValidationErrors
-	if !errors.As(err, &validationErrors) {
-		return err.Error()
-	}
-
-	seen := make(map[string]bool, len(validationErrors))
-
-	var builder strings.Builder
-	builder.WriteString("configuration validation errors:\n")
-
-	for _, fe := range validationErrors {
-		path := humanizePath(fe.Namespace())
-		msg := humanizeTagMessage(fe)
-		key := fmt.Sprintf("%s: %s", path, msg)
-
-		if !seen[key] {
-			seen[key] = true
-			fmt.Fprintf(&builder, "  - %s\n", key)
-		}
-	}
-
-	return builder.String()
-}
-
-// skipParts are Go type/field names that appear in validator namespaces but aren't meaningful in user-facing paths.
-var skipParts = map[string]bool{
-	"Config": true, "Flake": true, "Installable": true, "Machine": true, "Attributes": true, "Values": true,
-}
-
-func humanizePath(namespace string) string {
-	parts := strings.Split(namespace, ".")
-
-	var result []string
-
-	for _, part := range parts {
-		if part == "" || skipParts[part] {
-			continue
-		}
-
-		result = append(result, strcase.SnakeCase(part))
-	}
-
-	return strings.Join(result, ".")
-}
-
-//nolint:cyclop // one branch per validator tag, tags are independent
-func humanizeTagMessage(fieldError validator.FieldError) string {
-	switch fieldError.Tag() {
-	case "required":
-		return "is required"
-	case "filepath":
-		return fmt.Sprintf("invalid file path: %v", fieldError.Value())
-	case "abspath":
-		return fmt.Sprintf("must be an absolute path, got: %v", fieldError.Value())
-	case "dir_shape":
-		return fmt.Sprintf("must be a directory path, got: %v", fieldError.Value())
-	case "uri|dir":
-		return fmt.Sprintf("must be a valid URL or an existing local directory, got: %v", fieldError.Value())
-	case "url":
-		return fmt.Sprintf("must be a valid URL, got: %v", fieldError.Value())
-	case "uri":
-		return fmt.Sprintf("must be a valid URI, got: %v", fieldError.Value())
-	case "url_or_file":
-		return fmt.Sprintf("must be an https URL or a local path (unsupported schemes are rejected), got: %v", fieldError.Value())
-	case "required_without":
-		return humanizeRequiredWithout(fieldError)
-	case "oneof":
-		return fmt.Sprintf("must be one of [%s], got: %v", fieldError.Param(), fieldError.Value())
-	case "dive":
-		return "contains invalid elements"
-	case "nonempty":
-		return "must not be empty, leave it unset for the built-in command"
-	default:
-		return fmt.Sprintf("failed validation '%s' (value: %v)", fieldError.Tag(), fieldError.Value())
-	}
-}
-
-// humanizeRequiredWithout renders a required_without error as a readable
-// choice: the field and the field(s) it depends on are sorted so symmetric
-// declarations (a required_without b, b required_without a) produce the same
-// message.
-func humanizeRequiredWithout(fieldError validator.FieldError) string {
-	names := []string{strcase.SnakeCase(fieldError.Field())}
-	for name := range strings.FieldsSeq(fieldError.Param()) {
-		names = append(names, strcase.SnakeCase(name))
-	}
-
-	slices.Sort(names)
-
-	return fmt.Sprintf("one of %s is required", strings.Join(names, " or "))
-}
-
 func validateBuilders(f *fleet.Fleet) error {
 	var errs []string
 
-	for _, flakePair := range f.Flakes.Pairs() {
-		flakePair.Value.Installables.ForEach(func(_ string, attrMap *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]) bool {
-			if attrMap == nil {
-				return true
+	for _, flakeEntry := range f.Flakes {
+		for _, entry := range flakeEntry.Value.AllInstallables() {
+			out := entry.Value
+			if out == nil {
+				continue
 			}
 
-			attrMap.ForEach(func(_ string, out *installablepkg.Installable) bool {
-				if out != nil {
-					builder, err := out.RemoteBuilder()
-					if err != nil {
-						errs = append(errs, err.Error())
-					} else if builder != nil {
-						errs = append(errs, validateRemoteBuildPeers(out)...)
-					}
-				}
-
-				return true
-			})
-
-			return true
-		})
+			builder, err := out.RemoteBuilder()
+			if err != nil {
+				errs = append(errs, err.Error())
+			} else if builder != nil {
+				errs = append(errs, validateRemoteBuildPeers(out)...)
+			}
+		}
 	}
 
 	if len(errs) > 0 {
@@ -190,7 +79,7 @@ func validateBuilders(f *fleet.Fleet) error {
 func validateRemoteBuildPeers(out *installablepkg.Installable) []string {
 	var errs []string
 
-	for _, peer := range out.Machines.Pairs() {
+	for _, peer := range out.Machines {
 		mach := peer.Value
 		if mach == nil {
 			continue
@@ -236,39 +125,24 @@ func validateOutputTypes(fleetConfig *fleet.Fleet, declaredPresets installablepk
 
 	errs = append(errs, validateDeclaredPresets(declaredPresets)...)
 
-	for _, flakePair := range fleetConfig.Flakes.Pairs() {
-		flakePair.Value.Installables.ForEach(func(typeKey string, attrMap *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]) bool {
-			if attrMap == nil {
-				return true
+	for _, flakeEntry := range fleetConfig.Flakes {
+		for typeKey, entry := range flakeEntry.Value.AllInstallables() {
+			out := entry.Value
+			if out == nil || installablepkg.FlakeOutputType(typeKey).IsKnown() {
+				continue
 			}
 
-			attrMap.ForEach(func(nameKey string, installable *installablepkg.Installable) bool {
-				if installable == nil {
-					return true
+			if declaredPresets != nil {
+				if _, declared := declaredPresets.Get(typeKey); declared {
+					continue
 				}
+			}
 
-				typ := installablepkg.FlakeOutputType(typeKey)
-				if typ.IsKnown() {
-					return true
-				}
-
-				if declaredPresets != nil {
-					_, declared := declaredPresets.Get(typeKey)
-					if declared {
-						return true
-					}
-				}
-
-				errs = append(errs, fmt.Sprintf(
-					"%s: unknown output type '%s', known types: %s. "+
-						"Custom output types can be declared under 'output_types'",
-					installable.Xpath.String(), typeKey, strings.Join(knownTypeStrs, ", ")))
-
-				return true
-			})
-
-			return true
-		})
+			errs = append(errs, fmt.Sprintf(
+				"%s: unknown output type '%s', known types: %s. "+
+					"Custom output types can be declared under 'output_types'",
+				out.Xpath.String(), typeKey, strings.Join(knownTypeStrs, ", ")))
+		}
 	}
 
 	if len(errs) > 0 {

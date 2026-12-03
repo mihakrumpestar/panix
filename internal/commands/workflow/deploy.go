@@ -13,5 +13,5 @@ type DeployCmd struct {
 func (c *DeployCmd) Run(ctx *kong.Context) error {
 	commandPhases := []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Transfer, phase.Secrets, phase.Activate}
 
-	return runWorkflow(ctx, c.Config, 0, commandPhases, nil)
+	return runWorkflow(ctx, commandPhases, nil)
 }

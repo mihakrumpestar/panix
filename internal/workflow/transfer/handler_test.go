@@ -3,6 +3,7 @@ package transfer
 import (
 	"testing"
 
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -10,7 +11,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
 	"github.com/mihakrumpestar/panix/internal/workflow/build"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,7 +37,9 @@ func TestTransferSkipsOnlyMatchingStore(t *testing.T) {
 		"--from ssh-ng://root@10.0.0.2:22 --to ssh-ng://root@10.0.0.2:22?remote-store=local?root=/mnt ")
 
 	leaf.Machine.MetaInspect.Store(&machine.MetaInspect{Bootstrapped: true})
-	leaf.Installable.Machines.Set("other", newTransferMachine(t, "other", "10.0.0.1", ""))
+
+	other := newTransferMachine(t, "other", "10.0.0.1", "")
+	leaf.Installable.Machines = append(leaf.Installable.Machines, tree.Entry[*machine.Machine]{Key: "other", Value: other})
 	assert.True(t, handler.ShouldSkip(leaf), "a finished target already has the closure even with a second peer")
 }
 
@@ -64,7 +66,7 @@ func TestTransferRejectsActiveLocalTargetForRemoteBuild(t *testing.T) {
 
 	target := newTransferMachine(t, "app", "10.0.0.1", "local-test")
 	target.State.Store(&machine.State{ActiveSSH: machine.SSHTypeBootstrap})
-	leaf.Installable.Machines.Set("app", target)
+	leaf.Installable.Machines = append(leaf.Installable.Machines, tree.Entry[*machine.Machine]{Key: "app", Value: target})
 	leaf.Machine = target
 
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, target, phase.Transfer)
@@ -107,9 +109,11 @@ func newRemoteBuildLeaf(t *testing.T) *fleet.FleetLeaf {
 	t.Helper()
 
 	builder := newTransferMachine(t, "builder", "10.0.0.2", "10.0.0.3")
-	out := &installable.Installable{BuildOn: "builder", Machines: atomicorderedmap.New[string, *machine.Machine]()}
-	out.Nix.Init()
-	out.Machines.Set("builder", builder)
+	out := &installable.Installable{
+		BuildOn:  "builder",
+		Nix:      *testutil.NewNixConfig(),
+		Machines: tree.Entries[*machine.Machine]{{Key: "builder", Value: builder}},
+	}
 
 	return &fleet.FleetLeaf{Flake: &flake.Flake{URL: "path:/test"}, Installable: out, Machine: builder}
 }
@@ -117,7 +121,7 @@ func newRemoteBuildLeaf(t *testing.T) *fleet.FleetLeaf {
 func newTransferMachine(t *testing.T, name, hostname, bootstrapHostname string) *machine.Machine {
 	t.Helper()
 
-	mach := &machine.Machine{}
+	mach := testutil.NewMachine()
 	mach.Init(name, nil)
 	mach.SSH.Hostname = hostname
 	mach.Bootstrap.SSH.Hostname = bootstrapHostname

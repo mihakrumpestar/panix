@@ -2,6 +2,7 @@ package nixconfig
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,10 +14,31 @@ import (
 
 const evalTimeout = 30 * time.Second
 
+const projectDriver = `{ configFile, tagOverrideJSON }: import <panix/eval.nix> {
+		lib = import <panix-lib>;
+		modules = [ (/. + configFile) ];
+		tagOverride = builtins.fromJSON tagOverrideJSON;
+	}`
+
 // Evaluate returns the JSON result of an internal driver taking a configFile
 // string and returning a result attribute. file must be the absolute,
 // symlink-resolved path of the regular file to evaluate.
 func Evaluate(file, driver string) ([]byte, error) {
+	return evaluate(file, driver)
+}
+
+// EvaluateProject evaluates the project at file under the same restrictions as
+// Evaluate. A nil tag override uses saved tags; an empty list selects all enabled targets.
+func EvaluateProject(file string, tagOverride []string) ([]byte, error) {
+	data, err := json.Marshal(tagOverride)
+	if err != nil {
+		return nil, errors.Wrap(err, "encode tag override")
+	}
+
+	return evaluate(file, projectDriver, "--argstr", "tagOverrideJSON", string(data))
+}
+
+func evaluate(file, driver string, driverArgs ...string) ([]byte, error) {
 	evalCtx, cancel := context.WithTimeout(context.Background(), evalTimeout)
 	defer cancel()
 
@@ -35,8 +57,7 @@ func Evaluate(file, driver string) ([]byte, error) {
 	// Only allow the evaluator resources and the selected file's directory.
 	// A dummy store prevents path coercions and derivations from writing to
 	// the user's store. Restricted eval is not a sandbox for untrusted code.
-	cmd := exec.CommandContext(evalCtx, "nix", //nolint:gosec // Fixed command, evaluated path passed as a string argument.
-		"--extra-experimental-features", "nix-command flakes",
+	args := append(NixExperimentalFeatures(),
 		"--store", "dummy://", "--offline",
 		"eval", "--json", "--impure",
 		"--option", "eval-cache", "false",
@@ -48,8 +69,10 @@ func Evaluate(file, driver string) ([]byte, error) {
 		"-I", "panix="+evalDir,
 		"-I", "panix-lib="+libDir,
 		"-I", "project="+filepath.Dir(file),
-		"--expr", driver, "--argstr", "configFile", file, "result",
+		"--expr", driver, "--argstr", "configFile", file,
 	)
+	args = append(args, driverArgs...)
+	cmd := exec.CommandContext(evalCtx, "nix", append(args, "result")...) //nolint:gosec // Fixed command, driver arguments passed as data.
 
 	cmd.Env = append(os.Environ(), "NIX_PATH=", "NO_COLOR=1")
 

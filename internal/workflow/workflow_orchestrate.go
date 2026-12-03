@@ -2,12 +2,12 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/pkg/onceasync"
-	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/pkg/errors"
 )
 
@@ -24,26 +24,28 @@ func (w *Workflow) StartWorkflow() error {
 
 	var failedCount atomic.Int32
 
-	for _, fleetLeaf := range w.conf.Fleet.AllMachines() {
-		subPool.SubmitErr(func() error {
-			defer func() {
-				fleetLeaf.Machine.Bootstrap.SSH.KnownHostsFile.RemoveIfTemporary()
-			}()
+	// Only the submitter touches the map. Each worker gets its own pointer to
+	// the shared result before it runs, but Build starts at the first worker to reach it.
+	var buildBarriers map[string]*onceasync.OnceAsync
+	if slices.Contains(w.conf.Phases, phase.Build) {
+		buildBarriers = make(map[string]*onceasync.OnceAsync)
+	}
 
-			for _, phase := range w.conf.Phases {
-				err := w.runPhaseForMachine(phase, fleetLeaf)
-				if err != nil {
-					if w.conf.Flags.RequireAllSuccess {
-						return err
-					}
+	for fleetLeaf := range w.conf.Fleet.AllMachines() {
+		var buildBarrier *onceasync.OnceAsync
 
-					failedCount.Add(1)
+		if buildBarriers != nil {
+			key := fleetLeaf.Installable.Xpath.String()
+			buildBarrier = buildBarriers[key]
 
-					return nil
-				}
+			if buildBarrier == nil {
+				buildBarrier = onceasync.NewOnceAsync()
+				buildBarriers[key] = buildBarrier
 			}
+		}
 
-			return nil
+		subPool.SubmitErr(func() error {
+			return w.runMachinePhases(fleetLeaf, buildBarrier, &failedCount)
 		})
 	}
 
@@ -63,43 +65,40 @@ func (w *Workflow) StartWorkflow() error {
 	return nil
 }
 
-func (w *Workflow) runPhaseForMachine(phase phase.Phase, fleetLeaf *fleet.FleetLeaf) error {
-	logs, xpath, err := phaseLogsAndXpath(phase, fleetLeaf)
-	if err != nil {
-		return err
-	}
+func (w *Workflow) runMachinePhases(fleetLeaf *fleet.FleetLeaf, buildBarrier *onceasync.OnceAsync, failedCount *atomic.Int32) error {
+	defer func() {
+		fleetLeaf.Machine.Bootstrap.SSH.KnownHostsFile.RemoveIfTemporary()
+	}()
 
-	execFn := func() error {
-		return w.executePhase(phase, fleetLeaf)
-	}
-
-	if phase.ShouldRunOnce() {
-		once := w.getOrCreateOnceAsync(xpath)
-
-		err = once.Do(func() error {
-			return w.NewTaskWithRetry(phase, logs, execFn)
-		})
-		if err != nil {
-			return errors.Wrap(err, "failed to run once-per-scope phase")
+	for _, phaseI := range w.conf.Phases {
+		err := w.runPhaseForMachine(phaseI, fleetLeaf, buildBarrier)
+		if err == nil {
+			continue
 		}
 
-		return nil
+		if w.conf.Flags.RequireAllSuccess {
+			return err
+		}
+
+		failedCount.Add(1)
+
+		break
 	}
 
-	return w.NewTaskWithRetry(phase, logs, execFn)
+	return nil
 }
 
-func (w *Workflow) getOrCreateOnceAsync(xpath xpath.Xpath) *onceasync.OnceAsync {
-	key := xpath.String()
+func (w *Workflow) runPhaseForMachine(phaseI phase.Phase, fleetLeaf *fleet.FleetLeaf, buildBarrier *onceasync.OnceAsync) error {
+	if phaseI == phase.Build {
+		inst := fleetLeaf.Installable
+		err := buildBarrier.Do(func() error {
+			return w.runPhaseWithRetry(phaseI, fleetLeaf, inst.Logs, inst.Xpath)
+		})
 
-	w.onceRegistryMu.Lock()
-	defer w.onceRegistryMu.Unlock()
-
-	once, ok := w.onceRegistry[key]
-	if !ok {
-		once = onceasync.NewOnceAsync()
-		w.onceRegistry[key] = once
+		return errors.Wrap(err, "failed to run once-per-scope phase")
 	}
 
-	return once
+	mach := fleetLeaf.Machine
+
+	return w.runPhaseWithRetry(phaseI, fleetLeaf, mach.Logs, mach.Xpath)
 }

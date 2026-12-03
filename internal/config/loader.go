@@ -15,9 +15,11 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// LoadConfig evaluates the project module, applies invocation overrides and
-// resolves the selected fleet. Config eval requests full validation and keeps
-// stdout free for its JSON result.
+var errEmptySelection = errors.New("failed to filter config: no flakes in fleet after filtering")
+
+// LoadConfig evaluates the project module and selects the fleet with Nix,
+// applies remaining invocation overrides, then initializes the selected fleet.
+// Config eval requests full validation and keeps stdout free for its JSON result.
 func LoadConfig(args flags.Args, fullValidation bool) (*Config, error) {
 	conf, err := loadProjectConfig(args)
 	if err != nil {
@@ -39,7 +41,7 @@ func LoadConfig(args flags.Args, fullValidation bool) (*Config, error) {
 		return nil, err
 	}
 
-	err = conf.initAndFilterFleet()
+	err = conf.initSelectedFleet()
 	if err != nil {
 		return nil, err
 	}
@@ -51,14 +53,14 @@ func LoadConfig(args flags.Args, fullValidation bool) (*Config, error) {
 
 	log.Info().Str("nix", conf.Nix.GetRaw()).Msg("detected nix implementation")
 
-	for _, leaf := range conf.Fleet.AllMachines() {
+	for leaf := range conf.Fleet.AllMachines() {
 		err = leaf.Machine.InitSSH(conf.Flags.LocalMachineHostname, *conf.Nix)
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to initialize machine SSH")
 		}
 	}
 
-	err = validate.ValidateStructTags(conf, conf.Fleet, conf.OutputTypes, conf.Flags.ValidateFlags, conf.Flags.Runtime.FlakeValidationTimeout.Duration())
+	err = validate.Deployment(conf.Fleet, conf.OutputTypes, &conf.Flags)
 	if err != nil {
 		return nil, errors.Wrap(err, "invalid configuration")
 	}
@@ -72,28 +74,35 @@ func LoadConfig(args flags.Args, fullValidation bool) (*Config, error) {
 	return conf, nil
 }
 
-// LoadEvalTargets selects the unique closure references in fleet order without
-// running deployment validation or initializing deployment connections.
+// LoadEvalTargets returns unique closure references in fleet order without
+// building runtime state or running deployment validation.
 func LoadEvalTargets(args flags.Args) ([]string, time.Duration, error) {
 	conf, err := loadProjectConfig(args)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	err = conf.initAndFilterFleet()
-	if err != nil {
-		return nil, 0, err
+	if len(conf.Fleet.Flakes) == 0 {
+		return nil, 0, errEmptySelection
 	}
 
 	seen := make(map[string]struct{})
 
 	var refs []string
 
-	for _, leaf := range conf.Fleet.AllMachines() {
-		ref := leaf.Installable.ClosureRef(leaf.Flake.URL)
-		if _, ok := seen[ref]; !ok {
-			seen[ref] = struct{}{}
-			refs = append(refs, ref)
+	for _, flakeEntry := range conf.Fleet.Flakes {
+		url := flakeEntry.Value.ResolvedURL()
+		for _, group := range flakeEntry.Value.Installables {
+			typ := installable.FlakeOutputType(group.Key)
+			preset := typ.ResolvePreset(conf.OutputTypes)
+
+			for _, output := range group.Value {
+				ref := url + "#" + installable.ResolveFlakeInstallable(typ, installable.AttributeName(output.Key), preset)
+				if _, ok := seen[ref]; !ok {
+					seen[ref] = struct{}{}
+					refs = append(refs, ref)
+				}
+			}
 		}
 	}
 
@@ -101,7 +110,7 @@ func LoadEvalTargets(args flags.Args) ([]string, time.Duration, error) {
 }
 
 func loadProjectConfig(args flags.Args) (*Config, error) {
-	project, err := evaluateProject(args.Config)
+	project, err := evaluateProject(args.Config, args.TagOverride)
 	if err != nil {
 		return nil, err
 	}
@@ -142,28 +151,27 @@ func (c *Config) initRunOptions(eval bool) error {
 	return errors.Wrap(logger.InitLogging(c.Flags.Logging, c.Flags.Output), "failed to initialize logging")
 }
 
-func (c *Config) initAndFilterFleet() error {
-	c.initFleet()
+func (c *Config) initSelectedFleet() error {
+	// Report no match here, after run options for deployment and config eval.
+	if len(c.Fleet.Flakes) == 0 {
+		return errEmptySelection
+	}
 
-	return errors.Wrap(c.Fleet.Filter(c.Flags), "failed to filter config")
-}
-
-func (c *Config) initFleet() {
 	c.Fleet.Init()
 
-	for _, flakePair := range c.Fleet.Flakes.Pairs() {
-		flake := flakePair.Value
-		flake.Init(flakePair.Key, &c.Fleet.Attributes)
+	for _, flakeEntry := range c.Fleet.Flakes {
+		flake := flakeEntry.Value
+		flake.Init(flakeEntry.Key, &c.Fleet.Attributes)
 
-		for _, typePair := range flake.Installables.Pairs() {
-			for _, installablePair := range typePair.Value.Pairs() {
-				output := installablePair.Value
-				output.Init(installable.FlakeOutputType(typePair.Key), installablePair.Key, &flake.Attributes, c.OutputTypes)
+		for typeKey, entry := range flake.AllInstallables() {
+			output := entry.Value
+			output.Init(installable.FlakeOutputType(typeKey), entry.Key, &flake.Attributes, c.OutputTypes)
 
-				for _, machinePair := range output.Machines.Pairs() {
-					machinePair.Value.Init(machinePair.Key, &output.Attributes)
-				}
+			for _, machineEntry := range output.Machines {
+				machineEntry.Value.Init(machineEntry.Key, &output.Attributes)
 			}
 		}
 	}
+
+	return nil
 }

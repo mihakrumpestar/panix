@@ -5,16 +5,13 @@ import (
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config"
-	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,20 +23,15 @@ import (
 func newHardwarePhaseMachine(t *testing.T, name, hardwarePath string) *machine.Machine {
 	t.Helper()
 
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-		Logs:        logs.New(),
-	}
+	mach := testutil.NewMachine()
+	mach.Logs = logs.New()
 
 	client := &ssh.SSHClient{Hostname: name}
 	require.NoError(t, client.Init(name, name, nixver.Info{}))
 
 	mach.SSH = *client
-	mach.SudoProgram = attributes.SudoProgram("sudo")
 	mach.Xpath = xpath.New("flake", "nixosConfigurations", "cfg", name)
 	mach.HardwareConfig.Path = hardwarePath
-	structdefault.Apply(mach)
 
 	return mach
 }

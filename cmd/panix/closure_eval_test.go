@@ -70,7 +70,37 @@ func TestClosureEvalSelectedInstallable(t *testing.T) {
 	assert.Equal(t, expected.DrvPath, rows[0].DrvPath)
 	require.True(t, filepath.IsAbs(expected.OutPath), "expected an absolute output path, got %q", expected.OutPath)
 	_, err = os.Lstat(expected.OutPath)
-	assert.ErrorIs(t, err, os.ErrNotExist, "output %s must not be realized", expected.OutPath)
+	require.ErrorIs(t, err, os.ErrNotExist, "output %s must not be realized", expected.OutPath)
+
+	checkClosureEvalSelection(t, root, stdout)
+}
+
+func checkClosureEvalSelection(t *testing.T, root string, original []byte) {
+	t.Helper()
+
+	// The peer selects the same closure, but excludes its configured builder.
+	// Closure evaluation does not initialize SSH or require a deployable fleet.
+	peer, stderr, err := runCLI(t, root, nil, "eval", "--tags=a-peer")
+	require.NoError(t, err, "%s\n%s", peer, stderr)
+	assert.JSONEq(t, string(original), string(peer))
+
+	t.Run("deduplicates a custom type with the same closure reference", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, os.WriteFile(filepath.Join(root, "alias.nix"), []byte(`{
+  imports = [ ./panix.nix ];
+  output_types.alias = {
+    system_level = true;
+    output_type_attr = "nixosConfigurations";
+    build_path = "config.system.build.toplevel";
+  };
+  fleet.flakes.local.installables.alias.web.machines.alternate = { };
+}`), 0o600))
+
+		alias, aliasStderr, aliasErr := runCLI(t, root, nil, "eval", "-c", "alias.nix")
+		require.NoError(t, aliasErr, "%s\n%s", alias, aliasStderr)
+		assert.JSONEq(t, string(original), string(alias))
+	})
 }
 
 func TestClosureEvalRejectsImportFromDerivation(t *testing.T) {

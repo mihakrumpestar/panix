@@ -20,7 +20,7 @@ const (
 )
 
 type ConfigFlags struct {
-	Config string `json:"config" short:"c" help:"Config file" validate:"required,filepath" default:"panix.nix" completion-predictor:"nix-file"`
+	Config string `json:"config" short:"c" help:"Config file" default:"panix.nix" completion-predictor:"nix-file"`
 }
 
 // WorkflowFlags is the grammar for commands that run a workflow.
@@ -35,7 +35,7 @@ type WorkflowFlags struct {
 type WorkflowOptions struct {
 	EvalFlags
 
-	Output OutputMode `json:"output" name:"output-mode" help:"Output mode: tui, console, json (default: tui when stdout is a terminal, console otherwise)" validate:"omitempty,oneof=tui console json" completion-predictor:"output-mode"`
+	Output OutputMode `json:"output" name:"output-mode" help:"Output mode: tui, console, json (default: tui when stdout is a terminal, console otherwise)" completion-predictor:"output-mode"`
 
 	RequireAllSuccess bool `json:"require_all_success,omitempty" help:"Abort if any task fails, primarily for CI/CD ('retry' and 'restart' keybinds are disabled in this mode)"`
 	ExitOnComplete    bool `json:"exit_on_complete,omitempty" help:"Exit TUI on completion"`
@@ -102,7 +102,7 @@ type Tui struct {
 }
 
 type Snapshot struct {
-	Dir     string `json:"dir" help:"Directory to save snapshots" validate:"omitempty,dir_shape" completion-predictor:"dir"`
+	Dir     string `json:"dir" help:"Directory to save snapshots" completion-predictor:"dir"`
 	OnRetry bool   `json:"on_retry,omitempty" help:"Take snapshot before retry"`
 	OnExit  bool   `json:"on_exit,omitempty" help:"Take snapshot on exit"`
 }
@@ -110,18 +110,18 @@ type Snapshot struct {
 //nolint:lll
 type Logging struct {
 	Log              bool      `json:"log,omitempty" short:"l" help:"Enable logging to file"`
-	LogFile          string    `json:"log_file,omitempty" help:"Log file path (epoch timestamp appended before .log)" validate:"omitempty,filepath" completion-predictor:"log-file"`
+	LogFile          string    `json:"log_file,omitempty" help:"Log file path (epoch timestamp appended before .log)" completion-predictor:"log-file"`
 	Debug            bool      `json:"debug,omitempty" short:"d" help:"Debug mode (enables logging)"`
-	ProgressInterval *Duration `json:"progress_interval,omitempty" prefix:"logging." help:"Interval between progress logs in console and JSON modes (0s disables)" validate:"omitnil,gte=0"`
+	ProgressInterval *Duration `json:"progress_interval,omitempty" prefix:"logging." help:"Interval between progress logs in console and JSON modes (0s disables)"`
 }
 
 //nolint:lll
 type Runtime struct {
 	MaxConcurrency         uint     `json:"max_concurrency" help:"Maximum concurrent workers in the worker pool (0 = unlimited)"`
-	DisconnectTimeout      Duration `json:"disconnect_timeout,omitempty" help:"Timeout for waiting for a host to disconnect during reboot (e.g. '5s', '10m')" validate:"ne=0"`
-	ReconnectTimeout       Duration `json:"reconnect_timeout,omitempty" help:"Timeout for waiting for a host to reconnect after reboot (e.g. '10s', '20m')" validate:"ne=0"`
-	SSHReachabilityTimeout Duration `json:"ssh_reachability_timeout,omitempty" help:"TCP dial timeout for SSH reachability probe" validate:"ne=0"`
-	FlakeValidationTimeout Duration `json:"flake_validation_timeout,omitempty" help:"Timeout for nix flake metadata/eval during validation" validate:"ne=0"`
+	DisconnectTimeout      Duration `json:"disconnect_timeout,omitempty" help:"Timeout for waiting for a host to disconnect during reboot (e.g. '5s', '10m')"`
+	ReconnectTimeout       Duration `json:"reconnect_timeout,omitempty" help:"Timeout for waiting for a host to reconnect after reboot (e.g. '10s', '20m')"`
+	SSHReachabilityTimeout Duration `json:"ssh_reachability_timeout,omitempty" help:"TCP dial timeout for SSH reachability probe"`
+	FlakeValidationTimeout Duration `json:"flake_validation_timeout,omitempty" help:"Timeout for nix flake metadata/eval during validation"`
 }
 
 // Duration accepts duration strings from the CLI and evaluated Nix config.

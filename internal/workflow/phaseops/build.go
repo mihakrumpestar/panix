@@ -14,6 +14,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
+	"github.com/mihakrumpestar/panix/nix/config"
 	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
@@ -47,7 +48,7 @@ func BuildInstallable(
 	}
 
 	args := nixBuildCommand(out, installables, outLink, storeURL)
-	if storeURL != "" && isBuiltInNixCommand(out.Nix.BuildCommand, "build") && hasConflictingBuildStore(args, storeURL) {
+	if storeURL != "" && nixconfig.IsStockNixBuildCommand(out.Nix.BuildCommand) && hasConflictingBuildStore(args, storeURL) {
 		return installable.MetaBuild{}, errors.Errorf("%s: build_on %q requires --store %q; remove conflicting store flags",
 			out.Xpath, out.BuildOn, storeURL)
 	}
@@ -133,7 +134,7 @@ func nixBuildCommand(installable *installable.Installable, installables []string
 
 	if storeURL != "" {
 		remoteFlags := []string{"--eval-store", "auto", "--store", storeURL, "--option", "builders", ""}
-		if isBuiltInNixCommand(nixCfg.BuildCommand, "build") {
+		if nixconfig.IsStockNixBuildCommand(nixCfg.BuildCommand) {
 			// Keep the assigned store ahead of configurable flag values.
 			flags = slices.Concat(remoteFlags, flags)
 		} else {
@@ -169,10 +170,6 @@ func hasConflictingBuildStore(args []string, storeURL string) bool {
 	}
 
 	return false
-}
-
-func isBuiltInNixCommand(prefix []string, subcommand string) bool {
-	return slices.Equal(prefix, []string{"nix", subcommand})
 }
 
 // isStorePath reports whether s is a full store path, not merely a string that

@@ -9,12 +9,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mihakrumpestar/panix/internal/config/nix"
+	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	installablepkg "github.com/mihakrumpestar/panix/internal/config/tree/installable"
+	"github.com/mihakrumpestar/panix/nix/config"
 	"github.com/mihakrumpestar/panix/pkg/argv"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/pkg/errors"
 )
 
@@ -26,13 +25,13 @@ func validateFlakes(fleet *fleet.Fleet, timeout time.Duration) error {
 
 	var waitGroup sync.WaitGroup
 
-	for _, flakePair := range fleet.Flakes.Pairs() {
-		flakeURL := flakePair.Value.URL
+	for _, entry := range fleet.Flakes {
+		flakeURL := entry.Value.URL
 		if flakeURL == "" {
 			continue
 		}
 
-		flakeName := flakePair.Key
+		flakeName := entry.Key
 
 		waitGroup.Go(func() {
 			err := checkFlakeURLExists(flakeURL, timeout)
@@ -51,7 +50,7 @@ func validateFlakes(fleet *fleet.Fleet, timeout time.Duration) error {
 			mu.Unlock()
 		})
 
-		validateInstallablesExist(&waitGroup, &mu, &errs, flakePair.Value.Installables, flakeURL, flakeName, timeout)
+		validateInstallablesExist(&waitGroup, &mu, &errs, entry.Value, flakeURL, flakeName, timeout)
 	}
 
 	waitGroup.Wait()
@@ -69,52 +68,41 @@ func validateInstallablesExist(
 	waitGroup *sync.WaitGroup,
 	mu *sync.Mutex,
 	errs *[]string,
-	installables *atomicorderedmap.AtomicOrderedMap[string, *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]],
+	target *flake.Flake,
 	flakeURL, flakeName string,
 	timeout time.Duration,
 ) {
-	for _, typePair := range installables.Pairs() {
-		typeKey := typePair.Key
-
-		attrMap := typePair.Value
-		if attrMap == nil {
+	for typeKey, entry := range target.AllInstallables() {
+		installable := entry.Value
+		if installable == nil {
 			continue
 		}
 
-		for _, namePair := range attrMap.Pairs() {
-			nameKey := namePair.Key
+		flakeInstallable := installablepkg.ResolveFlakeInstallable(
+			installablepkg.FlakeOutputType(typeKey),
+			installablepkg.AttributeName(entry.Key),
+			installable.Preset,
+		)
+		installablePath := fmt.Sprintf("%s#%s", flakeURL, flakeInstallable)
 
-			installable := namePair.Value
-			if installable == nil {
-				continue
+		waitGroup.Add(1)
+
+		go func(outputName, inst string) {
+			defer waitGroup.Done()
+
+			err := checkInstallableExists(inst, timeout)
+			if err != nil && errors.Is(err, errProbeNegative) {
+				mu.Lock()
+
+				*errs = append(*errs, fmt.Sprintf("  - output '%s' not found in flake '%s' (%s)", outputName, flakeName, inst))
+				mu.Unlock()
+			} else if err != nil {
+				mu.Lock()
+
+				*errs = append(*errs, "  - "+err.Error())
+				mu.Unlock()
 			}
-
-			flakeInstallable := installablepkg.ResolveFlakeInstallable(
-				installablepkg.FlakeOutputType(typeKey),
-				installablepkg.AttributeName(nameKey),
-				installable.Preset,
-			)
-			installablePath := fmt.Sprintf("%s#%s", flakeURL, flakeInstallable)
-
-			waitGroup.Add(1)
-
-			go func(outputName, inst string) {
-				defer waitGroup.Done()
-
-				err := checkInstallableExists(inst, timeout)
-				if err != nil && errors.Is(err, errProbeNegative) {
-					mu.Lock()
-
-					*errs = append(*errs, fmt.Sprintf("  - output '%s' not found in flake '%s' (%s)", outputName, flakeName, inst))
-					mu.Unlock()
-				} else if err != nil {
-					mu.Lock()
-
-					*errs = append(*errs, "  - "+err.Error())
-					mu.Unlock()
-				}
-			}(nameKey, installablePath)
-		}
+		}(entry.Key, installablePath)
 	}
 }
 
@@ -155,7 +143,7 @@ func runNixProbe(timeout time.Duration, subcommand, flags []string, ref string) 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	features := structdefault.List[nix.NixConfig]("ExperimentalFeatures")
+	features := nixconfig.NixExperimentalFeatures()
 
 	//nolint:gosec // Nix is fixed; its flags and operands are passed as separate arguments.
 	cmd := exec.CommandContext(ctx, "nix", argv.Argv(subcommand, features, []string{"--no-write-lock-file"}, flags, []string{"--", ref})...)

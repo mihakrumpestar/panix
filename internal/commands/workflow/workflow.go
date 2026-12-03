@@ -11,8 +11,8 @@ import (
 	"github.com/pkg/errors"
 )
 
-func runWorkflow(ctx *kong.Context, configPath string, generation int, commandPhases []phase.Phase, prepare func(*config.Config) error) error {
-	conf, err := config.LoadConfig(flags.NewArgs(ctx, configPath, generation), false)
+func runWorkflow(ctx *kong.Context, commandPhases []phase.Phase, prepare func(*config.Config) error) error {
+	conf, err := config.LoadConfig(flags.NewArgs(ctx), false)
 	if err != nil {
 		return errors.Wrap(err, "failed to load config")
 	}
@@ -24,7 +24,7 @@ func runWorkflow(ctx *kong.Context, configPath string, generation int, commandPh
 		}
 	}
 
-	conf.Phases, err = phase.ValidatePhases(commandPhases, conf.Flags.SkipPhases)
+	conf.Phases, err = phase.ApplySkips(commandPhases, conf.Flags.SkipPhases)
 	if err != nil {
 		return errors.Wrap(err, "invalid phases")
 	}

@@ -13,5 +13,5 @@ type BuildCmd struct {
 func (c *BuildCmd) Run(ctx *kong.Context) error {
 	commandPhases := []phase.Phase{phase.Build}
 
-	return runWorkflow(ctx, c.Config, 0, commandPhases, nil)
+	return runWorkflow(ctx, commandPhases, nil)
 }

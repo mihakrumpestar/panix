@@ -10,10 +10,9 @@ import (
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
+	"github.com/mihakrumpestar/panix/internal/testutil"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,16 +23,12 @@ import (
 func newResolveMachine(t *testing.T) *machine.Machine {
 	t.Helper()
 
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-	}
+	mach := testutil.NewMachine()
 	client := &ssh.SSHClient{Hostname: "local-test"}
 	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
 
 	mach.SSH = *client
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: true})
-	structdefault.Apply(mach)
 
 	return mach
 }

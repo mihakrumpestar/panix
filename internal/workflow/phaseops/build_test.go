@@ -5,16 +5,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config/nix"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,8 +25,63 @@ import (
 func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
-	// Maps decoded from Nix arrive in alphabetical order. The first machine
-	// and the goroutine executing the build must not decide who builds.
+	const storePath = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-stub"
+
+	recorded := stubCommandArgv(t, "nix", "if [ \"$1\" = build ]; then printf '%s\\n' "+storePath+"; fi\n")
+
+	leaf := namedBuilderTestLeaf(t)
+
+	buildExec, buildLog := realExecutionerFor(t, leaf.Machine)
+	built, err := BuildInstallable(buildExec, leaf, []string{"flake#attr"}, "system", "")
+	require.NoError(t, err)
+
+	buildLine := testutil.LastCommandLine(t, buildLog)
+	assert.Contains(t, buildLine, "--store ssh-ng://root@10.0.0.2:2222")
+	assert.Contains(t, buildLine, "ConnectTimeout=34")
+	assert.NotContains(t, buildLine, "ConnectTimeout=12")
+	assert.Equal(t, "ssh-ng://root@10.0.0.2:2222", built.StoreURL)
+	assert.Equal(t, storePath, built.Closure)
+	assert.Equal(t, []string{
+		"build", "--eval-store", "auto", "--store", built.StoreURL, "--option", "builders", "",
+		"--extra-experimental-features", "nix-command flakes",
+		"--no-link", "--print-out-paths", "--keep-going", "flake#attr",
+	}, readStubArgv(t, recorded))
+
+	snapshot, err := json.Marshal(built)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"closure":"`+storePath+`"}`, string(snapshot))
+
+	leaf.Installable.Preset.Bootstrap = installable.BootstrapNixOS
+
+	for _, tt := range []struct {
+		name            string
+		transferClosure bool
+		destination     string
+	}{
+		{"installer tool goes to the live store", false, "ssh-ng://root@10.0.0.1:22"},
+		{"system closure goes to the future root", true, "ssh-ng://root@10.0.0.1:22?remote-store=local?root=/mnt"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			copyExec, copyLog := realExecutionerFor(t, leaf.Machine)
+			require.NoError(t, CopyClosure(copyExec, leaf, built, tt.transferClosure))
+
+			assert.Equal(t, []string{
+				"copy", "--from", built.StoreURL, "--to", tt.destination,
+				"--extra-experimental-features", "nix-command flakes", "--no-check-sigs", storePath,
+			}, readStubArgv(t, recorded))
+
+			copyLine := testutil.LastCommandLine(t, copyLog)
+			assert.Contains(t, copyLine, "ConnectTimeout=12", "the copy must retain the destination's SSH options")
+			assert.NotContains(t, copyLine, "ConnectTimeout=34")
+		})
+	}
+}
+
+func namedBuilderTestLeaf(t *testing.T) *fleet.FleetLeaf {
+	t.Helper()
+
+	// Machine entries decoded from Nix arrive in alphabetical order. Neither
+	// the first machine nor the goroutine executing the build decides who builds.
 	target := newRemoteMachine("10.0.0.1")
 	target.SSH.ExtraFlags = []string{"-o", "ConnectTimeout=12"}
 	builder := newRemoteMachine("10.0.0.2")
@@ -36,47 +92,37 @@ func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}))
 
 	inst := newLocalInstallable(t)
-	inst.Machines.Set("app", target)
-	inst.Machines.Set("z-builder", builder)
+	inst.Machines = tree.Entries[*machine.Machine]{
+		{Key: "app", Value: target},
+		{Key: "z-builder", Value: builder},
+	}
 	inst.BuildOn = "z-builder"
 
-	leaf := &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: target}
+	return &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: target}
+}
 
-	buildExec, buildLog := testutil.NewDryRunExecutioner(t, target, phase.Build)
-	built, err := BuildInstallable(buildExec, leaf, []string{"flake#attr"}, "system", "")
+// stubCommandArgv puts a harmless command on PATH, recording each argument
+// separately so argv assertions catch splitting and missing empty arguments.
+func stubCommandArgv(t *testing.T, name, body string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	stub := filepath.Join(dir, name)
+	script := "#!/bin/sh\nset -e\nprintf '%s\\0' \"$@\" > \"$0.argv\"\n" + body
+	//nolint:gosec // the stub must be executable for the PTY transport to run it
+	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	return stub + ".argv"
+}
+
+func readStubArgv(t *testing.T, path string) []string {
+	t.Helper()
+
+	data, err := os.ReadFile(path) //nolint:gosec // test-controlled stub output path
 	require.NoError(t, err)
 
-	buildLine := testutil.LastCommandLine(t, buildLog)
-	assert.Contains(t, buildLine, "--store ssh-ng://root@10.0.0.2:2222")
-	assert.Contains(t, buildLine, "ConnectTimeout=34")
-	assert.NotContains(t, buildLine, "ConnectTimeout=12")
-	assert.Equal(t, "ssh-ng://root@10.0.0.2:2222", built.StoreURL)
-
-	snapshot, err := json.Marshal(built)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"closure":"system_BUILD_OUTPUT_PATH_PLACEHOLDER"}`, string(snapshot))
-
-	inst.Preset.Bootstrap = installable.BootstrapNixOS
-
-	for _, tt := range []struct {
-		name            string
-		transferClosure bool
-		destination     string
-	}{
-		{"installer tool goes to the live store", false, "ssh-ng://root@10.0.0.1:22 "},
-		{"system closure goes to the future root", true, "ssh-ng://root@10.0.0.1:22?remote-store=local?root=/mnt "},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			copyExec, copyLog := testutil.NewDryRunExecutioner(t, target, phase.Transfer)
-			require.NoError(t, CopyClosure(copyExec, leaf, built, tt.transferClosure))
-
-			copyLine := testutil.LastCommandLine(t, copyLog)
-			assert.Contains(t, copyLine, "--from ssh-ng://root@10.0.0.2:2222")
-			assert.Contains(t, copyLine, "--to "+tt.destination)
-			assert.Contains(t, copyLine, "ConnectTimeout=12", "the copy must retain the destination's SSH options")
-			assert.NotContains(t, copyLine, "ConnectTimeout=34")
-		})
-	}
+	return strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
 }
 
 func TestBuildInstallable_RejectsConflictingStore(t *testing.T) {
@@ -87,7 +133,7 @@ func TestBuildInstallable_RejectsConflictingStore(t *testing.T) {
 
 	inst := newLocalInstallable(t)
 	inst.BuildOn = "builder"
-	inst.Machines.Set("builder", builder)
+	inst.Machines = tree.Entries[*machine.Machine]{{Key: "builder", Value: builder}}
 	inst.Nix.BuildFlags = []string{"--store", "local"}
 
 	leaf := &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: builder}
@@ -99,7 +145,7 @@ func TestBuildInstallable_RejectsConflictingStore(t *testing.T) {
 }
 
 func newRemoteMachine(hostname string) *machine.Machine {
-	machineI := &machine.Machine{}
+	machineI := testutil.NewMachine()
 	machineI.Init(hostname, nil)
 	machineI.SSH.Hostname = hostname
 	machineI.SSH.Port = 22
@@ -108,17 +154,15 @@ func newRemoteMachine(hostname string) *machine.Machine {
 	return machineI
 }
 
-// newLocalInstallable returns an installable without a named builder, with nix
-// defaults, matching config init.
+// newLocalInstallable returns an installable without a named builder, with
+// the evaluated Nix command defaults.
 func newLocalInstallable(t *testing.T) *installable.Installable {
 	t.Helper()
 
-	inst := &installable.Installable{}
-	inst.Nix.Init()
-
-	inst.Machines = atomicorderedmap.New[string, *machine.Machine]()
-
-	return inst
+	return &installable.Installable{
+		Nix:      *testutil.NewNixConfig(),
+		Machines: tree.Entries[*machine.Machine]{},
+	}
 }
 
 // TestNixBuildCommand_OutLinkReplacesNoLink swaps --no-link for
@@ -234,6 +278,11 @@ func TestCopyClosure_BuiltInRoutes(t *testing.T) {
 		{name: "reordered default flags", defaultFlags: []string{"--no-check-sigs", "--to", "$PANIX_STORE_URL", "--keep-going"}},
 		{name: "unavailable runtime variable", defaultFlags: []string{"--to", "$PANIX_CLOSURE"}, wantError: "PANIX_CLOSURE"},
 		{name: "custom routing", command: []string{"nom", "copy"}, defaultFlags: []string{"--destination", "$PANIX_STORE_URL"}},
+		{
+			name:         "stock prefix with extra args is not stock routing",
+			command:      []string{"nix", "copy", "--offline"},
+			defaultFlags: []string{"--destination", "$PANIX_STORE_URL"},
+		},
 	}
 
 	target := newRemoteMachine("10.0.0.1")
@@ -279,7 +328,8 @@ func runCopyRouteTestCase(t *testing.T, tt copyRouteTestCase, target *machine.Ma
 
 	line := testutil.LastCommandLine(t, phaseLog)
 	if tt.command != nil {
-		assert.Contains(t, line, "nom copy --extra-experimental-features nix-command flakes --from "+source+" --destination "+destination)
+		assert.Contains(t, line, strings.Join(tt.command, " ")+" --extra-experimental-features nix-command flakes --from "+
+			source+" --destination "+destination)
 	} else {
 		assert.Contains(t, line, "nix copy --from "+source+" --to "+destination+" ")
 	}

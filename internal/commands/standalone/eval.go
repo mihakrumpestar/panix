@@ -29,7 +29,7 @@ type ConfigEvalCmd struct {
 }
 
 func (c *ConfigEvalCmd) Run(ctx *kong.Context) error {
-	conf, err := config.LoadConfig(flags.NewArgs(ctx, c.Config, 0), true)
+	conf, err := config.LoadConfig(flags.NewArgs(ctx), true)
 	if err != nil {
 		return errors.Wrap(err, "evaluation failed")
 	}

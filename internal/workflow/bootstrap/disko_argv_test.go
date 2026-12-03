@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mihakrumpestar/panix/internal/config/attributes"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -13,11 +13,8 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,19 +25,14 @@ import (
 func newDiskoLeaf(t *testing.T, isRoot bool) *fleet.FleetLeaf {
 	t.Helper()
 
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-	}
+	mach := testutil.NewMachine()
 	client := &ssh.SSHClient{Hostname: "local-test"}
 	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
 
 	mach.SSH = *client
-	mach.SudoProgram = attributes.SudoProgram("sudo")
-	structdefault.Apply(mach)
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
 
-	inst := &installable.Installable{}
+	inst := &installable.Installable{Nix: *testutil.NewNixConfig()}
 	inst.Preset = installable.Preset{Bootstrap: installable.BootstrapNixOS}
 	inst.Xpath = xpath.New("fleet", "flakes", "inst")
 	inst.Type = installable.FlakeOutputType("nixosConfigurations")
@@ -97,18 +89,18 @@ func TestDisko_CopiesFromItsBuildStoreToLiveRoot(t *testing.T) {
 	leaf.Machine.SSH = ssh.SSHClient{Hostname: "10.0.0.1"}
 	require.NoError(t, leaf.Machine.InitSSH("local-test", nixver.Info{}))
 
-	builder := &machine.Machine{}
+	builder := testutil.NewMachine()
 	builder.Init("builder", nil)
 	builder.SSH.Hostname = "10.0.0.2"
 	builder.Bootstrap.SSH.Hostname = "10.0.0.3"
 	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}))
 
 	out := leaf.Installable
-	out.Nix.Init()
 	out.BuildOn = "builder"
-	out.Machines = atomicorderedmap.New[string, *machine.Machine]()
-	out.Machines.Set("builder", builder)
-	out.Machines.Set("target", leaf.Machine)
+	out.Machines = tree.Entries[*machine.Machine]{
+		{Key: "builder", Value: builder},
+		{Key: "target", Value: leaf.Machine},
+	}
 
 	systemBuild := installable.MetaBuild{Closure: "system-closure", StoreURL: "ssh-ng://root@10.0.0.4:22"}
 	out.MetaBuild = new(systemBuild)

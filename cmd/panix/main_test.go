@@ -102,6 +102,103 @@ func TestConfigEvalStandaloneNix(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(root, "flake.lock"), "target validation must not write a lock file")
 }
 
+//nolint:funlen // Keep the command cases and their expected JSON together.
+func TestConfigEvalTagSelection(t *testing.T) {
+	t.Parallel()
+
+	const (
+		peer    = `"local/nixosConfigurations/web/a-peer"`
+		builder = `"local/nixosConfigurations/web/z-builder"`
+		other   = `"local/nixosConfigurations/excluded/excluded"`
+	)
+
+	tests := []struct {
+		name         string
+		env          []string
+		args         []string
+		wantTags     []string
+		wantMachines []string
+	}{
+		{name: "saved tags", wantTags: []string{"web"}, wantMachines: []string{peer, builder}},
+		{name: "environment override", env: []string{"PANIX_TAGS=z-builder"}, wantTags: []string{"z-builder"}, wantMachines: []string{builder}},
+		{
+			name: "empty CLI value beats environment", env: []string{"PANIX_TAGS=z-builder"}, args: []string{"--tags="},
+			wantMachines: []string{peer, builder, other},
+		},
+		{name: "empty environment value", env: []string{"PANIX_TAGS="}, wantMachines: []string{peer, builder, other}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := nixTestProject(t)
+			require.NoError(t, os.WriteFile(filepath.Join(root, "flake.nix"), []byte(`{
+  outputs = { self }: {
+    nixosConfigurations.web.config.system.build.toplevel = true;
+    nixosConfigurations.excluded.config.system.build.toplevel = true;
+  };
+}`), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "selection.nix"), []byte(`{ config, ... }: {
+  imports = [ ./panix.nix ];
+  flags.timeout =
+    assert builtins.getEnv "PANIX_TAGS" == "";
+    assert config.flags.tags == [ "web" ];
+    "2h";
+}`), 0o600))
+
+			args := append([]string{"config", "eval", "-c", "selection.nix"}, tt.args...)
+			stdout, stderr, err := runCLI(t, root, tt.env, args...)
+			require.NoError(t, err, "%s\n%s", stdout, stderr)
+
+			var result struct {
+				Flags struct {
+					Tags []string `json:"tags"`
+				} `json:"flags"`
+				Fleet json.RawMessage `json:"fleet"`
+			}
+
+			require.NoError(t, json.Unmarshal(stdout, &result), "%s", stdout)
+			assert.Equal(t, tt.wantTags, result.Flags.Tags)
+
+			for _, machine := range []string{peer, builder, other} {
+				assert.Equal(t, slices.Contains(tt.wantMachines, machine), strings.Contains(string(result.Fleet), machine), "%s", machine)
+			}
+		})
+	}
+}
+
+func TestNoTagMatchesPreservesEvaluationOrder(t *testing.T) {
+	t.Parallel()
+
+	const noMatch = "failed to filter config: no flakes in fleet after filtering"
+
+	tests := []struct {
+		name        string
+		args        []string
+		wantError   string
+		wantLogging bool
+	}{
+		{name: "config eval initializes logging first", args: []string{"config", "eval"}, wantError: noMatch, wantLogging: true},
+		{name: "invalid skip wins", args: []string{"config", "eval", "--skip-phases=activte"}, wantError: "unknown phase"},
+		{name: "invalid theme wins", args: []string{"config", "eval", "--tui.themes-file=missing.nix"}, wantError: `themes file "missing.nix"`},
+		{name: "closure eval skips deployment initialization", args: []string{"eval"}, wantError: noMatch},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			stdout, stderr, err := runCLI(t, nixTestProject(t), []string{"PANIX_TAGS=no-such-tag"}, tt.args...)
+			require.Error(t, err, "%s\n%s", stdout, stderr)
+			assert.Empty(t, stdout)
+			assert.Contains(t, string(stderr), tt.wantError)
+			assert.Equal(t, tt.wantLogging, strings.Contains(string(stderr), "logger initialized"))
+			assert.NotContains(t, string(stderr), "detected nix implementation")
+		})
+	}
+}
+
 func TestConfigEvalWithPinnedLib(t *testing.T) {
 	t.Parallel()
 
@@ -183,6 +280,21 @@ func TestDeployRejectsFilteredBuilder(t *testing.T) {
 	assert.NotContains(t, string(stdout), `"event":"workflow_start"`)
 }
 
+func TestDeployRejectsDisabledBuilder(t *testing.T) {
+	t.Parallel()
+
+	root := nixTestProject(t)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "disabled-builder.nix"), []byte(`{
+  imports = [ ./panix.nix ];
+  fleet.flakes.local.installables.nixosConfigurations.web.machines.z-builder.disabled = true;
+}`), 0o600))
+
+	stdout, stderr, err := runCLI(t, root, nil, "deploy", "-c", "disabled-builder.nix", "--dry-run")
+	require.Error(t, err, "%s\n%s", stdout, stderr)
+	assert.Contains(t, string(stderr), `build_on "z-builder" must name a machine in this installable after filtering`)
+	assert.NotContains(t, string(stdout), `"event":"workflow_start"`)
+}
+
 func TestConfigEvalSharesLocalHostnameOverrideWithDeploy(t *testing.T) {
 	t.Parallel()
 
@@ -220,6 +332,92 @@ func TestConfigEvalRejectsLocalBootstrapPeerOfRemoteBuild(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, string(stderr), `local peer "a-peer" via bootstrap.ssh`)
 	assert.Empty(t, stdout)
+}
+
+//nolint:funlen // Keep the Nix policies inline with the cases exercising them.
+func TestConfigEvalDeploymentSafetyAfterSelection(t *testing.T) {
+	t.Parallel()
+
+	const (
+		peer         = `"local/nixosConfigurations/web/a-peer"`
+		unsafePolicy = `
+    bootstrap.force_bootstrap_kexec = true;
+    secrets = [ (source // { uid = 0; }) ];
+    bootstrap.disk_encryption_keys = [ (source // { gid = 0; }) ];`
+	)
+
+	tests := []struct {
+		name       string
+		policy     string
+		args       []string
+		wantPeer   bool
+		wantErrors []string
+	}{
+		{
+			name:   "selected peer with unsafe policy",
+			policy: unsafePolicy,
+			wantErrors: []string{
+				"bootstrap.force_bootstrap:",
+				"bootstrap.allow_destructive_actions:",
+				"secrets[0].gid:",
+				"bootstrap.disk_encryption_keys[0].uid:",
+			},
+		},
+		{name: "filtered peer with same policy", policy: unsafePolicy, args: []string{"--tags=z-builder"}},
+		{name: "disabled peer with same policy", policy: unsafePolicy + "\n    disabled = true;"},
+		{
+			name: "selected peer with consent and root ownership",
+			policy: `
+    bootstrap.force_bootstrap = true;
+    bootstrap.force_bootstrap_kexec = true;
+    bootstrap.allow_destructive_actions = true;
+    secrets = [ (source // { uid = 0; gid = 0; }) ];
+    bootstrap.disk_encryption_keys = [ (source // { uid = 0; gid = 0; }) ];`,
+			wantPeer: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := nixTestProject(t)
+			module := `let
+  source = { command = "printf panix-test-secret-command"; remote_path = "/run/panix-test-key"; };
+in {
+  imports = [ ./panix.nix ];
+  fleet.flakes.local.installables.nixosConfigurations.web.machines.a-peer = {` + tt.policy + `
+  };
+}`
+			require.NoError(t, os.WriteFile(filepath.Join(root, "deployment-policy.nix"), []byte(module), 0o600))
+
+			stdout, stderr, err := runCLI(t, root, nil, append([]string{"config", "eval", "-c", "deployment-policy.nix"}, tt.args...)...)
+			assert.NotContains(t, string(stderr), "panix-test-secret-command")
+
+			if len(tt.wantErrors) > 0 {
+				require.Error(t, err, "%s\n%s", stdout, stderr)
+				assert.Empty(t, stdout)
+				assert.Contains(t, string(stderr), "configuration validation errors:")
+				assert.Contains(t, string(stderr), "local/nixosConfigurations/web/a-peer")
+
+				for _, message := range tt.wantErrors {
+					assert.Contains(t, string(stderr), message)
+				}
+
+				return
+			}
+
+			require.NoError(t, err, "%s\n%s", stdout, stderr)
+			assert.True(t, json.Valid(stdout), "%s", stdout)
+			assert.Contains(t, string(stdout), `"local/nixosConfigurations/web/z-builder"`)
+
+			if tt.wantPeer {
+				assert.Contains(t, string(stdout), peer)
+			} else {
+				assert.NotContains(t, string(stdout), peer)
+			}
+		})
+	}
 }
 
 func TestDeployRejectsBuiltInCopyWithoutDestination(t *testing.T) {

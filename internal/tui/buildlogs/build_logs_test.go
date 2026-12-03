@@ -14,6 +14,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
+	configtree "github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -23,7 +24,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
 	"github.com/mihakrumpestar/panix/internal/tui/statstable"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomictimeandstate"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
@@ -44,14 +44,7 @@ func testTheme() *theme.Theme {
 
 // testPhaseXpaths builds a PhaseXpaths map from a base xpath like Init does.
 func testPhaseXpaths(base string) map[phase.Phase]xpath.Xpath {
-	bx := xpath.New(base)
-	phases := make(map[phase.Phase]xpath.Xpath, len(phase.PhaseRegistry))
-
-	for _, pm := range phase.PhaseRegistry {
-		phases[pm.Phase] = bx.NewXpathWithAppend(pm.Phase.String())
-	}
-
-	return phases
+	return initPhaseXpaths(xpath.New(base))
 }
 
 func lb(s string) *buffer.LinesBuf {
@@ -883,7 +876,7 @@ func TestView_NilFlake(t *testing.T) {
 	ps := phaseflow.New(conf.Fleet, testTheme(), conf.Phases)
 	buildLogs := New(conf, testTheme(), st, ps)
 
-	conf.Fleet.Flakes.Set("nil-flake", nil)
+	conf.Fleet.Flakes = append(conf.Fleet.Flakes, configtree.Entry[*flake.Flake]{Key: "nil-flake"})
 
 	ct := tree.NewTree(testTheme().Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
 	vp := newTestViewports(conf)
@@ -905,7 +898,7 @@ func TestView_NilMachine(t *testing.T) {
 
 	// A nil machine entry must be skipped by the tree traversal.
 	out := getFirstOutput(conf)
-	out.Machines.Set("nil-mach", nil)
+	out.Machines = append(out.Machines, configtree.Entry[*machine.Machine]{Key: "nil-mach"})
 
 	ct := tree.NewTree(testTheme().Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
 	vp := newTestViewports(conf)
@@ -915,6 +908,24 @@ func TestView_NilMachine(t *testing.T) {
 
 	assert.Contains(t, string(style.StripANSI([]byte(result))), "Build Logs",
 		"View should contain 'Build Logs' header")
+}
+
+func TestView_NilAndEmptyInstallableGroups(t *testing.T) {
+	t.Parallel()
+
+	conf := makeTestConfigWithSingleMachine()
+	flk := conf.Fleet.Flakes[0].Value
+	flk.Installables = append(flk.Installables,
+		configtree.Entry[configtree.Entries[*installable.Installable]]{Key: "nil-group"},
+		configtree.Entry[configtree.Entries[*installable.Installable]]{
+			Key: "empty-group", Value: configtree.Entries[*installable.Installable]{},
+		},
+	)
+	buildLogs, vp, sp, ct := setupRender(conf)
+	result := string(style.StripANSI([]byte(renderBuildLogsString(buildLogs, ct, vp, sp))))
+
+	assert.NotContains(t, result, "nil-group")
+	assert.Contains(t, result, "empty-group")
 }
 
 func TestView_MultipleFlakes(t *testing.T) {
@@ -1060,9 +1071,7 @@ func TestPhaseLogsAndXpath_ConfigScope(t *testing.T) {
 	out.Xpath = xpath.New("flake0", "cfg0")
 	out.PhaseXpaths = testPhaseXpaths(out.Xpath.String())
 
-	pm := phase.PhaseMetadata{Phase: phase.Build, Scope: phase.ScopeInstallable}
-
-	logsResult, xpsResult := buildLogs.phaseLogsAndXpath(pm, out, nil)
+	logsResult, xpsResult := buildLogs.phaseLogsAndXpath(phase.Build, out, nil)
 
 	assert.Equal(t, out.Logs, logsResult,
 		"phaseLogsAndXpath for output scope should return out.Logs")
@@ -1084,9 +1093,7 @@ func TestPhaseLogsAndXpath_MachineScope(t *testing.T) {
 	mach.Xpath = xpath.New("flake0", "cfg0", "m0")
 	mach.PhaseXpaths = testPhaseXpaths(mach.Xpath.String())
 
-	pm := phase.PhaseMetadata{Phase: phase.Inspect, Scope: phase.ScopeMachine}
-
-	logsResult, xpsResult := buildLogs.phaseLogsAndXpath(pm, out, mach)
+	logsResult, xpsResult := buildLogs.phaseLogsAndXpath(phase.Inspect, out, mach)
 
 	assert.Equal(t, mach.Logs, logsResult,
 		"phaseLogsAndXpath for machine scope should return m.Logs")
@@ -1140,52 +1147,41 @@ func makeTestConfigWithSingleMachine() *config.Config {
 		outputType = "nixosConfigurations"
 	)
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
-
 	flakeObj := &flake.Flake{}
 	flakeObj.Name = stringbyte.StringByte(flakeName)
 	flakeObj.Xpath = xpath.New(flakeName)
 	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]]()
 
 	out := &installable.Installable{}
 	out.Name = installable.AttributeName(cfgName)
 	out.Type = installable.FlakeOutputType(outputType)
 	out.Xpath = xpath.New(flakeName, cfgName)
 	out.Logs = logs.New()
-	out.Machines = atomicorderedmap.New[string, *machine.Machine]()
 
 	mach := newTestMachine(allPhases, true) // running machine
 	mach.Name = "m0"
 	mach.Xpath = xpath.New(flakeName, cfgName, "m0")
-	out.Machines.Set("m0", mach)
+	out.Machines = configtree.Entries[*machine.Machine]{{Key: "m0", Value: mach}}
 
-	attrMap := atomicorderedmap.New[string, *installable.Installable]()
-	attrMap.Set(cfgName, out)
-	flakeObj.Installables.Set(outputType, attrMap)
-	flakesMap.Set(flakeName, flakeObj)
+	flakeObj.Installables = configtree.Entries[configtree.Entries[*installable.Installable]]{
+		{Key: outputType, Value: configtree.Entries[*installable.Installable]{{Key: cfgName, Value: out}}},
+	}
 
 	return &config.Config{
-		Fleet:  &fleet.Fleet{Flakes: flakesMap},
+		Fleet:  &fleet.Fleet{Flakes: configtree.Entries[*flake.Flake]{{Key: flakeName, Value: flakeObj}}},
 		Phases: allPhases,
 	}
 }
 
 func getFirstOutput(conf *config.Config) *installable.Installable {
-	for _, fp := range conf.Fleet.Flakes.Pairs() {
-		if fp.Value == nil {
+	for _, entry := range conf.Fleet.Flakes {
+		if entry.Value == nil {
 			continue
 		}
 
-		for _, tp := range fp.Value.Installables.Pairs() {
-			if tp.Value == nil {
-				continue
-			}
-
-			for _, op := range tp.Value.Pairs() {
-				if op.Value != nil {
-					return op.Value
-				}
+		for _, output := range entry.Value.AllInstallables() {
+			if output.Value != nil {
+				return output.Value
 			}
 		}
 	}

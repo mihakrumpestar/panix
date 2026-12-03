@@ -5,10 +5,11 @@ let
   inherit ((evaluate [ fixture ]).result) flags fleet output_types;
 
   keys = map (entry: entry.key);
-  alpha = (builtins.head fleet.flakes).value;
-  packages = (builtins.head alpha.installables).value;
-  installable = (builtins.head packages).value;
-  machine = (builtins.elemAt installable.machines 1).value;
+  firstValue = entries: (builtins.head entries).value;
+  alpha = firstValue fleet.flakes;
+  packages = firstValue alpha.installables;
+  installable = firstValue packages;
+  machine = firstValue installable.machines;
 
   withFixture = definitions: [
     fixture
@@ -34,17 +35,12 @@ let
     "packages"
     "alpha"
   ];
-  invalidPermissions =
-    permissions:
-    onDisabledMachine {
-      secrets = [
-        {
-          inherit permissions;
-          remote_path = "/run/secrets/demo";
-          command = "printf dummy";
-        }
-      ];
-    };
+  secretWithMode = permissions: {
+    inherit permissions;
+    remote_path = "/run/secrets/demo";
+    command = "printf dummy";
+  };
+  invalidPermissions = permissions: onDisabledMachine { secrets = [ (secretWithMode permissions) ]; };
 
   invalid = {
     missing_fleet = [ ];
@@ -110,11 +106,7 @@ in
         "alpha"
         "zulu"
       ];
-    assert
-      keys installable.machines == [
-        "alpha"
-        "zulu"
-      ];
+    assert keys installable.machines == [ "zulu" ];
     assert
       keys output_types == [
         "aCustom"
@@ -129,14 +121,24 @@ in
         "build"
       ];
     assert installable.nix.build_default_flags == [ ];
-    assert installable.nix.copy_default_flags == null;
+    assert
+      installable.nix.copy_default_flags == [
+        "--to"
+        "$PANIX_STORE_URL"
+        "--no-check-sigs"
+      ];
+    assert installable.nix.profile_add_command == null;
     assert installable.nix.env == { NIX_CONF_DIR = "./nix"; };
-    assert (builtins.head installable.machines).value.tags == [ "canary" ];
+    assert !(machine ? disabled);
     assert machine.ssh.port == 2222;
     assert machine.ssh.username == null;
     assert machine.bootstrap.ssh.hostname == null;
     assert machine.bootstrap.kexec.image == null;
     assert machine.rsync_default_flags == [ ];
+    assert machine.rsync_command == [ "rsync" ];
+    assert machine.hardware_config.generate.command == [ "nixos-generate-config" ];
+    assert machine.bootstrap.nix.curl_command == [ "curl" ];
+    assert machine.bootstrap.kexec.tar_command == [ "tar" ];
     assert (builtins.head machine.secrets).local_path == "./demo-secret";
     assert (builtins.head machine.secrets).permissions == 384;
     assert (builtins.elemAt machine.secrets 1).permissions == null;
@@ -169,6 +171,50 @@ in
         ssh_reachability_timeout = "2s";
         flake_validation_timeout = "60s";
       };
+    true;
+
+  selection = import ./selection-tests.nix { inherit lib; };
+
+  permission_modes =
+    let
+      # The schema accepts strings; the Go wire format uses numeric bits.
+      modes = {
+        "0001" = 1;
+        "0010" = 8;
+        "0100" = 64;
+        "0600" = 384;
+        "0640" = 416;
+        "0700" = 448;
+        "0755" = 493;
+        "1777" = 1023;
+        "4755" = 2541;
+        "7777" = 4095;
+      };
+      projected =
+        (evaluate (onInstallable {
+          machines.zulu.secrets = lib.mkForce (map secretWithMode (builtins.attrNames modes));
+        })).result;
+      selectedFlake = firstValue projected.fleet.flakes;
+      selectedOutput = firstValue (firstValue selectedFlake.installables);
+      sources = (firstValue selectedOutput.machines).secrets;
+      rejects = value: !(builtins.tryEval (evaluate (invalidPermissions value)).result).success;
+    in
+    assert map (source: source.permissions) sources == builtins.attrValues modes;
+    assert builtins.all rejects [
+      ""
+      "-600"
+      "0O600"
+      "0o10000"
+      "0o600"
+      "0o999"
+      "10000"
+      "409"
+      "448"
+      "600"
+      "800"
+      "999"
+      "abc"
+    ];
     true;
 
   rejected = builtins.mapAttrs (

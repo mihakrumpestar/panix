@@ -118,8 +118,8 @@ func activatePackage(
 	nixCfg *nix.NixConfig,
 	nixFlavor nixver.Flavor,
 ) error {
-	// The default subcommand is flavor dependent, so ProfileAddCommand has no
-	// struct-tag default: fall back to the flavor's built-in command.
+	// The catalog leaves ProfileAddCommand unset so the installed Nix flavor
+	// can choose the subcommand at runtime.
 	builtinCommand := len(nixCfg.ProfileAddCommand) == 0
 
 	command := nixCfg.ProfileAddCommand

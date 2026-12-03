@@ -1,6 +1,7 @@
 package buildlogs
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +17,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
 	"github.com/mihakrumpestar/panix/internal/tui/statstable"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomictimeandstate"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/tui/spinners"
@@ -45,6 +45,11 @@ const (
 )
 
 var (
+	orderedPhases   = phase.PhasesInOrder()
+	buildIndex      = slices.Index(orderedPhases, phase.Build)
+	preBuildPhases  = makeAllowedSet(orderedPhases[:buildIndex])
+	postBuildPhases = makeAllowedSet(orderedPhases[buildIndex+1:])
+
 	hideablePhasesSet = map[phase.Phase]struct{}{
 		phase.Inspect: {},
 		phase.Secrets: {},
@@ -148,9 +153,10 @@ func (b *BuildLogs) RenderInto(
 		b.widthOffset = uint64(b.contentWidth) << widthShift //nolint:gosec // G115: contentWidth is always positive
 	}
 
-	b.conf.Fleet.Flakes.ForEach(func(_ string, flake *flake.Flake) bool {
+	for _, entry := range b.conf.Fleet.Flakes {
+		flake := entry.Value
 		if flake == nil {
-			return true
+			continue
 		}
 
 		flakeVersion := b.entityVersion(flake.Logs)
@@ -159,38 +165,31 @@ func (b *BuildLogs) RenderInto(
 		})
 
 		b.buildInstallablesTree(flakeNode, flake)
-
-		return true
-	})
+	}
 
 	treeNode.WriteRenderTo(target)
 }
 
 func (b *BuildLogs) buildInstallablesTree(flakeNode *tree.Node, flake *flake.Flake) {
-	flake.Installables.ForEach(func(typeKey string, attrMap *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]) bool {
-		if attrMap == nil {
-			return true
+	for _, group := range flake.Installables {
+		if group.Value == nil {
+			continue
 		}
+
+		typeKey := group.Key
 
 		// Pre-compute the type's max duration so the grouping node can display it.
 		var maxTypeDuration time.Duration
 
 		typeRunning := false
 
-		attrMap.ForEach(func(_ string, inst *installable.Installable) bool {
+		for _, entry := range group.Value {
+			inst := entry.Value
 			if inst != nil && inst.Logs != nil {
-				dur := inst.Logs.TAS.DurationCache
-				if dur > maxTypeDuration {
-					maxTypeDuration = dur
-				}
-
-				if !inst.Logs.TAS.IsFinished() {
-					typeRunning = true
-				}
+				maxTypeDuration = max(maxTypeDuration, inst.Logs.TAS.DurationCache)
+				typeRunning = typeRunning || !inst.Logs.TAS.IsFinished()
 			}
-
-			return true
-		})
+		}
 
 		// tree.Node.Child is idempotent: the same xpath returns the same node, so
 		// outputs of one type share the type grouping node.
@@ -205,22 +204,19 @@ func (b *BuildLogs) buildInstallablesTree(flakeNode *tree.Node, flake *flake.Fla
 			return b.entityNodeContentWithDuration(depthWidth, b.theme.OutputType, typeKey, maxTypeDuration, old)
 		})
 
-		attrMap.ForEach(func(nameKey string, installable *installable.Installable) bool {
-			if installable == nil {
-				return true
+		for _, entry := range group.Value {
+			inst := entry.Value
+			if inst == nil {
+				continue
 			}
 
-			outVersion := b.entityVersion(installable.Logs)
-			outNode := typeNode.Child(installable.Xpath, outVersion, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
-				return b.entityNodeContent(depthWidth, b.theme.Installable, installable.Name.String(), installable.Logs, old)
+			outVersion := b.entityVersion(inst.Logs)
+			outNode := typeNode.Child(inst.Xpath, outVersion, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
+				return b.entityNodeContent(depthWidth, b.theme.Installable, inst.Name.String(), inst.Logs, old)
 			})
-			b.buildOutputTree(outNode, installable)
-
-			return true
-		})
-
-		return true
-	})
+			b.buildOutputTree(outNode, inst)
+		}
+	}
 }
 
 func (b *BuildLogs) buildOutputTree(outNode *tree.Node, installable *installable.Installable) {
@@ -235,8 +231,8 @@ func (b *BuildLogs) buildOutputTree(outNode *tree.Node, installable *installable
 }
 
 func (b *BuildLogs) buildMachineSelectedTree(outNode *tree.Node, installable *installable.Installable) {
-	for _, mp := range installable.Machines.Pairs() {
-		machine := mp.Value
+	for _, entry := range installable.Machines {
+		machine := entry.Value
 		if machine == nil || machine.Xpath != b.statsTable.SelectedXpath() {
 			continue
 		}
@@ -250,13 +246,10 @@ func (b *BuildLogs) buildMachineSelectedTree(outNode *tree.Node, installable *in
 			return b.entityNodeContent(depthWidth, b.theme.Machine, machine.Name.String(), machine.Logs, old)
 		})
 
-		errored := b.addPhases(machineNode, machine.Logs, machine.PhaseXpaths, true, entityVersion, phase.Inspect)
-		if !errored {
-			for _, pm := range phase.PhaseRegistry[1:] {
-				logs_, xps := b.phaseLogsAndXpath(pm, installable, machine)
-				if b.addPhases(machineNode, logs_, xps, true, entityVersion, pm.Phase) {
-					break
-				}
+		for _, p := range orderedPhases {
+			phaseLogs, phaseXpaths := b.phaseLogsAndXpath(p, installable, machine)
+			if b.addPhases(machineNode, phaseLogs, phaseXpaths, true, entityVersion, p) {
+				break
 			}
 		}
 
@@ -268,75 +261,37 @@ func (b *BuildLogs) buildPhaseSelectedTree(outNode *tree.Node, installable *inst
 	phaseI := phase.Phase(b.phaseStatus.Selected.Phase)
 	outVersion := b.entityVersion(installable.Logs)
 
-	if phaseI.GetPhaseScope() == phase.ScopeInstallable {
+	if phaseI == phase.Build {
 		b.addPhases(outNode, installable.Logs, installable.PhaseXpaths, false, outVersion, phaseI)
 
 		return
 	}
 
-	installable.Machines.ForEach(func(_ string, machine *machine.Machine) bool {
-		if machine == nil || machine.Logs == nil {
-			return true
-		}
-
-		b.addMachineWithPhases(outNode, machine, map[phase.Phase]struct{}{phaseI: {}})
-
-		return true
-	})
+	b.addMachinesWithPhases(outNode, installable, map[phase.Phase]struct{}{phaseI: {}})
 }
 
 func (b *BuildLogs) buildDefaultTree(outNode *tree.Node, installable *installable.Installable) {
 	outVersion := b.entityVersion(installable.Logs)
 
-	var machinePhases []phase.Phase
-
-	flush := func() {
-		if len(machinePhases) == 0 {
-			return
-		}
-
-		allowedSet := makeAllowedSet(machinePhases)
-
-		installable.Machines.ForEach(func(_ string, machine *machine.Machine) bool {
-			if machine == nil || machine.Logs == nil {
-				return true
-			}
-
-			b.addMachineWithPhases(outNode, machine, allowedSet)
-
-			return true
-		})
-
-		machinePhases = nil
-	}
-
-	for _, phaseMetadata := range phase.PhaseRegistry {
-		if phaseMetadata.Scope == phase.ScopeInstallable {
-			flush()
-			b.addPhases(outNode, installable.Logs, installable.PhaseXpaths, false, outVersion, phaseMetadata.Phase)
-		} else {
-			machinePhases = append(machinePhases, phaseMetadata.Phase)
-		}
-	}
-
-	flush()
+	b.addMachinesWithPhases(outNode, installable, preBuildPhases)
+	b.addPhases(outNode, installable.Logs, installable.PhaseXpaths, false, outVersion, phase.Build)
+	b.addMachinesWithPhases(outNode, installable, postBuildPhases)
 }
 
-func (b *BuildLogs) addMachineWithPhases(parent *tree.Node, machine *machine.Machine, allowedSet map[phase.Phase]struct{}) {
-	if machine == nil || machine.Logs == nil {
-		return
+func (b *BuildLogs) addMachinesWithPhases(parent *tree.Node, installable *installable.Installable, allowedSet map[phase.Phase]struct{}) {
+	for _, entry := range installable.Machines {
+		mach := entry.Value
+		if mach == nil || !b.hasVisiblePhases(mach.Logs, allowedSet) {
+			continue
+		}
+
+		entityVersion := b.entityVersion(mach.Logs)
+		machineNode := parent.Child(mach.Xpath, entityVersion, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
+			return b.entityNodeContent(depthWidth, b.theme.Machine, mach.Name.String(), mach.Logs, old)
+		})
+
+		b.addPhasesMulti(machineNode, mach.Logs, mach.PhaseXpaths, false, entityVersion, allowedSet)
 	}
-
-	if !b.hasVisiblePhases(machine.Logs, allowedSet) {
-		return
-	}
-
-	entityVersion := b.entityVersion(machine.Logs)
-	machineNode := parent.Child(machine.Xpath, entityVersion, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
-		return b.entityNodeContent(depthWidth, b.theme.Machine, machine.Name.String(), machine.Logs, old)
-	})
-
-	b.addPhasesMulti(machineNode, machine.Logs, machine.PhaseXpaths, false, entityVersion, allowedSet)
 }
 
 func (b *BuildLogs) hasVisiblePhases(logNode *logs.Logs, allowedSet map[phase.Phase]struct{}) bool {
@@ -365,11 +320,11 @@ func (b *BuildLogs) hasVisiblePhases(logNode *logs.Logs, allowedSet map[phase.Ph
 }
 
 func (b *BuildLogs) phaseLogsAndXpath(
-	pm phase.PhaseMetadata,
+	p phase.Phase,
 	installable *installable.Installable,
 	mach *machine.Machine,
 ) (*logs.Logs, map[phase.Phase]xpath.Xpath) {
-	if pm.Scope == phase.ScopeInstallable {
+	if p == phase.Build {
 		return installable.Logs, installable.PhaseXpaths
 	}
 
@@ -454,20 +409,20 @@ func (b *BuildLogs) addPhasesMulti(
 	entityVersion uint64,
 	allowedSet map[phase.Phase]struct{},
 ) bool {
-	for _, phaseMetadata := range phase.PhaseRegistry {
-		_, ok := allowedSet[phaseMetadata.Phase]
+	for _, phaseI := range orderedPhases {
+		_, ok := allowedSet[phaseI]
 		if !ok {
 			continue
 		}
 
-		phaseLog, ok := logNode.PhaseLogs.Get(phaseMetadata.Phase)
+		phaseLog, ok := logNode.PhaseLogs.Get(phaseI)
 		if !ok || phaseLog == nil {
 			continue
 		}
 
-		phaseXpath := phaseXpaths[phaseMetadata.Phase]
+		phaseXpath := phaseXpaths[phaseI]
 
-		if b.addPhase(parent, phaseXpath, phaseMetadata.Phase, phaseLog, entityVersion) && stopAtError {
+		if b.addPhase(parent, phaseXpath, phaseI, phaseLog, entityVersion) && stopAtError {
 			return true
 		}
 	}

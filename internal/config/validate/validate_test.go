@@ -1,15 +1,10 @@
 package validate
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
-	"github.com/go-playground/validator/v10"
-	"github.com/mihakrumpestar/panix/internal/config/attributes"
-	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
-	"github.com/mihakrumpestar/panix/internal/config/nix"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	installablepkg "github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -20,162 +15,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// transferSourceValidator mirrors the validator the loader builds: registered
-// path validators plus required-struct semantics.
-func transferSourceValidator() *validator.Validate {
-	validate := validator.New(validator.WithRequiredStructEnabled())
-	registerPathValidators(validate)
-
-	return validate
-}
-
-// transferSourceRoot wraps a TransferSource so ValidateStructTags, the entry
-// point LoadConfig uses, can validate it exactly like the loader does.
-type transferSourceRoot struct {
-	Source attributes.TransferSource
-}
-
-// TestTransferSourceLocalPathDirectoryRegression guards that an existing
-// directory local_path passes ValidateStructTags, the entry point the loader
-// uses: rsync and the docs support directory sources, so no path validator may
-// reject directories here again.
-func TestTransferSourceLocalPathDirectoryRegression(t *testing.T) {
-	t.Parallel()
-
-	secretDir := t.TempDir()
-
-	root := transferSourceRoot{
-		Source: attributes.TransferSource{LocalPath: secretDir, RemotePath: "/etc/secrets"},
-	}
-
-	err := ValidateStructTags(&root, &fleet.Fleet{}, nil, flags.ValidateFlags{}, 0)
-	require.NoError(t, err, "an existing directory local_path must pass validation")
-}
-
-// TestTransferSourceRequiredWithout covers the local_path/command pair: either
-// source alone passes, both together pass, and neither produces a readable
-// "one of" error instead of the raw validator tag.
-func TestTransferSourceRequiredWithout(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	existingFile := filepath.Join(tmpDir, "secret.key")
-	require.NoError(t, os.WriteFile(existingFile, []byte("secret"), 0600))
-
-	validate := transferSourceValidator()
-
-	tests := []struct {
-		name    string
-		source  attributes.TransferSource
-		wantErr bool
-	}{
-		{
-			name:   "command only passes",
-			source: attributes.TransferSource{Command: "echo secret", RemotePath: "/etc/secret"},
-		},
-		{
-			name:   "local path only passes",
-			source: attributes.TransferSource{LocalPath: existingFile, RemotePath: "/etc/secret"},
-		},
-		{
-			name: "both set passes",
-			source: attributes.TransferSource{
-				LocalPath:  existingFile,
-				Command:    "cat $PANIX_SECRET_LOCAL_PATH",
-				RemotePath: "/etc/secret",
-			},
-		},
-		{
-			name:    "neither set fails",
-			source:  attributes.TransferSource{RemotePath: "/etc/secret"},
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := validate.Struct(tt.source)
-			if !tt.wantErr {
-				assert.NoError(t, err)
-
-				return
-			}
-
-			require.Error(t, err)
-
-			msg := humanizeValidationErrors(err)
-			assert.Contains(t, msg, "one of command or local_path is required")
-			assert.NotContains(t, msg, "failed validation")
-		})
-	}
-}
-
-// The url_or_file validator must surface the actionable house message, not
-// the generic "failed validation 'url_or_file'".
-func TestHumanizeTagMessage_URLorFile(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		url     string
-		wantErr bool
-	}{
-		{"http url passes", "https://host/installer", false},
-		{"local path passes", "./installers/nix-installer", false},
-		{"unsupported scheme fails with actionable message", "ftp://host/installer", true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			validate := validator.New()
-			registerPathValidators(validate)
-
-			err := validate.Struct(attributes.NixConfig{URL: tt.url})
-
-			if !tt.wantErr {
-				assert.NoError(t, err)
-
-				return
-			}
-
-			require.Error(t, err)
-
-			msg := humanizeValidationErrors(err)
-			assert.Contains(t, msg, "must be an https URL or a local path")
-			assert.NotContains(t, msg, "failed validation")
-		})
-	}
-}
-
 // buildFleetWithTypes builds a minimal Fleet containing one flake with one
 // installable per given output type.
 func buildFleetWithTypes(t *testing.T, types ...string) *fleet.Fleet {
 	t.Helper()
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
-
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]]()
 
 	for _, typ := range types {
-		inst := &installablepkg.Installable{}
-		inst.Logs = logs.New()
-		// Machines is required by struct tags but validateOutputTypes doesn't
-		// access it; Init doesn't either. Leave it nil for this minimal build.
-
-		attrMap := atomicorderedmap.New[string, *installablepkg.Installable]()
-		attrMap.Set("cfg0", inst)
-		flakeObj.Installables.Set(typ, attrMap)
+		inst := &installablepkg.Installable{Logs: logs.New()}
+		group := tree.Entries[*installablepkg.Installable]{{Key: "cfg0", Value: inst}}
+		flakeObj.Installables = append(flakeObj.Installables, tree.Entry[tree.Entries[*installablepkg.Installable]]{Key: typ, Value: group})
 	}
 
-	flakesMap.Set("flake0", flakeObj)
-
-	return &fleet.Fleet{Flakes: flakesMap}
+	return &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
 }
 
 // buildDeclaredPresets builds a CustomOutputTypes ordered map with a single
@@ -249,7 +103,7 @@ func TestValidateOutputTypes_EmptyFleet(t *testing.T) {
 	t.Parallel()
 
 	f := &fleet.Fleet{
-		Flakes: atomicorderedmap.New[string, *flake.Flake](),
+		Flakes: tree.Entries[*flake.Flake]{},
 	}
 
 	err := validateOutputTypes(f, nil)
@@ -257,49 +111,37 @@ func TestValidateOutputTypes_EmptyFleet(t *testing.T) {
 }
 
 // TestValidateOutputTypes_NilInstallableSkipped verifies that a nil installable
-// pointer is skipped gracefully rather than panicking. The validation loop
-// guards against nil installables (see flake.go:191-194).
+// pointer is skipped gracefully rather than panicking.
 func TestValidateOutputTypes_NilInstallableSkipped(t *testing.T) {
 	t.Parallel()
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]]()
 
-	// A known type with a nil installable pointer — must not panic.
-	attrMap := atomicorderedmap.New[string, *installablepkg.Installable]()
-	attrMap.Set("cfg0", nil)
-	flakeObj.Installables.Set("nixosConfigurations", attrMap)
-	flakesMap.Set("flake0", flakeObj)
+	flakeObj.Installables = tree.Entries[tree.Entries[*installablepkg.Installable]]{
+		{Key: "nixosConfigurations", Value: tree.Entries[*installablepkg.Installable]{{Key: "cfg0", Value: nil}}},
+	}
 
-	f := &fleet.Fleet{Flakes: flakesMap}
+	f := &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
 
 	assert.NotPanics(t, func() {
 		_ = validateOutputTypes(f, nil)
 	}, "nil installable should be skipped, not panic")
 }
 
-// TestValidateOutputTypes_NilAttrMapSkipped verifies that a nil attribute map
-// (the second-level map) is skipped gracefully.
-func TestValidateOutputTypes_NilAttrMapSkipped(t *testing.T) {
+func TestValidateOutputTypes_NilGroupSkipped(t *testing.T) {
 	t.Parallel()
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]]()
+	flakeObj.Installables = tree.Entries[tree.Entries[*installablepkg.Installable]]{{Key: "nixosConfigurations", Value: nil}}
 
-	// Set a type key with a nil attr map.
-	flakeObj.Installables.Set("nixosConfigurations", nil)
-	flakesMap.Set("flake0", flakeObj)
-
-	f := &fleet.Fleet{Flakes: flakesMap}
+	f := &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
 
 	assert.NotPanics(t, func() {
 		err := validateOutputTypes(f, nil)
-		assert.NoError(t, err, "nil attr map should be skipped, not error")
-	}, "nil attr map should be skipped, not panic")
+		assert.NoError(t, err, "nil group should be skipped, not error")
+	}, "nil group should be skipped, not panic")
 }
 
 // TestValidateOutputTypes_ErrorListsAllKnownTypes verifies that the error
@@ -745,44 +587,41 @@ func runBootstrapModeRulesCase(t *testing.T, preset installablepkg.Preset, wantE
 }
 
 type buildOnValidationCase struct {
-	name               string
-	buildOn            string
-	builderHostname    string
-	localPeer          bool
-	localBootstrapPeer bool
-	disabled           bool
-	tag                string
-	wantError          string
+	name                  string
+	buildOn               string
+	builderHostname       string
+	peerHostname          string
+	peerBootstrapHostname string
+	wantError             string
 }
 
-func TestValidateBuildOnAfterFiltering(t *testing.T) {
+func TestDeploymentBuildOnInSelectedFleet(t *testing.T) {
 	t.Parallel()
 
 	const (
 		builder     = "z-builder"
 		remoteHost  = "10.0.0.2"
+		peerHost    = "10.0.0.1"
 		localHost   = "local-test"
 		absentError = "must name a machine in this installable after filtering"
 	)
 
 	tests := []buildOnValidationCase{
-		{name: "omitted permits local peer", builderHostname: remoteHost, localPeer: true},
-		{name: "exact remote name with remote peer", buildOn: builder, builderHostname: remoteHost},
-		{name: "missing named machine", buildOn: "missing", builderHostname: remoteHost, localPeer: true, wantError: absentError},
+		{name: "omitted permits local peer", builderHostname: remoteHost, peerHostname: localHost},
+		{name: "exact remote name with remote peer", buildOn: builder, builderHostname: remoteHost, peerHostname: peerHost},
+		{name: "selected builder alone", buildOn: builder, builderHostname: remoteHost},
+		{name: "builder absent from selection", buildOn: builder, peerHostname: peerHost, wantError: absentError},
 		{name: "SSH hostname is not a machine key", buildOn: remoteHost, builderHostname: remoteHost, wantError: absentError},
-		{name: "disabled builder", buildOn: builder, builderHostname: remoteHost, disabled: true, wantError: absentError},
-		{name: "filtered builder", buildOn: builder, builderHostname: remoteHost, tag: "app", wantError: absentError},
 		{name: "local builder", buildOn: builder, builderHostname: localHost, wantError: "requires a non-local SSH connection"},
 		{
-			name: "remote build rejects local peer", buildOn: builder, builderHostname: remoteHost, localPeer: true,
+			name: "remote build rejects local peer", buildOn: builder, builderHostname: remoteHost, peerHostname: localHost,
 			wantError: `cannot deploy to local peer "app"; omit build_on or split`,
 		},
-		{name: "filtered local peer is ignored", buildOn: builder, builderHostname: remoteHost, localPeer: true, tag: builder},
 		{
-			name: "remote build rejects local bootstrap SSH", buildOn: builder, builderHostname: remoteHost, localBootstrapPeer: true,
+			name: "remote build rejects local bootstrap SSH", buildOn: builder, builderHostname: remoteHost,
+			peerHostname: peerHost, peerBootstrapHostname: localHost,
 			wantError: `cannot deploy to local peer "app" via bootstrap.ssh; omit build_on or split`,
 		},
-		{name: "filtered local bootstrap peer is ignored", buildOn: builder, builderHostname: remoteHost, localBootstrapPeer: true, tag: builder},
 	}
 
 	for _, tt := range tests {
@@ -800,20 +639,20 @@ func runBuildOnValidationCase(t *testing.T, tt buildOnValidationCase, builder, l
 	fleetConfig, out := newMachineValidationFleet(t)
 	out.BuildOn = tt.buildOn
 
-	peerHostname := "10.0.0.1"
-	if tt.localPeer {
-		peerHostname = localHost
+	if tt.peerHostname != "" {
+		peer := addValidationMachine(out, "app", tt.peerHostname)
+		peer.Bootstrap.SSH.Hostname = tt.peerBootstrapHostname
 	}
 
-	peer := addValidationMachine(out, "app", peerHostname, false)
-	if tt.localBootstrapPeer {
-		peer.Bootstrap.SSH.Hostname = localHost
+	if tt.builderHostname != "" {
+		addValidationMachine(out, builder, tt.builderHostname)
 	}
 
-	addValidationMachine(out, builder, tt.builderHostname, tt.disabled)
+	for leaf := range fleetConfig.AllMachines() {
+		require.NoError(t, leaf.Machine.InitSSH(localHost, nixver.Info{}))
+	}
 
-	err := validateFilteredBuilderFleet(t, fleetConfig, localHost, tt.tag)
-
+	err := Deployment(fleetConfig, nil, newValidationFlags())
 	if tt.wantError == "" {
 		require.NoError(t, err)
 
@@ -822,87 +661,6 @@ func runBuildOnValidationCase(t *testing.T, tt buildOnValidationCase, builder, l
 
 	require.ErrorContains(t, err, tt.wantError)
 	assert.ErrorContains(t, err, `flake0/nixosConfigurations/cfg0: build_on "`+tt.buildOn+`"`)
-}
-
-func validateFilteredBuilderFleet(t *testing.T, fleetConfig *fleet.Fleet, localHost, tag string) error {
-	t.Helper()
-
-	var opts flags.Flags
-
-	if tag != "" {
-		opts.Tags = []string{tag}
-	}
-
-	require.NoError(t, fleetConfig.Filter(opts))
-
-	for _, leaf := range fleetConfig.AllMachines() {
-		require.NoError(t, leaf.Machine.InitSSH(localHost, nixver.Info{}))
-	}
-
-	conf := &struct{ Fleet *fleet.Fleet }{Fleet: fleetConfig}
-
-	return ValidateStructTags(conf, fleetConfig, nil, flags.ValidateFlags{}, 0)
-}
-
-func TestValidateMachineSafetyThroughFleet(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name      string
-		bootstrap attributes.Bootstrap
-		secrets   []attributes.TransferSource
-		wantError string
-	}{
-		{
-			name:      "force bootstrap without consent",
-			bootstrap: attributes.Bootstrap{ForceBootstrap: true},
-			wantError: "allow_destructive_actions",
-		},
-		{
-			name:      "force kexec without force bootstrap",
-			bootstrap: attributes.Bootstrap{ForceBootstrapKexec: true, AllowDestructiveActions: true},
-			wantError: "force_bootstrap",
-		},
-		{
-			name:      "explicit consent",
-			bootstrap: attributes.Bootstrap{ForceBootstrap: true, AllowDestructiveActions: true},
-		},
-		{
-			name:      "secret with no source",
-			secrets:   []attributes.TransferSource{{RemotePath: "/etc/key"}},
-			wantError: "one of command or local_path is required",
-		},
-		{
-			name:      "relative secret destination",
-			secrets:   []attributes.TransferSource{{Command: "generate-key", RemotePath: "etc/key"}},
-			wantError: "must be an absolute path",
-		},
-		{
-			name:      "invalid file mode bits",
-			secrets:   []attributes.TransferSource{{Command: "generate-key", RemotePath: "/etc/key", Permissions: 0o10000}},
-			wantError: "permissions",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			fleetConfig, out := newMachineValidationFleet(t)
-			out.Machines.Set("app", &machine.Machine{Bootstrap: tt.bootstrap, Secrets: tt.secrets})
-
-			conf := &struct{ Fleet *fleet.Fleet }{Fleet: fleetConfig}
-			err := ValidateStructTags(conf, fleetConfig, nil, flags.ValidateFlags{}, 0)
-
-			if tt.wantError == "" {
-				require.NoError(t, err)
-
-				return
-			}
-
-			require.ErrorContains(t, err, tt.wantError)
-		})
-	}
 }
 
 func newMachineValidationFleet(t *testing.T) (*fleet.Fleet, *installablepkg.Installable) {
@@ -915,144 +673,15 @@ func newMachineValidationFleet(t *testing.T) (*fleet.Fleet, *installablepkg.Inst
 	group, _ := flakeV.Installables.Get("nixosConfigurations")
 	out, _ := group.Get("cfg0")
 	out.Init("nixosConfigurations", "cfg0", &flakeV.Attributes, nil)
-	out.Machines = atomicorderedmap.New[string, *machine.Machine]()
 
 	return fleetConfig, out
 }
 
-func addValidationMachine(out *installablepkg.Installable, name, hostname string, disabled bool) *machine.Machine {
-	mach := &machine.Machine{Disabled: disabled}
+func addValidationMachine(out *installablepkg.Installable, name, hostname string) *machine.Machine {
+	mach := &machine.Machine{}
 	mach.SSH.Hostname = hostname
 	mach.Init(name, &out.Attributes)
-	out.Machines.Set(name, mach)
+	out.Machines = append(out.Machines, tree.Entry[*machine.Machine]{Key: name, Value: mach})
 
 	return mach
-}
-
-// snapshotDirFixture mirrors the loader: flags.Snapshot is embedded, so its
-// tags run as they do for a full config.
-type snapshotDirFixture struct {
-	flags.Snapshot
-}
-
-// TestSnapshotDirValidation covers snapshot.dir's dir_shape contract: a
-// purely theoretical path check, so missing dirs and existing files pass
-// (snapshot.Write creates the dir, issue #30) while malformed paths fail.
-func TestSnapshotDirValidation(t *testing.T) {
-	t.Parallel()
-
-	base := t.TempDir()
-	existingDir := filepath.Join(base, "exists")
-	require.NoError(t, os.MkdirAll(existingDir, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(base, "file.txt"), nil, 0o600))
-
-	tests := []struct {
-		name    string
-		dir     string
-		wantErr bool
-	}{
-		{"missing dir passes", filepath.Join(base, "missing", ".panix"), false},
-		{"existing dir passes", existingDir, false},
-		{"existing file passes, write fails later", filepath.Join(base, "file.txt"), false},
-		{"empty passes via omitempty", "", false},
-		{"nul byte fails", "bad\x00dir", true},
-		{"whitespace fails", " ", true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := ValidateStructTags(&snapshotDirFixture{Snapshot: flags.Snapshot{Dir: tt.dir}}, &fleet.Fleet{}, nil, flags.ValidateFlags{}, 0)
-			if tt.wantErr {
-				require.ErrorContains(t, err, "must be a directory path")
-
-				return
-			}
-
-			require.NoError(t, err)
-		})
-	}
-}
-
-// TestHumanizeTagMessage_URIorDir covers the readable message for the built-in
-// 'uri|dir' OR-tag (flake url): a local path that is not an existing directory
-// must render as an actionable message, not the raw-tag fallback.
-type dirHumanizeFixture struct {
-	URL string `validate:"omitempty,uri|dir"`
-}
-
-func TestHumanizeTagMessage_URIorDir(t *testing.T) {
-	t.Parallel()
-
-	validate := validator.New()
-	registerPathValidators(validate)
-
-	err := validate.Struct(dirHumanizeFixture{URL: "./does-not-exist"})
-	require.Error(t, err, "a non-existent local flake path must fail the built-in dir check")
-
-	var validationErrors validator.ValidationErrors
-	require.ErrorAs(t, err, &validationErrors)
-	require.NotEmpty(t, validationErrors)
-
-	assert.Contains(t, humanizeTagMessage(validationErrors[0]), "must be a valid URL or an existing local directory, got: ./does-not-exist")
-}
-
-// A command prefix must name an executable. Validation rejects an empty element
-// (which would reach exec as an empty argv entry) and an explicitly empty prefix,
-// which would leave no command at all; an unset prefix takes the built-in default.
-func TestValidateStructTags_CommandPrefixRejectsEmptyElement(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		nix     nix.NixConfig
-		wantErr bool
-	}{
-		{
-			name: "unset prefix is fine",
-			nix:  nix.NixConfig{},
-		},
-		{
-			name:    "explicitly empty prefix rejected",
-			nix:     nix.NixConfig{BuildCommand: []string{}},
-			wantErr: true,
-		},
-		{
-			name:    "empty executable rejected",
-			nix:     nix.NixConfig{BuildCommand: []string{""}},
-			wantErr: true,
-		},
-		{
-			name:    "empty trailing element rejected",
-			nix:     nix.NixConfig{CopyCommand: []string{"nix", ""}},
-			wantErr: true,
-		},
-		{
-			name: "well-formed prefix is fine",
-			nix:  nix.NixConfig{BuildCommand: []string{"nom", "build"}},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			conf := &struct {
-				Nix nix.NixConfig
-			}{Nix: tt.nix}
-
-			validate := validator.New()
-			registerPathValidators(validate)
-
-			err := validate.Struct(conf)
-			if tt.wantErr {
-				require.Error(t, err)
-
-				return
-			}
-
-			require.NoError(t, err)
-		})
-	}
 }

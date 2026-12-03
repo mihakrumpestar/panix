@@ -14,7 +14,6 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/pkg/errors"
 )
 
@@ -26,28 +25,27 @@ const (
 	SSHTypeRegular   SSHType = "regular"
 )
 
-//nolint:lll
 type Machine struct {
 	attributes.Attributes
 
-	SSH     ssh.SSHClient               `json:"ssh" desc:"SSH configuration for remote access"`
-	Tags    []string                    `json:"tags,omitempty" desc:"Additional tags for this machine"`
-	Secrets []attributes.TransferSource `json:"secrets,omitempty" desc:"Files or directories to transfer to the remote machine" validate:"dive"`
+	SSH     ssh.SSHClient               `json:"ssh"`
+	Tags    []string                    `json:"tags,omitempty"`
+	Secrets []attributes.TransferSource `json:"secrets,omitempty"`
 
-	Disabled          bool                   `json:"disabled,omitempty" desc:"Disable this machine"`
-	SudoProgram       attributes.SudoProgram `json:"sudo_program,omitempty" desc:"Override the elevation program used when the executing user (SSH or target user) is not root" default:"sudo"`
-	RsyncDefaultFlags []string               `json:"rsync_default_flags,omitempty" desc:"List of base flags for rsync, set to [] to pass none" default:"[-rcEx, --mkpath, --perms]"`
-	RsyncCommand      []string               `json:"rsync_command,omitempty" desc:"Command prefix for file transfers" validate:"nonempty,dive,required" default:"[rsync]"`
-	AutoRollback      bool                   `json:"auto_rollback,omitempty" desc:"Automatically roll back to the pre-deploy generation when activation fails"`
+	SudoProgram       attributes.SudoProgram `json:"sudo_program,omitempty"`
+	RsyncDefaultFlags []string               `json:"rsync_default_flags,omitempty"`
+	RsyncCommand      []string               `json:"rsync_command,omitempty"`
+	AutoRollback      bool                   `json:"auto_rollback,omitempty"`
 
-	HardwareConfig  attributes.HardwareConfig  `json:"hardware_config" desc:"Hardware config generation during Inspect, Bootstrap, and the hardware-config phase"`
-	ActivationHooks attributes.ActivationHooks `json:"activation_hooks" desc:"Hooks around the activation step: pre hooks run before activation, post hooks after a mutating activation succeeds"`
-	Bootstrap       attributes.Bootstrap       `json:"bootstrap" desc:"Bootstrap configuration for initial provisioning"`
+	HardwareConfig  attributes.HardwareConfig  `json:"hardware_config"`
+	ActivationHooks attributes.ActivationHooks `json:"activation_hooks"`
+	Bootstrap       attributes.Bootstrap       `json:"bootstrap"`
 
 	// Internal
 	MetaInspect *atomicpointer.AtomicPointer[MetaInspect] `json:"meta_inspect,omitempty"` // Needs to be atomic (updates with executioner)
 	Logs        *logs.Logs                                `json:"logs,omitempty"`
-	State       *atomicpointer.AtomicPointer[State]       `json:"machine_state,omitempty"` // Needs to be atomic (updates from both workflow goroutines and UI)
+	// Needs to be atomic (updates from both workflow goroutines and UI).
+	State *atomicpointer.AtomicPointer[State] `json:"machine_state,omitempty"`
 }
 
 type MetaInspect struct {
@@ -77,7 +75,7 @@ type State struct {
 	StatusMsg stringbyte.StringByte `json:"status_msg"`
 	Phase     phase.Phase           `json:"phase"`
 	Error     *jsonerror.JSONError  `json:"error,omitempty"`
-	ActiveSSH SSHType               `json:"active_ssh,omitempty" default:"regular"`
+	ActiveSSH SSHType               `json:"active_ssh,omitempty"`
 }
 
 type Generations struct {
@@ -101,7 +99,6 @@ func (m *Machine) PostUnmarshalInit() {
 
 func (m *Machine) Init(name string, parent *attributes.Attributes) {
 	m.Attributes.Init(name, parent)
-	structdefault.Apply(m)
 
 	m.MetaInspect = atomicpointer.New[MetaInspect]()
 	m.State = atomicpointer.New[State]()
@@ -109,8 +106,7 @@ func (m *Machine) Init(name string, parent *attributes.Attributes) {
 	m.Logs = logs.New()
 }
 
-// InitSSH must be called after Init and after filtering, so only surviving
-// machines trigger SSH config loading (which may fail without ~/.ssh/config).
+// InitSSH runs after Init, only for selected machines.
 func (m *Machine) InitSSH(localMachineHostname string, nixInfo nixver.Info) error {
 	err := m.SSH.Init(m.Name.String(), localMachineHostname, nixInfo)
 	if err != nil {

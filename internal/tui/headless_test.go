@@ -11,6 +11,7 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
@@ -162,6 +163,52 @@ func TestHeadlessSharedBuildProgress(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // replaces the process-wide logger
+func TestHeadlessProgressOmitsIneligibleOutput(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		phase    phase.Phase
+		started  bool
+		finished bool
+	}{
+		{name: "secret transfer", phase: phase.Secrets, started: true},
+		{name: "pending command", phase: phase.Inspect},
+		{name: "finished command", phase: phase.Inspect, started: true, finished: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			conf := makeHeadlessProgressTestConfig(t)
+			active := headlessTestFirstLeaf(t, conf)
+
+			if tt.phase != phase.Inspect {
+				conf.Phases = append(conf.Phases, tt.phase)
+
+				finishInspect := startHeadlessTestInspect(active)
+				finishInspect()
+			}
+
+			phaseLog := active.Machine.Logs.PhaseLogs.GetOrCreate(tt.phase)
+			phaseLog.TimeAndState.StartTimer()
+
+			cmd := phaseLog.NewCommand(active.Machine.Xpath, "fixture", "running", "failed", nil, 0)
+			if tt.started {
+				cmd.TimeAndState.StartTimer()
+			}
+
+			if tt.finished {
+				cmd.TimeAndState.EndTimerWithError(nil)
+			}
+
+			cmd.Output.WriteString("suppressed fixture output")
+
+			record := captureHeadlessTestRecord(t, "workflow_progress", func() { logProgressState(conf) })
+			snapshot := headlessTestMachineSnapshot(t, record, "m0")
+			assert.Equal(t, tt.phase.String(), snapshot["phase"])
+			assert.Equal(t, "running", snapshot["status"])
+			assert.NotContains(t, snapshot, "output_tail")
+		})
+	}
+}
+
 func headlessTestCommandlessFinalRecord(t *testing.T, finalPhase phase.Phase, phaseErr error, sampleProgress bool) headlessWorkflowRecord {
 	t.Helper()
 
@@ -190,7 +237,7 @@ func headlessTestCommandlessFinalRecord(t *testing.T, finalPhase phase.Phase, ph
 func headlessTestFirstLeaf(t *testing.T, conf *config.Config) *fleet.FleetLeaf {
 	t.Helper()
 
-	for _, leaf := range conf.Fleet.AllMachines() {
+	for leaf := range conf.Fleet.AllMachines() {
 		return leaf
 	}
 
@@ -254,7 +301,7 @@ func (write headlessLogWriter) Write(p []byte) (int, error) {
 func headlessTestCommandOutput(t *testing.T, conf *config.Config) *buffer.LinesBufVer {
 	t.Helper()
 
-	for _, leaf := range conf.Fleet.AllMachines() {
+	for leaf := range conf.Fleet.AllMachines() {
 		phaseLog, ok := leaf.Machine.Logs.PhaseLogs.Get(phase.Inspect)
 		if !ok {
 			continue
@@ -281,7 +328,7 @@ func makeHeadlessProgressTestConfig(t *testing.T) *config.Config {
 	conf.Flags.Runtime.MaxConcurrency = 1
 
 	var first *fleet.FleetLeaf
-	for _, first = range conf.Fleet.AllMachines() {
+	for first = range conf.Fleet.AllMachines() {
 		break
 	}
 
@@ -290,9 +337,9 @@ func makeHeadlessProgressTestConfig(t *testing.T) *config.Config {
 
 	second := &machine.Machine{}
 	second.Init("m1", &first.Installable.Attributes)
-	first.Installable.Machines.Set("m1", second)
+	first.Installable.Machines = append(first.Installable.Machines, tree.Entry[*machine.Machine]{Key: "m1", Value: second})
 
-	for _, leaf := range conf.Fleet.AllMachines() {
+	for leaf := range conf.Fleet.AllMachines() {
 		leaf.Machine.SSH.Hostname = "localhost"
 		require.NoError(t, leaf.Machine.SSH.Init("localhost", "localhost", nixver.Info{}))
 	}

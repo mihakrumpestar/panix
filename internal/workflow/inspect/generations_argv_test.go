@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mihakrumpestar/panix/internal/config/nix"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
@@ -30,8 +29,8 @@ func TestReadGenerations_CommandOverride(t *testing.T) {
 	mach := newSkipTestMachine(t, false, "")
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
 
-	nixCfg := &nix.NixConfig{NixEnvCommand: []string{"/run/wrappers/bin/nix-env"}}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixEnvCommand = []string{"/run/wrappers/bin/nix-env"}
 
 	require.NoError(t, readGenerations(
 		exc,
@@ -56,10 +55,8 @@ func TestReadGenerations_DefaultFlagOverride(t *testing.T) {
 	mach := newSkipTestMachine(t, false, "")
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
 
-	nixCfg := &nix.NixConfig{
-		NixEnvListGenerationsDefaultFlags: []string{"--list-generations", "--profile", "$PANIX_PROFILE_PATH"},
-	}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixEnvListGenerationsDefaultFlags = []string{"--list-generations", "--profile", "$PANIX_PROFILE_PATH"}
 
 	require.NoError(t, readGenerations(
 		exc,
@@ -83,8 +80,8 @@ func TestReadGenerations_UnavailableRuntimeVariableFails(t *testing.T) {
 	mach := newSkipTestMachine(t, false, "")
 	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
 
-	nixCfg := &nix.NixConfig{NixEnvListGenerationsDefaultFlags: []string{"--profile", "$PANIX_STORE_URL"}}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixEnvListGenerationsDefaultFlags = []string{"--profile", "$PANIX_STORE_URL"}
 
 	err := readGenerations(
 		exc,
@@ -143,11 +140,12 @@ func TestGenerationsArgv_RequiresBuiltinOperands(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			nixCfg := &nix.NixConfig{
-				NixEnvCommand:                     tt.command,
-				NixEnvListGenerationsDefaultFlags: tt.flags,
+			nixCfg := testutil.NewNixConfig()
+			if tt.command != nil {
+				nixCfg.NixEnvCommand = tt.command
 			}
-			nixCfg.Init()
+
+			nixCfg.NixEnvListGenerationsDefaultFlags = tt.flags
 
 			_, err := generationsArgv(
 				newSkipTestMachine(t, false, ""),
@@ -172,8 +170,8 @@ func TestReadGenerations_ReplacementCommandFailurePropagates(t *testing.T) {
 	t.Parallel()
 
 	mach := newSkipTestMachine(t, false, "")
-	nixCfg := &nix.NixConfig{NixEnvCommand: []string{"sh", "-c", "exit 1"}}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixEnvCommand = []string{"sh", "-c", "exit 1"}
 
 	exc, _ := newGenerationsRealExecutioner(t, mach)
 	err := readGenerations(
@@ -202,8 +200,7 @@ func TestReadGenerations_FreshProfileIsQuiet(t *testing.T) {
 	exc, phaseLog := newGenerationsRealExecutioner(t, mach)
 	profileDir := filepath.Join(t.TempDir(), "new state", "profiles")
 	profile := filepath.Join(profileDir, "home-manager")
-	nixCfg := &nix.NixConfig{}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
 
 	require.NoError(t, readGenerations(exc, mach, installable.Preset{ProfilePath: profile}, profile, "", nixCfg))
 
@@ -227,8 +224,7 @@ func TestReadGenerations_InvalidProfileDirectoryFails(t *testing.T) {
 	notADir := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(notADir, nil, 0o600))
 	profile := filepath.Join(notADir, "profiles", "home-manager")
-	nixCfg := &nix.NixConfig{}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
 
 	require.Error(t, readGenerations(exc, mach, installable.Preset{ProfilePath: profile}, profile, "", nixCfg))
 
@@ -251,8 +247,7 @@ func TestReadGenerations_ListsHistoryWithoutCurrentLink(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "home manager's profile")
 	require.NoError(t, os.Symlink(t.TempDir(), profile+"-2-link"))
 
-	nixCfg := &nix.NixConfig{}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
 
 	require.NoError(t, readGenerations(exc, mach, installable.Preset{ProfilePath: profile}, profile, "", nixCfg))
 
@@ -285,8 +280,8 @@ func TestReadGenerations_UnparseableOutputFails(t *testing.T) {
 	t.Parallel()
 
 	mach := newSkipTestMachine(t, false, "")
-	nixCfg := &nix.NixConfig{NixEnvCommand: []string{"sh", "-c", "echo 'not a generation list'"}}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixEnvCommand = []string{"sh", "-c", "echo 'not a generation list'"}
 
 	exc, _ := newGenerationsRealExecutioner(t, mach)
 	err := readGenerations(
@@ -307,8 +302,8 @@ func TestReadGenerations_EmptyOutputIsFine(t *testing.T) {
 	t.Parallel()
 
 	mach := newSkipTestMachine(t, false, "")
-	nixCfg := &nix.NixConfig{NixEnvCommand: []string{"true"}}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixEnvCommand = []string{"true"}
 
 	exc, _ := newGenerationsRealExecutioner(t, mach)
 	require.NoError(t, readGenerations(
@@ -329,10 +324,8 @@ func TestReadGenerations_ParsesOutput(t *testing.T) {
 	t.Parallel()
 
 	mach := newSkipTestMachine(t, false, "")
-	nixCfg := &nix.NixConfig{
-		NixEnvCommand: []string{"sh", "-c", `printf '1   2026-08-01 15:00:44\n2   2026-08-01 15:10:22   (current)\n'`},
-	}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixEnvCommand = []string{"sh", "-c", `printf '1   2026-08-01 15:00:44\n2   2026-08-01 15:10:22   (current)\n'`}
 
 	exc, _ := newGenerationsRealExecutioner(t, mach)
 	require.NoError(t, readGenerations(

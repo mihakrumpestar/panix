@@ -866,28 +866,8 @@ func TestInit_CreatesInternalState(t *testing.T) {
 	assertion.NotNil(mach.State, "State should be created")
 	assertion.NotNil(mach.Logs, "Logs should be created")
 	assertion.Equal("test-machine", mach.Name.String())
+	assertion.Equal("test-machine", mach.Xpath.String())
 	assertion.Equal([]string{"custom"}, mach.Tags)
-	assertion.Equal([]string{"test-machine"}, mach.ImplicitTags)
-}
-
-func TestInitMaterializesMachineDefaults(t *testing.T) {
-	t.Parallel()
-
-	mach := &Machine{}
-	mach.Init("box", nil)
-
-	assert.Equal(t, "sudo", mach.SudoProgram.String())
-	assert.Equal(t, []string{"rsync"}, mach.RsyncCommand)
-	assert.Equal(t, []string{"-rcEx", "--mkpath", "--perms"}, mach.RsyncDefaultFlags,
-		"rsync must preserve permissions and must not resume partial transfers by default")
-	assert.Equal(t, []string{"nixos-generate-config"}, mach.HardwareConfig.Generate.Command)
-	assert.Equal(t, []string{"--show-hardware-config", "--no-filesystems"}, mach.HardwareConfig.Generate.Args)
-	assert.Equal(t, []string{"curl"}, mach.Bootstrap.Nix.CurlCommand)
-	assert.Equal(t, []string{"--fail", "-#", "-L"}, mach.Bootstrap.Nix.CurlDefaultFlags)
-	assert.Equal(t, []string{"install", "--no-confirm"}, mach.Bootstrap.Nix.Args)
-	assert.Equal(t, []string{"curl"}, mach.Bootstrap.Kexec.CurlCommand)
-	assert.Equal(t, []string{"--fail", "-#", "-L"}, mach.Bootstrap.Kexec.CurlDefaultFlags)
-	assert.Equal(t, []string{"tar"}, mach.Bootstrap.Kexec.TarCommand)
 }
 
 func TestInitKeepsExplicitMachinePolicy(t *testing.T) {

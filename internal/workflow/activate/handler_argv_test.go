@@ -9,10 +9,8 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,18 +21,13 @@ import (
 func newActivateMachine(t *testing.T, isRoot bool) *machine.Machine {
 	t.Helper()
 
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-	}
+	mach := testutil.NewMachine()
 	client := &ssh.SSHClient{Hostname: "local-test"}
 	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
 
 	mach.SSH = *client
 	mach.Bootstrap.DisableAutomaticReboot = true
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
-
-	structdefault.Apply(mach)
 
 	return mach
 }
@@ -68,8 +61,8 @@ func TestExecuteBootstrap_NixosInstallElevation(t *testing.T) {
 			mach := newActivateMachine(t, tt.isRoot)
 			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
-			nixCfg := &nix.NixConfig{Env: map[string]string{"NIXOS_INSTALL_ENV": "test"}}
-			nixCfg.Init()
+			nixCfg := testutil.NewNixConfig()
+			nixCfg.Env = map[string]string{"NIXOS_INSTALL_ENV": "test"}
 
 			require.NoError(t, executeBootstrap(exc, mach, nixCfg, "/nix/store/closure"))
 
@@ -86,8 +79,8 @@ func TestExecuteBootstrap_NixosInstallCommandOverride(t *testing.T) {
 	mach := newActivateMachine(t, true)
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
-	nixCfg := &nix.NixConfig{NixosInstallCommand: []string{"/run/wrappers/bin/nixos-install", "--verbose"}}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixosInstallCommand = []string{"/run/wrappers/bin/nixos-install", "--verbose"}
 
 	require.NoError(t, executeBootstrap(exc, mach, nixCfg, "/nix/store/closure"))
 
@@ -105,10 +98,8 @@ func TestExecuteBootstrap_NixosInstallDefaultFlags(t *testing.T) {
 	mach := newActivateMachine(t, true)
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
-	nixCfg := &nix.NixConfig{
-		NixosInstallDefaultFlags: []string{"--root", "/mnt", "--system", "$PANIX_CLOSURE", "--no-channel-copy"},
-	}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixosInstallDefaultFlags = []string{"--root", "/mnt", "--system", "$PANIX_CLOSURE", "--no-channel-copy"}
 
 	require.NoError(t, executeBootstrap(exc, mach, nixCfg, "/nix/store/closure"))
 
@@ -137,8 +128,8 @@ func TestExecuteBootstrap_DefaultFlagsWithoutClosureRefused(t *testing.T) {
 			mach := newActivateMachine(t, true)
 			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
-			nixCfg := &nix.NixConfig{NixosInstallDefaultFlags: tt.flags}
-			nixCfg.Init()
+			nixCfg := testutil.NewNixConfig()
+			nixCfg.NixosInstallDefaultFlags = tt.flags
 
 			err := executeBootstrap(exc, mach, nixCfg, "/nix/store/closure")
 
@@ -157,11 +148,9 @@ func TestExecuteBootstrap_ReplacementInstallerNeedsNoBuildMethodFlag(t *testing.
 	mach := newActivateMachine(t, true)
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
-	nixCfg := &nix.NixConfig{
-		NixosInstallCommand:      []string{"/run/wrappers/bin/nixos-install-ng"},
-		NixosInstallDefaultFlags: []string{},
-	}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixosInstallCommand = []string{"/run/wrappers/bin/nixos-install-ng"}
+	nixCfg.NixosInstallDefaultFlags = []string{}
 
 	require.NoError(t, executeBootstrap(exc, mach, nixCfg, "/nix/store/closure"))
 
@@ -176,8 +165,8 @@ func TestExecuteBootstrap_UnavailableRuntimeVariableFails(t *testing.T) {
 	mach := newActivateMachine(t, true)
 	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
-	nixCfg := &nix.NixConfig{NixosInstallDefaultFlags: []string{"--system", "$PANIX_PROFILE_PATH"}}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixosInstallDefaultFlags = []string{"--system", "$PANIX_PROFILE_PATH"}
 
 	err := executeBootstrap(exc, mach, nixCfg, "/nix/store/closure")
 
@@ -231,22 +220,25 @@ func TestVerifyInstalledSystem_Elevation(t *testing.T) {
 	assert.Equal(t, "sudo readlink -f /mnt/nix/var/nix/profiles/system", testutil.LastCommandLine(t, phaseLog))
 }
 
-// A NixConfig that skipped Init has no command. The built-in one is materialized
-// here instead of indexing an empty slice, matching how the flag lists are read.
-func TestNixosInstallArgv_UninitializedCommandFallsBackToBuiltin(t *testing.T) {
+// An absent or empty command prefix still falls back at runtime. The flags
+// remain exactly as configured.
+func TestNixosInstallArgv_ZeroLengthPrefixFallsBackToStock(t *testing.T) {
 	t.Parallel()
 
 	mach := newActivateMachine(t, true)
 	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
-	nixCfg := &nix.NixConfig{
-		NixosInstallDefaultFlags: []string{"--system", "$PANIX_CLOSURE"},
+	for _, prefix := range [][]string{nil, {}} {
+		nixCfg := &nix.NixConfig{
+			NixosInstallCommand:      prefix,
+			NixosInstallDefaultFlags: []string{"--system", "$PANIX_CLOSURE"},
+		}
+
+		argv, _, err := nixosInstallArgv(exc, nixCfg, "/nix/store/closure")
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"nixos-install", "--system", "/nix/store/closure"}, argv)
 	}
-
-	argv, _, err := nixosInstallArgv(exc, nixCfg, "/nix/store/closure")
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"nixos-install", "--system", "/nix/store/closure"}, argv)
 }
 
 // A wrapper prefix still runs the built-in installer, so the closure guard has to
@@ -257,11 +249,9 @@ func TestExecuteBootstrap_ClosureGuardSeesThroughWrapper(t *testing.T) {
 	mach := newActivateMachine(t, true)
 	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
 
-	nixCfg := &nix.NixConfig{
-		NixosInstallCommand:      []string{"env", "NIX_CONFIG=experimental-features = nix-command", "nixos-install"},
-		NixosInstallDefaultFlags: []string{},
-	}
-	nixCfg.Init()
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.NixosInstallCommand = []string{"env", "NIX_CONFIG=experimental-features = nix-command", "nixos-install"}
+	nixCfg.NixosInstallDefaultFlags = []string{}
 
 	err := executeBootstrap(exc, mach, nixCfg, "/nix/store/closure")
 

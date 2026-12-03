@@ -19,7 +19,7 @@ task
 
 Code has to pass `task ci` checks, if larger or critical sections were changed, then also `task go:test:e2e`.
 
-Deployment options and defaults are defined in [nix/config/schema.nix](nix/config/schema.nix). The flake derives `lib.options` and the options reference from it. Go's project decoder and runtime types are handwritten. Preserve the snapshot JSON format when changing them. The [config contract test](internal/config/project_contract_test.go) runs the Nix schema fixture through Go; cover new settings with a non-default value so the test can catch one that's accepted but ignored.
+Deployment options are defined in [nix/config/schema.nix](nix/config/schema.nix). The flake derives `lib.options` and the options reference from it. After checking the whole project, [the Nix evaluator](nix/config/eval.nix) selects targets and fills unset lists from the [stock command catalog](nix/config/command-defaults.json). Go resolves SSH and other runtime values and checks the selected deployment. Preserve the snapshot JSON format when changing the Go types. The [config contract test](internal/config/project_contract_test.go) runs the Nix schema fixture through Go; cover new settings with a non-default value so the test can catch one that's accepted but ignored.
 
 Go builds embed the Nix schema and `flake.lock`, not nixpkgs itself. The Nix package links a store path into the binary so its [runtime closure](https://nix.dev/manual/nix/2.35/store/building#scanning-for-references) includes only the pinned library and its license from nixpkgs.
 

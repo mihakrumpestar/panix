@@ -1,13 +1,13 @@
 package attributes
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mihakrumpestar/panix/pkg/filemode"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
+	"github.com/mihakrumpestar/panix/nix/config"
 )
 
 func TestFileMode_String_IsOctal(t *testing.T) {
@@ -20,7 +20,11 @@ func TestFileMode_String_IsOctal(t *testing.T) {
 	}{
 		{"explicit mode", 0o600, "0600"},
 		{"zero falls back to default", 0, "0700"},
+		{"group read", 0o640, "0640"},
+		{"owner rwx", 0o755, "0755"},
+		{"other execute", 0o0001, "0001"},
 		{"sticky", 0o1777, "1777"},
+		{"setuid", 0o4755, "4755"},
 		{"maximum mode", 0o7777, "7777"},
 	}
 
@@ -55,19 +59,18 @@ func TestFileMode_StatString_IsUnpadded(t *testing.T) {
 	}
 }
 
-func TestFileMode_DefaultMatchesCanonical(t *testing.T) {
-	t.Parallel()
-
-	assert.Equal(t, filemode.Default, filemode.Format(uint32(FileModeDefault)))
-}
-
 // TestDefaultCurlFlags_DoNotResume pins the built-in curl flags: redirects must be
 // followed, and a resumed download must never be a default, because an installer
 // fetched with a resume would append to a truncated file.
 func TestDefaultCurlFlags_DoNotResume(t *testing.T) {
 	t.Parallel()
 
-	flags := structdefault.List[NixConfig]("CurlDefaultFlags")
+	var defaults struct {
+		Curl NixConfig `json:"curl"`
+	}
+
+	require.NoError(t, json.Unmarshal([]byte(nixconfig.CommandDefaultsJSON()), &defaults))
+	flags := defaults.Curl.CurlDefaultFlags
 
 	require.Equal(t, []string{"--fail", "-#", "-L"}, flags)
 	assert.Contains(t, flags, "-L", "curl must keep following redirects")

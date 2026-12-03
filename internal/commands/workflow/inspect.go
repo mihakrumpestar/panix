@@ -13,5 +13,5 @@ type InspectCmd struct {
 func (c *InspectCmd) Run(ctx *kong.Context) error {
 	commandPhases := []phase.Phase{phase.Inspect}
 
-	return runWorkflow(ctx, c.Config, 0, commandPhases, nil)
+	return runWorkflow(ctx, commandPhases, nil)
 }

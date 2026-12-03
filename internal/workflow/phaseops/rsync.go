@@ -8,9 +8,9 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
+	"github.com/mihakrumpestar/panix/nix/config"
 	"github.com/mihakrumpestar/panix/pkg/shellquote"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/pkg/errors"
 )
 
@@ -71,7 +71,7 @@ func rsyncCommandArgs(machine *machine.Machine, activeSSH ssh.SSHClient, source 
 	switch {
 	case activeSSH.IsLocal() && len(maybeSudo) != 0:
 		commandWithArgs = slices.Concat(maybeSudo, commandWithArgs)
-	case !activeSSH.IsLocal() && (len(maybeSudo) != 0 || !isBuiltinRsyncCommand(machine.RsyncCommand)):
+	case !activeSSH.IsLocal() && (len(maybeSudo) != 0 || !nixconfig.IsStockRsyncCommand(machine.RsyncCommand)):
 		commandWithArgs = append(commandWithArgs, "--rsync-path="+remoteRsyncPath(maybeSudo, machine.RsyncCommand))
 	}
 
@@ -82,12 +82,6 @@ func rsyncCommandArgs(machine *machine.Machine, activeSSH ssh.SSHClient, source 
 	}
 
 	return commandWithArgs
-}
-
-// isBuiltinRsyncCommand reports whether the command is still the built-in one,
-// which needs no --rsync-path.
-func isBuiltinRsyncCommand(command []string) bool {
-	return slices.Equal(command, structdefault.List[machine.Machine]("RsyncCommand"))
 }
 
 // remoteRsyncPath renders the --rsync-path value: the elevation command followed

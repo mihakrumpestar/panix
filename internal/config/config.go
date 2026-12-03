@@ -11,9 +11,8 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 )
 
-// Config is the main internal and external state source.
-//
-//nolint:lll
+// Config holds the resolved deployment and live workflow state. It is also
+// the on-disk snapshot format.
 type Config struct {
 	Nix *nixver.Info `json:"nix,omitempty"`
 
@@ -23,7 +22,7 @@ type Config struct {
 
 	Flags       flags.Flags                   `json:"flags"`
 	OutputTypes installable.CustomOutputTypes `json:"output_types,omitempty"`
-	Fleet       *fleet.Fleet                  `json:"fleet" validate:"required"`
+	Fleet       *fleet.Fleet                  `json:"fleet"`
 
 	Theme Theme `json:"-"`
 }
@@ -56,6 +55,6 @@ func (c *Config) PostUnmarshalSnapshotInit(themesFile *string) {
 
 	if c.Fleet != nil {
 		c.Fleet.PostUnmarshalInit()
-		c.Fleet.RecalculateCachesOnly(c.Phases)
+		c.Fleet.RefreshMachineInfos()
 	}
 }
