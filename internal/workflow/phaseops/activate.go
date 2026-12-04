@@ -12,7 +12,6 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/shellquote"
-	"github.com/pkg/errors"
 )
 
 // SetProfile sets the profile to closure, wrapped as the installable's target
@@ -26,30 +25,32 @@ func SetProfile(
 	targetUser string,
 	nixCfg *nix.NixConfig,
 ) error {
-	flags, err := runtimevars.Vars{
+	const field = "nix_env_set_default_flags"
+
+	flags, err := ExpandFlags(field, nixCfg.NixEnvSetDefaultFlags, runtimevars.Vars{
 		runtimevars.Profile: profilePath,
 		runtimevars.Closure: closure,
-	}.ExpandList(nixCfg.NixEnvSetDefaultFlags)
+	})
 	if err != nil {
-		return errors.Wrap(err, "nix_env_set_default_flags")
+		return err
 	}
 
 	// Without the profile, nix-env --set rewrites the default profile; without
 	// the closure it sets the profile to nothing. Both succeed silently, so the
 	// built-in command refuses the list instead.
 	if CommandInvokes(nixCfg.NixEnvCommand, "nix-env") {
-		err = RequireExpandedOperand("nix_env_set_default_flags", "$PANIX_PROFILE_PATH", flags, profilePath)
+		err = RequireExpandedOperand(field, "$PANIX_PROFILE_PATH", flags, profilePath)
 		if err != nil {
 			return err
 		}
 
-		err = RequireExpandedOperand("nix_env_set_default_flags", "$PANIX_CLOSURE", flags, closure)
+		err = RequireExpandedOperand(field, "$PANIX_CLOSURE", flags, closure)
 		if err != nil {
 			return err
 		}
 	}
 
-	cmd := argv.Argv(nixCfg.NixEnvCommand, nil, flags)
+	cmd := argv.Argv(nixCfg.NixEnvCommand, flags)
 
 	return exc.Exec( //nolint:wrapcheck // error is pre-annotated with statusIfFailed
 		"set profile",
@@ -127,15 +128,17 @@ func activatePackage(
 		command = []string{"nix", "profile", profileSubcmdForFlavor(nixFlavor)}
 	}
 
-	flags, err := runtimevars.Vars{runtimevars.Closure: closure}.ExpandList(nixCfg.ProfileAddDefaultFlags)
+	const field = "profile_add_default_flags"
+
+	flags, err := ExpandFlags(field, nixCfg.ProfileAddDefaultFlags, runtimevars.Vars{runtimevars.Closure: closure})
 	if err != nil {
-		return errors.Wrap(err, "profile_add_default_flags")
+		return err
 	}
 
 	// Without the closure the built-in command installs the default package of
 	// the working directory and exits 0, so it refuses the list instead.
 	if builtinCommand {
-		err = RequireExpandedOperand("profile_add_default_flags", "$PANIX_CLOSURE", flags, closure)
+		err = RequireExpandedOperand(field, "$PANIX_CLOSURE", flags, closure)
 		if err != nil {
 			return err
 		}
@@ -167,16 +170,16 @@ func activateScript(
 	mode string,
 	targetUser string,
 ) error {
-	args := []string{closure + "/" + preset.ActivationPath}
+	var modeArgs []string
 	if len(preset.ActivationModes) > 0 {
-		args = append(args, mode)
+		modeArgs = []string{mode}
 	}
 
-	args = WrapAsTargetUser(mach, preset, targetUser, args)
+	args := argv.Argv([]string{closure + "/" + preset.ActivationPath}, modeArgs)
 
 	return exc.Exec( //nolint:wrapcheck // error is pre-annotated with statusIfFailed
 		"activate", "activating", "activation failed",
-		args,
+		WrapAsTargetUser(mach, preset, targetUser, args),
 		executioner.Trim(),
 	)
 }

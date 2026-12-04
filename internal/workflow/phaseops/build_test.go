@@ -27,7 +27,9 @@ func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 
 	const storePath = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-stub"
 
-	recorded := stubCommandArgv(t, "nix", "if [ \"$1\" = build ]; then printf '%s\\n' "+storePath+"; fi\n")
+	recorded := stubCommandArgv(t, "nix", `printf '%s' "$NIX_SSHOPTS" > "$0.env"`+
+		"\nif [ \"$1\" = build ]; then printf '%s\\n' "+storePath+"; fi\n")
+	envPath := strings.TrimSuffix(recorded, ".argv") + ".env"
 
 	leaf := namedBuilderTestLeaf(t)
 
@@ -39,6 +41,9 @@ func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 	assert.Contains(t, buildLine, "--store ssh-ng://root@10.0.0.2:2222")
 	assert.Contains(t, buildLine, "ConnectTimeout=34")
 	assert.NotContains(t, buildLine, "ConnectTimeout=12")
+	buildEnv := readPhaseTestFile(t, envPath)
+	assert.Contains(t, buildEnv, "ConnectTimeout=34")
+	assert.NotContains(t, buildEnv, "ConnectTimeout=12")
 	assert.Equal(t, "ssh-ng://root@10.0.0.2:2222", built.StoreURL)
 	assert.Equal(t, storePath, built.Closure)
 	assert.Equal(t, []string{
@@ -73,6 +78,9 @@ func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 			copyLine := testutil.LastCommandLine(t, copyLog)
 			assert.Contains(t, copyLine, "ConnectTimeout=12", "the copy must retain the destination's SSH options")
 			assert.NotContains(t, copyLine, "ConnectTimeout=34")
+			copyEnv := readPhaseTestFile(t, envPath)
+			assert.Contains(t, copyEnv, "ConnectTimeout=12")
+			assert.NotContains(t, copyEnv, "ConnectTimeout=34")
 		})
 	}
 }
@@ -107,11 +115,17 @@ func stubCommandArgv(t *testing.T, name, body string) string {
 	t.Helper()
 
 	dir := t.TempDir()
-	stub := filepath.Join(dir, name)
-	script := "#!/bin/sh\nset -e\nprintf '%s\\0' \"$@\" > \"$0.argv\"\n" + body
-	//nolint:gosec // the stub must be executable for the PTY transport to run it
-	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	return recordPhaseTestCommand(t, dir, name, body)
+}
+
+func recordPhaseTestCommand(t *testing.T, dir, name, body string) string {
+	t.Helper()
+
+	stub := filepath.Join(dir, name)
+	record := "set -e\nfor arg; do printf '%s\\0' \"$arg\"; done > \"$0.argv\"\n"
+	writePhaseTestCommand(t, stub, record+body)
 
 	return stub + ".argv"
 }
@@ -119,10 +133,28 @@ func stubCommandArgv(t *testing.T, name, body string) string {
 func readStubArgv(t *testing.T, path string) []string {
 	t.Helper()
 
+	captured := readPhaseTestFile(t, path)
+	if captured == "" {
+		return []string{}
+	}
+
+	return strings.Split(strings.TrimSuffix(captured, "\x00"), "\x00")
+}
+
+func writePhaseTestCommand(t *testing.T, path, body string) {
+	t.Helper()
+
+	//nolint:gosec // the stub must be executable for the PTY transport to run it
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700))
+}
+
+func readPhaseTestFile(t *testing.T, path string) string {
+	t.Helper()
+
 	data, err := os.ReadFile(path) //nolint:gosec // test-controlled stub output path
 	require.NoError(t, err)
 
-	return strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
+	return string(data)
 }
 
 func TestBuildInstallable_RejectsConflictingStore(t *testing.T) {
@@ -338,57 +370,48 @@ func runCopyRouteTestCase(t *testing.T, tt copyRouteTestCase, target *machine.Ma
 // A configured build command must be able to satisfy the store-path contract end
 // to end: the executed binary runs through the real PTY transport and its last
 // output line is the closure. The argv-only tests elsewhere cannot prove that.
+//
+//nolint:paralleltest // The tests share a temporary eval cache and each replaces PATH.
 func TestBuildInstallable_CommandOverrideEndToEnd(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
-	binDir := t.TempDir()
-	binPath := filepath.Join(binDir, "build-stub")
-
 	const storePath = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-stub"
 
-	// Mimics a drop-in: prints progress noise, then the path last.
-	script := "#!/bin/sh\necho 'building something'\necho '" + storePath + "'\n"
-	//nolint:gosec // the stub must be executable for the PTY transport to run it
-	require.NoError(t, os.WriteFile(binPath, []byte(script), 0o755))
+	for _, tt := range []struct {
+		name   string
+		output string
+		want   string
+	}{
+		{"store path on the last line", "building something\n" + storePath, storePath},
+		{"no store path on the last line", "built fine\ndone", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			recorded := stubCommandArgv(t, "build-stub", "printf '%s\\n' '"+tt.output+"'\n")
+			inst := newLocalInstallable(t)
+			inst.Nix.BuildCommand = []string{"build-stub", "build"}
+			mach := newLocalTransferMachine(t, true)
+			leaf := &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: mach}
+			exc, phaseLog := realExecutionerFor(t, mach)
 
-	inst := newLocalInstallable(t)
-	inst.Nix.BuildCommand = []string{binPath, "build"}
+			got, err := BuildInstallable(exc, leaf, []string{"flake#attr"}, "stub build", "")
 
-	mach := newLocalTransferMachine(t, true)
-	leaf := &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: mach}
+			assert.Equal(t, []string{
+				"build", "--extra-experimental-features", "nix-command flakes",
+				"--no-link", "--print-out-paths", "--keep-going", "flake#attr",
+			}, readStubArgv(t, recorded))
 
-	exc, phaseLog := realExecutionerFor(t, mach)
+			if tt.want == "" {
+				require.ErrorIs(t, err, ErrNoBuildOutputs)
 
-	got, err := BuildInstallable(exc, leaf, []string{"flake#attr"}, "stub build", "")
-	require.NoError(t, err)
-	assert.Equal(t, storePath, got.Closure, "the last output line is the closure")
-	assert.Empty(t, got.StoreURL, "no named store for a local build")
-	assert.NotContains(t, testutil.LastCommandLine(t, phaseLog), "--store", "build_on omitted: build in the local store")
-}
+				return
+			}
 
-// The same stub without a store path as its last line must fail loudly, which is
-// the contract documented for build_command.
-func TestBuildInstallable_CommandOverrideWithoutStorePathFails(t *testing.T) {
-	t.Parallel()
-
-	binDir := t.TempDir()
-	binPath := filepath.Join(binDir, "bad-stub")
-
-	script := "#!/bin/sh\necho 'built fine'\necho 'done'\n"
-	//nolint:gosec // the stub must be executable for the PTY transport to run it
-	require.NoError(t, os.WriteFile(binPath, []byte(script), 0o755))
-
-	inst := newLocalInstallable(t)
-	inst.Nix.BuildCommand = []string{binPath, "build"}
-
-	mach := newLocalTransferMachine(t, true)
-	leaf := &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: mach}
-
-	exc, _ := realExecutionerFor(t, mach)
-
-	_, err := BuildInstallable(exc, leaf, []string{"flake#attr"}, "stub build", "")
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrNoBuildOutputs)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Closure, "the last output line is the closure")
+			assert.Empty(t, got.StoreURL, "no named store for a local build")
+			assert.NotContains(t, testutil.LastCommandLine(t, phaseLog), "--store", "build_on omitted: build in the local store")
+		})
+	}
 }
 
 // The last line must be a full store path, not merely a string that starts like

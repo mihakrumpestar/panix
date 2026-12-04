@@ -69,13 +69,16 @@ func validateGlyphField(path, value string) error {
 	return nil
 }
 
-// validateThemeValue validates one theme value at the serialized field path: types
-// implementing validator validate their fields, plain structs recurse field by
-// field deriving paths from the JSON tags.
+// validateThemeValue dispatches custom validators and scalar colors, or walks
+// plain structs in field order using their JSON paths and glyph tags.
 func validateThemeValue(path string, value reflect.Value) error {
 	if value.CanInterface() {
 		if validatable, ok := reflect.TypeAssert[validator](value); ok {
 			return validatable.validate(path)
+		}
+
+		if color, ok := reflect.TypeAssert[style.Color](value); ok {
+			return validateColorField(path, color)
 		}
 	}
 
@@ -83,21 +86,22 @@ func validateThemeValue(path string, value reflect.Value) error {
 		return nil
 	}
 
-	typ := value.Type()
-
-	for index := range value.NumField() {
-		field := typ.Field(index)
-		if isDerived(field) {
-			continue // derived render values are never user-supplied data
-		}
-
-		err := validateThemeValue(jsonFieldPath(path, field), value.Field(index))
+	for index, field := range rawFields(value.Type()) {
+		err := validateThemeField(jsonFieldPath(path, field), field.Tag, value.Field(index))
 		if err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+func validateThemeField(path string, tag reflect.StructTag, value reflect.Value) error {
+	if _, glyph := tag.Lookup("glyph"); glyph && value.Kind() == reflect.String {
+		return validateGlyphField(path, value.String())
+	}
+
+	return validateThemeValue(path, value)
 }
 
 // jsonFieldPath extends path with the field's JSON key ("section.field").
@@ -253,58 +257,10 @@ func (s ThemeSpinner) validate(path string) error {
 	return nil
 }
 
-// validate checks the notification default foreground color.
-func (n ThemeNotification) validate(path string) error {
-	return validateColorField(path+".default_fg_color", n.DefaultFgColor)
-}
-
-// validate checks the log entity color and icon.
-func (e ThemeLogEntity) validate(path string) error {
-	err := validateColorField(path+".color", e.Color)
-	if err != nil {
-		return err
-	}
-
-	return validateGlyphField(path+".icon", e.Icon)
-}
-
-// validate checks every status icon glyph for control characters.
-func (i ThemeStatusIcons) validate(path string) error {
-	return validateGlyphFields(path, []glyphField{
-		{"ok", i.OK},
-		{"failed", i.Failed},
-		{"running", i.Running},
-	})
-}
-
-// validate checks every UI glyph for control characters.
-func (c ThemeChars) validate(path string) error {
-	return validateGlyphFields(path, []glyphField{
-		{"header_separator", c.HeaderSeparator},
-		{"snapshot_icon", c.SnapshotIcon},
-		{"error_icon", c.ErrorIcon},
-		{"row_span_marker", c.RowSpanMarker},
-		{"header_title_sep", c.HeaderTitleSep},
-		{"phase_arrow", c.PhaseArrow},
-	})
-}
-
 // glyphField is one named glyph string at a theme field path.
 type glyphField struct {
 	name  string
 	value string
-}
-
-// validateGlyphFields validates a named set of glyph fields in order.
-func validateGlyphFields(path string, glyphs []glyphField) error {
-	for _, glyph := range glyphs {
-		err := validateGlyphField(path+"."+glyph.name, glyph.value)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 // validate checks the tree connector glyphs, then recurses into the enumerator
@@ -349,5 +305,5 @@ func (t ThemeTree) validate(path string) error {
 		}
 	}
 
-	return validateThemeValue(path+".enumerator", reflect.ValueOf(t.Enumerator))
+	return t.Enumerator.validate(path + ".enumerator")
 }

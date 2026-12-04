@@ -247,173 +247,108 @@ func TestValidateOutputTypes_DeclaredCustomTypeUnknownTypeError(t *testing.T) {
 	assert.Contains(t, err.Error(), "notDeclaredType")
 }
 
-// TestValidateOutputTypes_SupportedModesRequireDefaultMode verifies that a
-// custom output type declaring activation_supported_modes must also declare
-// activation_default_mode (the default mode drives rollback activation for the
-// type), while declaring either field on its own is allowed.
+type declaredPresetCase struct {
+	name      string
+	preset    installablepkg.Preset
+	wantError string
+	wantHint  string
+}
+
+func runDeclaredPresetCases(t *testing.T, tests []declaredPresetCase) {
+	t.Helper()
+
+	const outputType = "colmenaConfigurations"
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			declared := buildDeclaredPresets(outputType, tt.preset)
+
+			err := validateOutputTypes(buildFleetWithTypes(t, outputType), declared)
+			if tt.wantError == "" {
+				assert.NoError(t, err, "custom type declaration should pass validation")
+
+				return
+			}
+
+			require.Error(t, err, "invalid custom type declaration should be rejected")
+
+			message := err.Error()
+			assert.Contains(t, message, outputType, "error should name the offending type")
+			assert.Contains(t, message, tt.wantError)
+
+			if tt.wantHint != "" {
+				assert.Contains(t, message, tt.wantHint, "error should tell the user how to fix it")
+			}
+		})
+	}
+}
+
+// The default activation mode drives rollback activation for the type.
 func TestValidateOutputTypes_SupportedModesRequireDefaultMode(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name          string
-		preset        installablepkg.Preset
-		wantErr       bool
-		wantErrSubstr string
-	}{
+	modes := []string{"switch", "boot"}
+	runDeclaredPresetCases(t, []declaredPresetCase{
 		{
-			name: "supported modes without default mode rejected",
-			preset: installablepkg.Preset{
-				IsSystemLevel:   new(true),
-				ActivationModes: []string{"switch", "boot"},
-			},
-			wantErr:       true,
-			wantErrSubstr: "declares activation_supported_modes but not activation_default_mode",
+			name:      "supported modes without default mode rejected",
+			preset:    installablepkg.Preset{IsSystemLevel: new(true), ActivationModes: modes},
+			wantError: "declares activation_supported_modes but not activation_default_mode",
+			wantHint:  "set activation_default_mode to one of the supported modes",
 		},
 		{
 			name: "supported modes with default mode accepted",
 			preset: installablepkg.Preset{
 				IsSystemLevel:         new(true),
-				ActivationModes:       []string{"switch", "boot"},
+				ActivationModes:       modes,
 				ActivationDefaultMode: "switch",
 			},
-			wantErr: false,
 		},
 		{
-			name: "default mode without supported modes accepted",
-			preset: installablepkg.Preset{
-				IsSystemLevel:         new(true),
-				ActivationDefaultMode: "switch",
-			},
-			wantErr: false,
+			name:   "default mode without supported modes accepted",
+			preset: installablepkg.Preset{IsSystemLevel: new(true), ActivationDefaultMode: "switch"},
 		},
 		{
-			name: "neither field declared accepted",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-			},
-			wantErr: false,
+			name:   "neither field declared accepted",
+			preset: installablepkg.Preset{IsSystemLevel: new(true)},
 		},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			runSupportedModesRequireDefaultModeCase(t, testCase.preset, testCase.wantErr, testCase.wantErrSubstr)
-		})
-	}
+	})
 }
 
-// runSupportedModesRequireDefaultModeCase asserts the outcome of validating a
-// declared "colmenaConfigurations" preset against the rule that supported
-// activation modes require a declared default mode.
-func runSupportedModesRequireDefaultModeCase(t *testing.T, preset installablepkg.Preset, wantErr bool, wantErrSubstr string) {
-	t.Helper()
-
-	declared := buildDeclaredPresets("colmenaConfigurations", preset)
-
-	f := buildFleetWithTypes(t, "colmenaConfigurations")
-
-	err := validateOutputTypes(f, declared)
-	if wantErr {
-		require.Error(t, err, "custom type with supported modes but no default mode should be rejected")
-
-		msg := err.Error()
-		assert.Contains(t, msg, "colmenaConfigurations", "error should name the offending type")
-		assert.Contains(t, msg, wantErrSubstr, "error should explain the missing activation_default_mode")
-		assert.Contains(t, msg, "set activation_default_mode to one of the supported modes",
-			"error should tell the user how to fix it")
-	} else {
-		assert.NoError(t, err, "custom type declaration should pass validation")
-	}
-}
-
-// TestValidateOutputTypes_DefaultModeMustBeSupported verifies that a custom
-// output type whose activation_default_mode is not one of the declared
-// activation_supported_modes is rejected, while a default that is a member of
-// the supported modes passes.
 func TestValidateOutputTypes_DefaultModeMustBeSupported(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name          string
-		preset        installablepkg.Preset
-		wantErr       bool
-		wantErrSubstr string
-	}{
+	modes := []string{"switch", "boot"}
+	runDeclaredPresetCases(t, []declaredPresetCase{
 		{
 			name: "default mode not in supported modes rejected",
 			preset: installablepkg.Preset{
 				IsSystemLevel:         new(true),
-				ActivationModes:       []string{"switch", "boot"},
+				ActivationModes:       modes,
 				ActivationDefaultMode: "test",
 			},
-			wantErr:       true,
-			wantErrSubstr: "activation_default_mode 'test' is not in activation_supported_modes",
+			wantError: "activation_default_mode 'test' is not in activation_supported_modes",
 		},
 		{
 			name: "default mode in supported modes accepted",
 			preset: installablepkg.Preset{
 				IsSystemLevel:         new(true),
-				ActivationModes:       []string{"switch", "boot"},
+				ActivationModes:       modes,
 				ActivationDefaultMode: "boot",
 			},
-			wantErr: false,
 		},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			runDefaultModeMustBeSupportedCase(t, testCase.preset, testCase.wantErr, testCase.wantErrSubstr)
-		})
-	}
+	})
 }
 
-// runDefaultModeMustBeSupportedCase asserts the outcome of validating a
-// declared "colmenaConfigurations" preset against the rule that the default
-// activation mode must be one of the supported modes.
-func runDefaultModeMustBeSupportedCase(t *testing.T, preset installablepkg.Preset, wantErr bool, wantErrSubstr string) {
-	t.Helper()
-
-	declared := buildDeclaredPresets("colmenaConfigurations", preset)
-
-	f := buildFleetWithTypes(t, "colmenaConfigurations")
-
-	err := validateOutputTypes(f, declared)
-	if wantErr {
-		require.Error(t, err, "default mode outside supported modes should be rejected")
-
-		msg := err.Error()
-		assert.Contains(t, msg, "colmenaConfigurations", "error should name the offending type")
-		assert.Contains(t, msg, wantErrSubstr, "error should name the offending default mode")
-	} else {
-		assert.NoError(t, err, "custom type declaration should pass validation")
-	}
-}
-
-// TestValidateOutputTypes_SetProfileRequiresProfilePath verifies that a custom
-// output type declaring set_profile: true without a profile_path is rejected,
-// while set_profile: true with a profile_path (and set_profile unset/absent)
-// passes.
 func TestValidateOutputTypes_SetProfileRequiresProfilePath(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name          string
-		preset        installablepkg.Preset
-		wantErr       bool
-		wantErrSubstr string
-	}{
+	runDeclaredPresetCases(t, []declaredPresetCase{
 		{
-			name: "set_profile true without profile_path rejected",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-				SetProfile:    new(true),
-			},
-			wantErr:       true,
-			wantErrSubstr: "declares set_profile: true but has no profile_path",
+			name:      "set_profile true without profile_path rejected",
+			preset:    installablepkg.Preset{IsSystemLevel: new(true), SetProfile: new(true)},
+			wantError: "declares set_profile: true but has no profile_path",
 		},
 		{
 			name: "set_profile true with profile_path accepted",
@@ -422,90 +357,40 @@ func TestValidateOutputTypes_SetProfileRequiresProfilePath(t *testing.T) {
 				SetProfile:    new(true),
 				ProfilePath:   "/nix/var/nix/profiles/system",
 			},
-			wantErr: false,
 		},
 		{
-			name: "set_profile false without profile_path accepted",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-				SetProfile:    new(false),
-			},
-			wantErr: false,
+			name:   "set_profile false without profile_path accepted",
+			preset: installablepkg.Preset{IsSystemLevel: new(true), SetProfile: new(false)},
 		},
 		{
-			name: "set_profile unset without profile_path accepted",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-			},
-			wantErr: false,
+			name:   "set_profile unset without profile_path accepted",
+			preset: installablepkg.Preset{IsSystemLevel: new(true)},
 		},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			runSetProfileRequiresProfilePathCase(t, testCase.preset, testCase.wantErr, testCase.wantErrSubstr)
-		})
-	}
+	})
 }
 
-// runSetProfileRequiresProfilePathCase asserts the outcome of validating a
-// declared "colmenaConfigurations" preset against the rule that
-// set_profile: true requires a profile_path.
-func runSetProfileRequiresProfilePathCase(t *testing.T, preset installablepkg.Preset, wantErr bool, wantErrSubstr string) {
-	t.Helper()
-
-	declared := buildDeclaredPresets("colmenaConfigurations", preset)
-
-	f := buildFleetWithTypes(t, "colmenaConfigurations")
-
-	err := validateOutputTypes(f, declared)
-	if wantErr {
-		require.Error(t, err, "set_profile: true without profile_path should be rejected")
-
-		msg := err.Error()
-		assert.Contains(t, msg, "colmenaConfigurations", "error should name the offending type")
-		assert.Contains(t, msg, wantErrSubstr, "error should explain the missing profile_path")
-	} else {
-		assert.NoError(t, err, "custom type declaration should pass validation")
-	}
-}
-
-// TestValidateOutputTypes_BootstrapModeRules verifies the bootstrap_mode
-// declaration rules: the mode must name a BootstrapMode constant (or be
-// empty), 'nixos' mirrors the built-in invariant (system_level: true plus the
-// NixOS system toplevel build path), and 'nix-install' has no extra
-// requirements.
-//
-//nolint:funlen
+// The nixos bootstrap mirrors the built-in invariant: system-level with the
+// NixOS toplevel build path. The nix-install mode has no extra requirements.
 func TestValidateOutputTypes_BootstrapModeRules(t *testing.T) {
 	t.Parallel()
 
-	toplevelPath := "requires build_path '" + installablepkg.NixOSSystemBuildPath + "'"
+	const (
+		toplevelPath = installablepkg.NixOSSystemBuildPath
+		wantToplevel = "requires build_path '" + toplevelPath + "'"
+	)
 
-	testCases := []struct {
-		name          string
-		preset        installablepkg.Preset
-		wantErr       bool
-		wantErrSubstr string
-	}{
+	runDeclaredPresetCases(t, []declaredPresetCase{
 		{
 			name: "nixos with system_level and toplevel build_path accepted",
 			preset: installablepkg.Preset{
 				IsSystemLevel: new(true),
 				Bootstrap:     installablepkg.BootstrapNixOS,
-				BuildPath:     installablepkg.NixOSSystemBuildPath,
+				BuildPath:     toplevelPath,
 			},
-			wantErr: false,
 		},
 		{
-			name: "nix-install with empty build_path accepted",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(false),
-				Bootstrap:     installablepkg.BootstrapNixInstall,
-			},
-			wantErr: false,
+			name:   "nix-install with empty build_path accepted",
+			preset: installablepkg.Preset{IsSystemLevel: new(false), Bootstrap: installablepkg.BootstrapNixInstall},
 		},
 		{
 			name: "nix-install with arbitrary build_path accepted",
@@ -514,25 +399,16 @@ func TestValidateOutputTypes_BootstrapModeRules(t *testing.T) {
 				Bootstrap:     installablepkg.BootstrapNixInstall,
 				BuildPath:     "some.subpath",
 			},
-			wantErr: false,
 		},
 		{
-			name: "invalid bootstrap_mode value rejected",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-				Bootstrap:     installablepkg.BootstrapMode("bogus"),
-			},
-			wantErr:       true,
-			wantErrSubstr: "bootstrap_mode 'bogus' is not a valid bootstrap mode",
+			name:      "invalid bootstrap_mode value rejected",
+			preset:    installablepkg.Preset{IsSystemLevel: new(true), Bootstrap: "bogus"},
+			wantError: "bootstrap_mode 'bogus' is not a valid bootstrap mode",
 		},
 		{
-			name: "nixos without system_level rejected",
-			preset: installablepkg.Preset{
-				Bootstrap: installablepkg.BootstrapNixOS,
-				BuildPath: installablepkg.NixOSSystemBuildPath,
-			},
-			wantErr:       true,
-			wantErrSubstr: "bootstrap_mode 'nixos' requires system_level: true",
+			name:      "nixos without system_level rejected",
+			preset:    installablepkg.Preset{Bootstrap: installablepkg.BootstrapNixOS, BuildPath: toplevelPath},
+			wantError: "bootstrap_mode 'nixos' requires system_level: true",
 		},
 		{
 			name: "nixos with wrong build_path rejected",
@@ -541,49 +417,14 @@ func TestValidateOutputTypes_BootstrapModeRules(t *testing.T) {
 				Bootstrap:     installablepkg.BootstrapNixOS,
 				BuildPath:     "activationPackage",
 			},
-			wantErr:       true,
-			wantErrSubstr: toplevelPath,
+			wantError: wantToplevel,
 		},
 		{
-			name: "nixos with missing build_path rejected",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-				Bootstrap:     installablepkg.BootstrapNixOS,
-			},
-			wantErr:       true,
-			wantErrSubstr: toplevelPath,
+			name:      "nixos with missing build_path rejected",
+			preset:    installablepkg.Preset{IsSystemLevel: new(true), Bootstrap: installablepkg.BootstrapNixOS},
+			wantError: wantToplevel,
 		},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			runBootstrapModeRulesCase(t, testCase.preset, testCase.wantErr, testCase.wantErrSubstr)
-		})
-	}
-}
-
-// runBootstrapModeRulesCase asserts the outcome of validating a declared
-// "colmenaConfigurations" preset against the bootstrap_mode declaration
-// rules.
-func runBootstrapModeRulesCase(t *testing.T, preset installablepkg.Preset, wantErr bool, wantErrSubstr string) {
-	t.Helper()
-
-	declared := buildDeclaredPresets("colmenaConfigurations", preset)
-
-	f := buildFleetWithTypes(t, "colmenaConfigurations")
-
-	err := validateOutputTypes(f, declared)
-	if wantErr {
-		require.Error(t, err, "invalid bootstrap_mode declaration should be rejected")
-
-		msg := err.Error()
-		assert.Contains(t, msg, "colmenaConfigurations", "error should name the offending type")
-		assert.Contains(t, msg, wantErrSubstr, "error should explain the violated bootstrap_mode rule")
-	} else {
-		assert.NoError(t, err, "custom type declaration should pass validation")
-	}
+	})
 }
 
 type buildOnValidationCase struct {

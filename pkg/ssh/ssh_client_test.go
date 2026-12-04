@@ -14,147 +14,88 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 )
 
-func TestMaybeSSHCommandArguments_DisableStrictKeyChecking(t *testing.T) {
-	t.Parallel()
+// Direct SSH passes distinct argv elements. Nix receives the shared options in
+// one environment assignment, without the direct user/port/identity flags.
+//
+//nolint:paralleltest // all cases share the synthetic SSH cache via t.Setenv
+func TestSSHOptionComposition(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
 
-	client := SSHClient{
-		Hostname:                 "example.com",
-		Port:                     22,
-		Username:                 "root",
-		DisableStrictKeyChecking: true,
+	multiplex := []string{
+		"-o", "ControlMaster=auto",
+		"-o", "ControlPath=" + filepath.Join(cache, "panix", "ssh", "%C"),
+		"-o", "ControlPersist=60",
 	}
 
-	args := client.MaybeSSHCommandArguments()
+	for _, tt := range sshOptionCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			client := tt.client
+			client.Hostname, client.Username, client.Port = "example.com", "root", 22
 
-	assertion := assert.New(t)
-	assertion.Contains(args, "-o")
-	assertion.Contains(args, "UserKnownHostsFile=/dev/null")
-	assertion.Contains(args, "StrictHostKeyChecking=no")
+			shared := slices.Concat(tt.earlyOptions, multiplex, tt.hostKey)
+			assert.Equal(t, slices.Concat(tt.connection, shared), client.MaybeSSHCommandArguments())
+			assert.Equal(t, []string{"NIX_SSHOPTS=" + strings.Join(shared, " ")}, client.MaybeNixSSHOpts())
+		})
+	}
 }
 
-func TestMaybeSSHCommandArguments_Defaults(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname: "example.com",
-		Port:     22,
-		Username: "root",
-	}
-
-	args := client.MaybeSSHCommandArguments()
-
-	assertion := assert.New(t)
-	assertion.Contains(args, "-o")
-	assertion.Contains(args, "StrictHostKeyChecking=accept-new")
-	assertion.NotContains(args, "UserKnownHostsFile")
+type sshOptionCase struct {
+	name         string
+	client       SSHClient
+	connection   []string
+	earlyOptions []string
+	hostKey      []string
 }
 
-func TestMaybeSSHCommandArguments_KnownHostsFileWithAcceptNew(t *testing.T) {
-	t.Parallel()
+func sshOptionCases() []sshOptionCase {
+	const (
+		key        = "/home/user/.ssh/id_ed25519"
+		knownHosts = "/tmp/panix-knownhosts-test"
+	)
 
-	client := SSHClient{
-		Hostname:       "example.com",
-		Port:           22,
-		Username:       "root",
-		KnownHostsFile: KnownHostsFile("/tmp/panix-knownhosts-test"),
+	direct := []string{"-l", "root", "-p", "22"}
+	withKey := slices.Concat(direct, []string{"-i", key})
+	acceptNew := []string{"-o", "StrictHostKeyChecking=accept-new"}
+	disableStrict := []string{"-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no"}
+	identitiesOnly := []string{"-o", "IdentitiesOnly=yes"}
+
+	return []sshOptionCase{
+		{"defaults", SSHClient{}, direct, nil, acceptNew},
+		{"strict checking disabled", SSHClient{DisableStrictKeyChecking: true}, direct, nil, disableStrict},
+		{
+			"strict checking disabled with an identity",
+			SSHClient{DisableStrictKeyChecking: true, IdentityFile: key},
+			withKey, identitiesOnly, disableStrict,
+		},
+		{
+			"strict checking disabled overrides known hosts",
+			SSHClient{DisableStrictKeyChecking: true, KnownHostsFile: knownHosts},
+			direct, nil, disableStrict,
+		},
+		{
+			"known hosts with accept-new", SSHClient{KnownHostsFile: knownHosts}, direct, nil,
+			[]string{"-o", "UserKnownHostsFile=" + knownHosts, "-o", "StrictHostKeyChecking=accept-new"},
+		},
+		{
+			"known hosts without accept-new", SSHClient{KnownHostsFile: knownHosts, DisableAutoAddHostKey: true},
+			direct, nil, []string{"-o", "UserKnownHostsFile=" + knownHosts},
+		},
+		{"no auto-add without known hosts", SSHClient{DisableAutoAddHostKey: true}, direct, nil, nil},
+		{"identity file", SSHClient{IdentityFile: key}, withKey, identitiesOnly, acceptNew},
+		{"alias omits connection options", SSHClient{hostnameIsAlias: true}, nil, nil, acceptNew},
+		{"alias with identity omits identities-only", SSHClient{hostnameIsAlias: true, IdentityFile: key}, nil, nil, acceptNew},
+		{
+			"extra flags precede panix defaults",
+			SSHClient{ExtraFlags: []string{"-o", "StrictHostKeyChecking=yes", "-v", "-o", "Compression=yes"}},
+			direct, []string{"-o", "StrictHostKeyChecking=yes", "-v", "-o", "Compression=yes"}, acceptNew,
+		},
+		{
+			"space in a value stays one direct SSH argument",
+			SSHClient{KnownHostsFile: "/home/user/.ssh/known hosts"},
+			direct, nil, []string{"-o", "UserKnownHostsFile=/home/user/.ssh/known hosts", "-o", "StrictHostKeyChecking=accept-new"},
+		},
 	}
-
-	args := client.MaybeSSHCommandArguments()
-
-	assertion := assert.New(t)
-	assertion.Contains(args, "-o")
-	assertion.Contains(args, "UserKnownHostsFile=/tmp/panix-knownhosts-test")
-	assertion.Contains(args, "StrictHostKeyChecking=accept-new")
-}
-
-func TestMaybeSSHCommandArguments_KnownHostsFileStrictCheck(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:              "example.com",
-		Port:                  22,
-		Username:              "root",
-		DisableAutoAddHostKey: true,
-		KnownHostsFile:        KnownHostsFile("/tmp/panix-knownhosts-test"),
-	}
-
-	args := client.MaybeSSHCommandArguments()
-
-	assertion := assert.New(t)
-	assertion.Contains(args, "-o")
-	assertion.Contains(args, "UserKnownHostsFile=/tmp/panix-knownhosts-test")
-	assertion.NotContains(args, "StrictHostKeyChecking")
-}
-
-func TestMaybeSSHCommandArguments_DisableStrictOverridesKnownHostsFile(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:                 "example.com",
-		Port:                     22,
-		Username:                 "root",
-		DisableStrictKeyChecking: true,
-		KnownHostsFile:           KnownHostsFile("/tmp/panix-knownhosts-test"),
-	}
-
-	args := client.MaybeSSHCommandArguments()
-
-	assertion := assert.New(t)
-	assertion.Contains(args, "-o")
-	assertion.Contains(args, "UserKnownHostsFile=/dev/null")
-	assertion.Contains(args, "StrictHostKeyChecking=no")
-	assertion.NotContains(args, "/tmp/panix-knownhosts-test")
-}
-
-func TestMaybeSSHCommandArguments_DisableAutoAddHostKeyWithoutKnownHostsFile(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:              "example.com",
-		Port:                  22,
-		Username:              "root",
-		DisableAutoAddHostKey: true,
-	}
-
-	args := client.MaybeSSHCommandArguments()
-
-	assertion := assert.New(t)
-	assertion.NotContains(args, "StrictHostKeyChecking")
-	assertion.NotContains(args, "UserKnownHostsFile")
-}
-
-func TestMaybeSSHCommandArguments_AliasWithIdentityFileOmitsIdentitiesOnly(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "my-alias",
-		Port:            22,
-		Username:        "root",
-		IdentityFile:    "/home/user/.ssh/id_ed25519",
-		hostnameIsAlias: true,
-	}
-
-	args := client.MaybeSSHCommandArguments()
-
-	assertion := assert.New(t)
-	assertion.NotContains(args, "IdentitiesOnly=yes")
-	assertion.NotContains(args, "-i")
-}
-
-func TestMaybeNixSSHOpts_AliasWithIdentityFileOmitsIdentitiesOnly(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "my-alias",
-		Port:            22,
-		Username:        "root",
-		IdentityFile:    "/home/user/.ssh/id_ed25519",
-		hostnameIsAlias: true,
-	}
-
-	opts := strings.Join(client.MaybeNixSSHOpts(), " ")
-
-	assert.NotContains(t, opts, "IdentitiesOnly=yes")
 }
 
 func TestKnownHostsFile_IsTemporary(t *testing.T) {
@@ -268,110 +209,28 @@ func TestControlMasterArgs_DisabledWhenNoPrivateDirAvailable(t *testing.T) {
 	socketPath, ok := client.controlSocketPath()
 	assert.False(t, ok)
 	assert.Empty(t, socketPath)
-}
 
-func TestMaybeSSHCommandArguments_ExtraFlagsPrecedePanixOptions(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:   "example.com",
-		Port:       22,
-		Username:   "root",
-		ExtraFlags: []string{"-o", "StrictHostKeyChecking=yes"},
-	}
-
-	args := client.MaybeSSHCommandArguments()
-
-	userIdx := slices.Index(args, "StrictHostKeyChecking=yes")
-	panixIdx := slices.Index(args, "StrictHostKeyChecking=accept-new")
-
-	require.NotEqual(t, -1, userIdx, "user flag must be present")
-	require.NotEqual(t, -1, panixIdx, "panix default must be present")
-	assert.Less(t, userIdx, panixIdx, "user flag must come first so OpenSSH honours it")
-}
-
-func TestMaybeNixSSHOpts_ExtraFlagsPrecedePanixOptions(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:   "example.com",
-		Port:       22,
-		Username:   "root",
-		ExtraFlags: []string{"-o", "StrictHostKeyChecking=yes"},
-	}
-
-	opts := strings.Join(client.MaybeNixSSHOpts(), " ")
-
-	userIdx := strings.Index(opts, "StrictHostKeyChecking=yes")
-	panixIdx := strings.Index(opts, "StrictHostKeyChecking=accept-new")
-
-	require.NotEqual(t, -1, userIdx, "user flag must be present in NIX_SSHOPTS")
-	require.NotEqual(t, -1, panixIdx, "panix default must be present in NIX_SSHOPTS")
-	assert.Less(t, userIdx, panixIdx, "user flag must come first in NIX_SSHOPTS")
-}
-
-func TestMaybeNixSSHOpts_Defaults(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname: "example.com",
-		Port:     22,
-		Username: "root",
-	}
-
-	opts := client.MaybeNixSSHOpts()
-
-	assertion := assert.New(t)
-	assertion.Contains(opts[0], "StrictHostKeyChecking=accept-new")
-	assertion.Contains(opts[0], "ControlMaster=auto")
-	assertion.Contains(opts[0], "ControlPersist=60")
-}
-
-func TestMaybeNixSSHOpts_DisableStrictKeyChecking(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:                 "example.com",
-		DisableStrictKeyChecking: true,
-		IdentityFile:             "/home/user/.ssh/id_ed25519",
-	}
-
-	opts := client.MaybeNixSSHOpts()
-
-	assertion := assert.New(t)
-	assertion.Contains(opts[0], "IdentitiesOnly=yes")
-	assertion.Contains(opts[0], "UserKnownHostsFile=/dev/null")
-	assertion.Contains(opts[0], "StrictHostKeyChecking=no")
-	assertion.Contains(opts[0], "ControlMaster=auto")
-	assertion.Contains(opts[0], "ControlPersist=60")
-}
-
-func TestMaybeNixSSHOpts_DisableAutoAddHostKey(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:              "example.com",
-		DisableAutoAddHostKey: true,
-	}
-
-	opts := client.MaybeNixSSHOpts()
-
-	assertion := assert.New(t)
-	assertion.Contains(opts[0], "ControlMaster=auto")
-	assertion.NotContains(opts[0], "StrictHostKeyChecking")
-	assertion.NotContains(opts[0], "UserKnownHostsFile")
+	client.DisableAutoAddHostKey = true
+	assert.Equal(t, []string{"NIX_SSHOPTS="}, client.MaybeNixSSHOpts())
 }
 
 func TestNixStoreURL_Alias(t *testing.T) {
 	t.Parallel()
 
-	client := SSHClient{
-		Hostname:        "my-server",
-		hostnameIsAlias: true,
-	}
+	for _, tt := range []struct {
+		name string
+		info nixver.Info
+	}{
+		{"Nix", nixver.Info{}},
+		{"Lix", *lixInfo},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://my-server", client.NixStoreURL())
+			client := SSHClient{Hostname: "my-server", hostnameIsAlias: true, nixInfo: tt.info}
+			assertStoreURL(t, client, "ssh-ng://my-server", "ssh-ng://my-server?remote-store=local?root=/mnt")
+		})
+	}
 }
 
 func TestNixStoreURL_AliasWithResolvedIP(t *testing.T) {
@@ -391,76 +250,73 @@ func TestNixStoreURL_AliasWithResolvedIP(t *testing.T) {
 	assertion.Equal("my-server", client.SSHTarget(), "SSHTarget should return alias")
 }
 
-func TestNixStoreURL_NonAlias_Defaults(t *testing.T) {
+func TestNixStoreURL_ExplicitHost(t *testing.T) {
 	t.Parallel()
 
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Username:        SSHDefaultUsername,
-		Port:            SSHDefaultPort,
-		hostnameIsAlias: false,
-	}
+	const (
+		key        = "/home/user/.ssh/id_ed25519"
+		builderKey = "/home/user/.ssh/builder_key"
+	)
 
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://root@192.168.1.50:22", client.NixStoreURL())
+	for _, tt := range []struct {
+		name       string
+		user       string
+		port       uint16
+		key        string
+		nixURL     string
+		lixURL     string
+		mountedNix string
+		mountedLix string
+	}{
+		{
+			name: "defaults", user: SSHDefaultUsername, port: SSHDefaultPort,
+			nixURL: "ssh-ng://root@192.168.1.50:22",
+			lixURL: "ssh-ng://root@192.168.1.50?port=22",
+		},
+		{
+			name: "custom user", user: "deploy", port: SSHDefaultPort,
+			nixURL: "ssh-ng://deploy@192.168.1.50:22",
+			lixURL: "ssh-ng://deploy@192.168.1.50?port=22",
+		},
+		{
+			name: "custom port", user: "root", port: 2222,
+			nixURL: "ssh-ng://root@192.168.1.50:2222",
+			lixURL: "ssh-ng://root@192.168.1.50?port=2222",
+		},
+		{
+			name: "identity file", user: SSHDefaultUsername, port: SSHDefaultPort, key: key,
+			nixURL:     "ssh-ng://root@192.168.1.50:22?ssh-key=" + key,
+			lixURL:     "ssh-ng://root@192.168.1.50?port=22&ssh-key=" + key,
+			mountedNix: "ssh-ng://root@192.168.1.50:22?ssh-key=" + key + "&remote-store=local?root=/mnt",
+			mountedLix: "ssh-ng://root@192.168.1.50?port=22&ssh-key=" + key + "&remote-store=local?root=/mnt",
+		},
+		{
+			name: "all custom", user: "builder", port: 2222, key: builderKey,
+			nixURL: "ssh-ng://builder@192.168.1.50:2222?ssh-key=" + builderKey,
+			lixURL: "ssh-ng://builder@192.168.1.50?port=2222&ssh-key=" + builderKey,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := SSHClient{Hostname: "192.168.1.50", Username: tt.user, Port: tt.port, IdentityFile: tt.key}
+			assertStoreURL(t, client, tt.nixURL, tt.mountedNix)
+
+			client.nixInfo = *lixInfo
+			assertStoreURL(t, client, tt.lixURL, tt.mountedLix)
+		})
+	}
 }
 
-func TestNixStoreURL_NonAlias_CustomUser(t *testing.T) {
-	t.Parallel()
+func assertStoreURL(t *testing.T, client SSHClient, want, mounted string) {
+	t.Helper()
 
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Username:        "deploy",
-		Port:            SSHDefaultPort,
-		hostnameIsAlias: false,
+	assert.Equal(t, want, client.NixStoreURL())
+	assert.Equal(t, want, client.NixStoreURLWithParams())
+
+	if mounted != "" {
+		assert.Equal(t, mounted, client.NixStoreURLWithParams("remote-store=local?root=/mnt"))
 	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://deploy@192.168.1.50:22", client.NixStoreURL())
-}
-
-func TestNixStoreURL_NonAlias_CustomPort(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Port:            2222,
-		Username:        "root",
-		hostnameIsAlias: false,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://root@192.168.1.50:2222", client.NixStoreURL())
-}
-
-func TestNixStoreURL_NonAlias_IdentityFile(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Username:        SSHDefaultUsername,
-		Port:            SSHDefaultPort,
-		IdentityFile:    "/home/user/.ssh/id_ed25519",
-		hostnameIsAlias: false,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://root@192.168.1.50:22?ssh-key=/home/user/.ssh/id_ed25519", client.NixStoreURL())
-}
-
-func TestNixStoreURL_NonAlias_AllCustom(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Port:            2222,
-		Username:        "builder",
-		IdentityFile:    "/home/user/.ssh/builder_key",
-		hostnameIsAlias: false,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://builder@192.168.1.50:2222?ssh-key=/home/user/.ssh/builder_key", client.NixStoreURL())
 }
 
 func TestResolveIdentityFile_Empty(t *testing.T) {
@@ -529,125 +385,4 @@ func TestSSHTarget_NoAliasSet(t *testing.T) {
 	assertion.Equal("my-server", client.SSHTarget(), "should fall back to Hostname when alias is empty")
 }
 
-func TestNixStoreURLWithParams_Alias(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "my-server",
-		hostnameIsAlias: true,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://my-server", client.NixStoreURLWithParams())
-	assertion.Equal("ssh-ng://my-server?remote-store=local?root=/mnt", client.NixStoreURLWithParams("remote-store=local?root=/mnt"))
-}
-
-func TestNixStoreURLWithParams_NonAliasWithIdentityFile(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Username:        SSHDefaultUsername,
-		Port:            SSHDefaultPort,
-		IdentityFile:    "/home/user/.ssh/id_ed25519",
-		hostnameIsAlias: false,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://root@192.168.1.50:22?ssh-key=/home/user/.ssh/id_ed25519", client.NixStoreURLWithParams())
-	assertion.Equal("ssh-ng://root@192.168.1.50:22?ssh-key=/home/user/.ssh/id_ed25519&remote-store=local?root=/mnt", client.NixStoreURLWithParams("remote-store=local?root=/mnt")) //nolint:lll
-}
-
 var lixInfo = nixver.ParseNixVersion("nix (Lix, like Nix) 2.94.0")
-
-func TestNixStoreURL_NonAlias_LixDefaults(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Username:        SSHDefaultUsername,
-		Port:            SSHDefaultPort,
-		hostnameIsAlias: false,
-		nixInfo:         *lixInfo,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://root@192.168.1.50?port=22", client.NixStoreURL())
-}
-
-func TestNixStoreURL_NonAlias_LixCustomPort(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Port:            2222,
-		Username:        "root",
-		hostnameIsAlias: false,
-		nixInfo:         *lixInfo,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://root@192.168.1.50?port=2222", client.NixStoreURL())
-}
-
-func TestNixStoreURL_NonAlias_LixIdentityFile(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Username:        SSHDefaultUsername,
-		Port:            SSHDefaultPort,
-		IdentityFile:    "/home/user/.ssh/id_ed25519",
-		hostnameIsAlias: false,
-		nixInfo:         *lixInfo,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://root@192.168.1.50?port=22&ssh-key=/home/user/.ssh/id_ed25519", client.NixStoreURL())
-}
-
-func TestNixStoreURL_NonAlias_LixAllCustom(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Port:            2222,
-		Username:        "builder",
-		IdentityFile:    "/home/user/.ssh/builder_key",
-		hostnameIsAlias: false,
-		nixInfo:         *lixInfo,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://builder@192.168.1.50?port=2222&ssh-key=/home/user/.ssh/builder_key", client.NixStoreURL())
-}
-
-func TestNixStoreURLWithParams_NonAlias_LixWithIdentityFile(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "192.168.1.50",
-		Username:        SSHDefaultUsername,
-		Port:            SSHDefaultPort,
-		IdentityFile:    "/home/user/.ssh/id_ed25519",
-		hostnameIsAlias: false,
-		nixInfo:         *lixInfo,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://root@192.168.1.50?port=22&ssh-key=/home/user/.ssh/id_ed25519", client.NixStoreURLWithParams())
-	assertion.Equal("ssh-ng://root@192.168.1.50?port=22&ssh-key=/home/user/.ssh/id_ed25519&remote-store=local?root=/mnt", client.NixStoreURLWithParams("remote-store=local?root=/mnt")) //nolint:lll
-}
-
-func TestNixStoreURL_NonAlias_LixAlias(t *testing.T) {
-	t.Parallel()
-
-	// Alias mode should not be affected by Lix detection.
-	client := SSHClient{
-		Hostname:        "my-alias",
-		hostnameIsAlias: true,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://my-alias", client.NixStoreURL())
-}

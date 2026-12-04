@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,6 +122,46 @@ func TestStartWorkflowBuildFailureStopsWaiters(t *testing.T) {
 	assert.Equal(t, int32(1), builds.Load())
 }
 
+func TestStartWorkflowBuildRunsOnFirstArrival(t *testing.T) {
+	t.Parallel()
+
+	conf := makeWorkflowTestConfig(2, 1)
+	conf.Flags.ExitOnComplete = true
+	conf.Phases = []phase.Phase{phase.Inspect, phase.Build}
+	first := conf.Fleet.Flakes[0].Value.Installables[0].Value[0].Value.Machines[0].Value
+	workflowInst, err := NewWorkflow(t.Context(), conf)
+	require.NoError(t, err)
+
+	started := make(chan struct{})
+	builds := make(chan bool, 2)
+
+	var start sync.Once
+
+	workflowInst.handlers[phase.Inspect] = phasehandler.HandlerFunc(func(_ *executioner.Executioner, leaf *fleet.FleetLeaf) error {
+		if leaf.Machine != first {
+			return nil
+		}
+
+		select {
+		case <-started:
+			return nil
+		case <-time.After(time.Second):
+			return os.ErrDeadlineExceeded
+		}
+	})
+	workflowInst.handlers[phase.Build] = phasehandler.HandlerFunc(func(_ *executioner.Executioner, leaf *fleet.FleetLeaf) error {
+		builds <- leaf.Machine == first
+
+		start.Do(func() { close(started) })
+
+		return nil
+	})
+
+	require.NoError(t, workflowInst.StartWorkflow())
+	require.Len(t, builds, 1)
+	assert.False(t, <-builds, "the first submitted machine was still in Inspect")
+}
+
 func TestStartWorkflowRequiredBuildError(t *testing.T) {
 	t.Parallel()
 
@@ -159,6 +200,50 @@ func TestStartWorkflowRequiredBuildError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildBarrierSharesPanic(t *testing.T) {
+	t.Parallel()
+
+	const workers = 4
+
+	results := make(chan error, workers)
+
+	var (
+		barrier buildBarrier
+		calls   atomic.Int32
+	)
+
+	for range workers {
+		go func() {
+			results <- barrier.run(func() error {
+				calls.Add(1)
+
+				panic("injected Build panic")
+			})
+		}()
+	}
+
+	deadline := time.After(time.Second)
+
+	var first error
+
+	for range workers {
+		select {
+		case result := <-results:
+			require.ErrorIs(t, result, errBuildPanic)
+
+			if first == nil {
+				first = result
+			}
+
+			assert.Same(t, first, result)
+		case <-deadline:
+			t.Fatal("Build panic left a waiter blocked")
+		}
+	}
+
+	assert.Equal(t, int32(1), calls.Load())
 }
 
 const testPhaseCommand = "recorded phase"

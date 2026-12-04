@@ -24,10 +24,7 @@ func strLines(s ...string) [][]byte {
 func strRows(rows ...[]string) [][][]byte {
 	out := make([][][]byte, len(rows))
 	for i, row := range rows {
-		out[i] = make([][]byte, len(row))
-		for j, cell := range row {
-			out[i][j] = []byte(cell)
-		}
+		out[i] = strLines(row...)
 	}
 
 	return out
@@ -35,6 +32,14 @@ func strRows(rows ...[]string) [][][]byte {
 
 func stripANSI(s string) string {
 	return string(style.StripANSI([]byte(s)))
+}
+
+func borderedTestConfig(width int, headers ...string) Config {
+	return Config{Width: width, Border: style.NormalBorder(), Headers: strLines(headers...)}
+}
+
+func renderTableText(tbl *Table) string {
+	return buffer.LinesBufToStringForTests(tbl.Render())
 }
 
 func TestNew_Defaults(t *testing.T) {
@@ -67,7 +72,7 @@ func TestTable_HeadersOnly_NoBorder(t *testing.T) {
 func TestTable_HeadersAndRows_WithBorder(t *testing.T) {
 	t.Parallel()
 
-	tbl := New(Config{Width: 20, Border: style.NormalBorder(), Headers: strLines("Name", "Value")})
+	tbl := New(borderedTestConfig(20, "Name", "Value"))
 	tbl.SetRows(strRows([]string{"key1", "val1"}, []string{"key2", "val2"}))
 	got := buffer.LinesBufToStringForTests(tbl.Render())
 
@@ -101,7 +106,7 @@ func TestTable_NoBorder(t *testing.T) {
 func TestTable_WidthExpandsToFill(t *testing.T) {
 	t.Parallel()
 
-	tbl := New(Config{Width: 30, Border: style.NormalBorder(), Headers: strLines("A", "B")})
+	tbl := New(borderedTestConfig(30, "A", "B"))
 	tbl.SetRows(strRows([]string{"1", "2"}))
 	got := buffer.LinesBufToStringForTests(tbl.Render())
 
@@ -115,7 +120,7 @@ func TestTable_WidthExpandsToFill(t *testing.T) {
 func TestTable_WidthShrinksToShrink(t *testing.T) {
 	t.Parallel()
 
-	tbl := New(Config{Width: 12, Border: style.NormalBorder(), Headers: strLines("LongHeader1", "LongHeader2")})
+	tbl := New(borderedTestConfig(12, "LongHeader1", "LongHeader2"))
 	tbl.SetRows(strRows([]string{"longcontent1", "longcontent2"}))
 	got := buffer.LinesBufToStringForTests(tbl.Render())
 
@@ -318,170 +323,82 @@ func TestTable_ZoneMarkersInOutput(t *testing.T) {
 func TestTable_SelectionBackgroundNoOuterBorderBg(t *testing.T) {
 	t.Parallel()
 
-	selBg := style.Color("#333333")
-	tbl := New(Config{
-		Width:               20,
-		Border:              style.NormalBorder(),
-		SelectionBackground: selBg,
-		Headers:             strLines("A", "B"),
-	})
-	tbl.SetRows(strRows([]string{"x", "y"}))
-	tbl.Select(0)
-	got := buffer.LinesBufToStringForTests(tbl.Render())
+	line := selectedTestRow(t, borderedTestConfig(20, "A", "B"), "x", "y")
 
-	bgPrefix := "\x1b[48;2;51;51;51m"
+	before, _, ok := strings.Cut(line, "│")
+	if ok {
+		assert.NotContains(t, before, testSelectionBG, "selection bg before left border: %q", line)
+	}
 
-	lines := strings.SplitSeq(got, "\n")
-	for line := range lines {
-		visible := stripANSI(line)
-		if !strings.Contains(visible, "x") || !strings.Contains(visible, "y") {
-			continue
-		}
-
-		before, _, ok := strings.Cut(line, "│")
-		if ok && strings.Contains(before, bgPrefix) {
-			t.Errorf("Selection bg must not appear before left border:\n%s", line)
-		}
-
-		rightBorderIdx := strings.LastIndex(line, "│")
-		if rightBorderIdx >= 0 && strings.Contains(line[rightBorderIdx:], bgPrefix) {
-			t.Errorf("Selection bg must not appear after right border:\n%s", line)
-		}
-
-		break
+	if rightBorderIdx := strings.LastIndex(line, "│"); rightBorderIdx >= 0 {
+		assert.NotContains(t, line[rightBorderIdx:], testSelectionBG, "selection bg after right border: %q", line)
 	}
 }
 
 func TestTable_SelectionBackgroundWithFgColor(t *testing.T) {
 	t.Parallel()
 
-	selBg := style.Color("#333333")
-	tbl := New(Config{
-		Width:               20,
-		Border:              style.NormalBorder(),
-		SelectionBackground: selBg,
-		Headers:             strLines("A", "B"),
-		ColumnStyles: []style.Style{
-			style.NewStyle().Foreground(style.Color("#8BE9FD")),
-			style.NewStyle(),
-		},
-	})
-	tbl.SetRows(strRows([]string{"x", "y"}))
-	tbl.Select(0)
-	got := buffer.LinesBufToStringForTests(tbl.Render())
-
-	lines := strings.Split(got, "\n")
-	selLine := ""
-
-	for _, line := range lines {
-		if strings.Contains(stripANSI(line), "x") && strings.Contains(stripANSI(line), "y") {
-			selLine = line
-
-			break
-		}
-	}
-
-	require.NotEmpty(t, selLine, "Could not find selected data row")
-
-	bgPrefix := "\x1b[48;2;51;51;51m"
-
-	count := strings.Count(selLine, bgPrefix)
+	cfg := borderedTestConfig(20, "A", "B")
+	cfg.ColumnStyles = []style.Style{style.NewStyle().Foreground(style.Color("#8BE9FD")), style.NewStyle()}
+	selLine := selectedTestRow(t, cfg, "x", "y")
+	count := strings.Count(selLine, testSelectionBG)
 	assert.GreaterOrEqual(t, count, 2, "Selection bg should be re-emitted after cell resets")
 }
 
 func TestTable_SelectionBackgroundCoversPadding(t *testing.T) {
 	t.Parallel()
 
-	selBg := style.Color("#333333")
-	tbl := New(Config{
-		Width:               40,
-		Border:              style.NormalBorder(),
-		SelectionBackground: selBg,
-		Headers:             strLines("A", "B"),
-		ColumnStyles: []style.Style{
-			style.NewStyle().Width(10),
-			style.NewStyle().Width(15),
-		},
-	})
-	tbl.SetRows(strRows([]string{"x", "yyy"}))
-	tbl.Select(0)
-	got := buffer.LinesBufToStringForTests(tbl.Render())
-
-	lines := strings.Split(got, "\n")
-
-	selLine := ""
-
-	for _, line := range lines {
-		plain := stripANSI(line)
-		if strings.Contains(plain, "x") && strings.Contains(plain, "yyy") {
-			selLine = line
-
-			break
-		}
-	}
-
-	require.NotEmpty(t, selLine, "Could not find selected data row")
-
-	bgPrefix := "\x1b[48;2;51;51;51m"
-
-	cellXPortion := selLine
-	if idx := strings.LastIndex(cellXPortion, "x"); idx >= 0 {
-		cellXPortion = cellXPortion[:idx+1]
-	}
-
-	nextAfterX := selLine[len(cellXPortion):]
-	if !strings.Contains(nextAfterX, bgPrefix) {
-		t.Errorf("Padding after 'x' cell missing selection bg.\nFull line: %s\nAfter x: %q", selLine, nextAfterX)
-	}
+	cfg := borderedTestConfig(40, "A", "B")
+	cfg.ColumnStyles = []style.Style{style.NewStyle().Width(10), style.NewStyle().Width(15)}
+	selLine := selectedTestRow(t, cfg, "x", "yyy")
+	x := strings.LastIndex(selLine, "x")
+	require.GreaterOrEqual(t, x, 0)
+	assert.Contains(t, selLine[x+1:], testSelectionBG, "padding after 'x' missing selection bg: %q", selLine)
 }
 
 func TestTable_SelectionBackgroundCoversInnerSeparators(t *testing.T) {
 	t.Parallel()
 
-	selBg := style.Color("#333333")
-	tbl := New(Config{
-		Width:               30,
-		Border:              style.NormalBorder(),
-		SelectionBackground: selBg,
-		Headers:             strLines("A", "B", "C"),
-	})
-	tbl.SetRows(strRows([]string{"x", "y", "z"}))
-	tbl.Select(0)
-	got := buffer.LinesBufToStringForTests(tbl.Render())
+	line := selectedTestRow(t, borderedTestConfig(30, "A", "B", "C"), "x", "y", "z")
+	parts := strings.Split(line, "│")
+	require.GreaterOrEqual(t, len(parts), 3, "Expected at least 3 parts split by │")
+	assert.NotContains(t, parts[0], testSelectionBG, "left outer border must not have selection bg: %q", line)
+	assert.NotContains(t, parts[len(parts)-1], testSelectionBG, "right outer border must not have selection bg: %q", line)
 
-	bgPrefix := "\x1b[48;2;51;51;51m"
+	innerPart := strings.Join(parts[1:len(parts)-1], "│")
 
-	lines := strings.SplitSeq(got, "\n")
-
-	for line := range lines {
-		plain := stripANSI(line)
-		if !strings.Contains(plain, "x") || !strings.Contains(plain, "y") || !strings.Contains(plain, "z") {
-			continue
-		}
-
-		parts := strings.Split(line, "│")
-		require.GreaterOrEqual(t, len(parts), 3, "Expected at least 3 parts split by │")
-
-		leftBorder := parts[0]
-		if strings.Contains(leftBorder, bgPrefix) {
-			t.Errorf("Left outer border should NOT have sel bg:\n%s", line)
-		}
-
-		rightBorder := parts[len(parts)-1]
-		if strings.Contains(rightBorder, bgPrefix) {
-			t.Errorf("Right outer border should NOT have sel bg:\n%s", line)
-		}
-
-		innerPart := strings.Join(parts[1:len(parts)-1], "│")
-
-		innerSeps := strings.Count(innerPart, "│")
-		if innerSeps > 0 {
-			innerBgCount := strings.Count(innerPart, bgPrefix)
-			assert.GreaterOrEqual(t, innerBgCount, innerSeps, "Inner separators should have sel bg")
-		}
-
-		break
+	innerSeps := strings.Count(innerPart, "│")
+	if innerSeps > 0 {
+		assert.GreaterOrEqual(t, strings.Count(innerPart, testSelectionBG), innerSeps, "inner separators should have sel bg")
 	}
+}
+
+const testSelectionBG = "\x1b[48;2;51;51;51m"
+
+func selectedTestRow(t *testing.T, cfg Config, cells ...string) string {
+	t.Helper()
+
+	cfg.SelectionBackground = style.Color("#333333")
+	tbl := New(cfg)
+	tbl.SetRows(strRows(cells))
+	tbl.Select(0)
+
+	for line := range strings.SplitSeq(renderTableText(tbl), "\n") {
+		plain := stripANSI(line)
+
+		found := true
+		for _, cell := range cells {
+			found = found && strings.Contains(plain, cell)
+		}
+
+		if found {
+			return line
+		}
+	}
+
+	t.Fatal("could not find selected data row")
+
+	return ""
 }
 
 func TestTable_HandleMouseClick_OutsideClickDoesNotDeselect(t *testing.T) {
@@ -628,18 +545,18 @@ func TestTable_SetRows_PreservesSelection(t *testing.T) {
 func TestTable_SetRows_PerRowCacheDiff(t *testing.T) {
 	t.Parallel()
 
-	tbl := New(Config{Width: 20, Border: style.NormalBorder(), Headers: strLines("A", "B")})
+	tbl := New(borderedTestConfig(20, "A", "B"))
 	tbl.SetRows(strRows([]string{"a", "b"}, []string{"c", "d"}, []string{"e", "f"}))
 
-	result1 := buffer.LinesBufToStringForTests(tbl.Render())
+	result1 := renderTableText(tbl)
 
 	tbl.SetRows(strRows([]string{"a", "b"}, []string{"c", "d"}, []string{"e", "f"}))
-	result2 := buffer.LinesBufToStringForTests(tbl.Render())
+	result2 := renderTableText(tbl)
 
 	assert.Equal(t, result1, result2, "Same data should produce same output")
 
 	tbl.SetRows(strRows([]string{"a", "b"}, []string{"CHANGED", "d"}, []string{"e", "f"}))
-	result3 := buffer.LinesBufToStringForTests(tbl.Render())
+	result3 := renderTableText(tbl)
 
 	assert.Contains(t, result3, "CHANGED", "Changed row should appear in output")
 }
@@ -647,12 +564,12 @@ func TestTable_SetRows_PerRowCacheDiff(t *testing.T) {
 func TestTable_SetRows_RowCountChange_FullRebuild(t *testing.T) {
 	t.Parallel()
 
-	tbl := New(Config{Width: 20, Border: style.NormalBorder(), Headers: strLines("A")})
+	tbl := New(borderedTestConfig(20, "A"))
 	tbl.SetRows(strRows([]string{"a"}, []string{"b"}))
-	_ = buffer.LinesBufToStringForTests(tbl.Render())
+	_ = renderTableText(tbl)
 
 	tbl.SetRows(strRows([]string{"a"}, []string{"b"}, []string{"c"}))
-	result := buffer.LinesBufToStringForTests(tbl.Render())
+	result := renderTableText(tbl)
 
 	assert.Contains(t, result, "c", "Full rebuild should include new row data")
 }
@@ -660,18 +577,15 @@ func TestTable_SetRows_RowCountChange_FullRebuild(t *testing.T) {
 func TestTable_SetRows_ColWidthChange_InvalidatesAllRows(t *testing.T) {
 	t.Parallel()
 
-	tbl := New(Config{
-		Width:        20,
-		Border:       style.NormalBorder(),
-		Headers:      strLines("A", "B"),
-		ColumnStyles: []style.Style{{}, {}},
-	})
+	cfg := borderedTestConfig(20, "A", "B")
+	cfg.ColumnStyles = []style.Style{{}, {}}
+	tbl := New(cfg)
 
 	tbl.SetRows(strRows([]string{"WWWWWWWWWW", "x"}, []string{"y", "z"}))
-	_ = buffer.LinesBufToStringForTests(tbl.Render())
+	_ = renderTableText(tbl)
 
 	tbl.SetRows(strRows([]string{"a", "x"}, []string{"y", "z"}))
-	result := buffer.LinesBufToStringForTests(tbl.Render())
+	result := renderTableText(tbl)
 
 	visible := stripANSI(result)
 	lines := strings.SplitSeq(visible, "\n")

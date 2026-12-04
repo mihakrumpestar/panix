@@ -62,6 +62,19 @@ func syncTestContent(t *testing.T, mdl *Viewport, content *buffer.LinesBuf, widt
 	require.NoError(t, mdl.SyncBuf(content, width, height))
 }
 
+func testScrollbar() Option {
+	return WithScrollbar("█", "│", style.Color(""), style.Color(""))
+}
+
+func testViewport(tb testing.TB, width, height int, content *buffer.LinesBuf, options ...Option) Viewport {
+	tb.Helper()
+
+	vp := New(append([]Option{WithWidth(width), WithHeight(height)}, options...)...)
+	setTestContent(tb, &vp, content)
+
+	return vp
+}
+
 func TestNew(t *testing.T) {
 	t.Parallel()
 
@@ -73,8 +86,7 @@ func TestNew(t *testing.T) {
 func TestSetContentBuf(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(10))
-	setTestContent(t, &mdl, strLines("a", "b", "c"))
+	mdl := testViewport(t, 80, 10, strLines("a", "b", "c"))
 
 	assert.Equal(t, 3, mdl.TotalLineCount())
 
@@ -89,8 +101,7 @@ func TestSetContentBuf(t *testing.T) {
 func TestSetContentBufKeepsScroll(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
+	mdl := testViewport(t, 80, 3, strLines("l1", "l2", "l3", "l4", "l5"))
 	mdl.SetYOffset(2)
 
 	setTestContent(t, &mdl, strLines("a", "b", "c", "d", "e"))
@@ -103,8 +114,7 @@ func TestSetContentBufKeepsScroll(t *testing.T) {
 func TestView(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("line1", "line2", "line3", "line4", "line5"))
+	mdl := testViewport(t, 80, 3, strLines("line1", "line2", "line3", "line4", "line5"))
 	view := buffer.LinesBufToStringForTests(mdl.Render())
 
 	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
@@ -115,8 +125,7 @@ func TestView(t *testing.T) {
 func TestViewPaddedToWidth(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(20), WithHeight(3))
-	setTestContent(t, &mdl, strLines("short", "a bit longer line", "x"))
+	mdl := testViewport(t, 20, 3, strLines("short", "a bit longer line", "x"))
 	view := buffer.LinesBufToStringForTests(mdl.Render())
 
 	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
@@ -128,8 +137,7 @@ func TestViewPaddedToWidth(t *testing.T) {
 func TestViewHeightChanges(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
+	mdl := testViewport(t, 80, 3, strLines("l1", "l2", "l3", "l4", "l5"))
 
 	view := buffer.LinesBufToStringForTests(mdl.Render())
 	assert.Equal(t, 2, strings.Count(view, "\n"), "height 3 should have 2 newlines (3 lines)")
@@ -148,8 +156,7 @@ func TestViewHeightChanges(t *testing.T) {
 func TestScrollPercent(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("line1", "line2", "line3", "line4", "line5"))
+	mdl := testViewport(t, 80, 3, strLines("line1", "line2", "line3", "line4", "line5"))
 
 	assert.InDelta(t, float64(0), mdl.ScrollPercent(), 0.001, "ScrollPercent at top")
 
@@ -289,8 +296,7 @@ func TestSetWidthPreservesContent(t *testing.T) {
 func TestSetWidthResetsScrollIfNeeded(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
+	mdl := testViewport(t, 80, 3, strLines("l1", "l2", "l3", "l4", "l5"))
 	mdl.SetYOffset(2)
 
 	setTestContent(t, &mdl, strLines("a", "b", "c", "d", "e"))
@@ -301,8 +307,7 @@ func TestSetWidthResetsScrollIfNeeded(t *testing.T) {
 func TestViewAtBottomWithResize(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
+	mdl := testViewport(t, 80, 3, strLines("l1", "l2", "l3", "l4", "l5"))
 	mdl.GotoBottom()
 
 	mdl.SetHeight(10)
@@ -788,12 +793,32 @@ func stripScrollbar(line string) string {
 func TestBorderBasic(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(6), WithHeight(3), WithBorder(style.Color("")))
-	setTestContent(t, &mdl, strLines("AB"))
+	mdl := testViewport(t, 6, 3, strLines("AB"), WithBorder(style.Color("")))
 	view := buffer.LinesBufToStringForTests(mdl.Render())
 
 	expected := "╭────╮\n│AB  │\n╰────╯"
 	assert.Equal(t, expected, view, "bordered view")
+}
+
+func TestEmptyMainViewportRows(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		opts []Option
+		want string
+	}{
+		{"unbordered", nil, "      \n      \n      \n      "},
+		{"bordered", []Option{WithBorder("")}, "╭────╮\n│    │\n│    │\n╰────╯"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := append([]Option{WithWidth(6), WithHeight(4), WithMain(), testScrollbar(), WithScrollbarReserve()}, tt.opts...)
+			vp := New(opts...)
+			assert.Equal(t, tt.want, buffer.LinesBufToStringForTests(vp.Render()))
+		})
+	}
 }
 
 func TestBorderOutputSize(t *testing.T) {
@@ -801,8 +826,7 @@ func TestBorderOutputSize(t *testing.T) {
 
 	width := 10
 	height := 4
-	mdl := New(WithWidth(width), WithHeight(height), WithBorder(style.Color("")))
-	setTestContent(t, &mdl, strLines("line1", "line2"))
+	mdl := testViewport(t, width, height, strLines("line1", "line2"), WithBorder(""))
 	view := buffer.LinesBufToStringForTests(mdl.Render())
 
 	lines := strings.Split(view, "\n")
@@ -818,8 +842,7 @@ func TestBorderWithOverflowAndScrollbar(t *testing.T) {
 
 	width := 12
 	height := 5
-	mdl := New(WithWidth(width), WithHeight(height), WithBorder(style.Color("")), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("a", "b", "c", "d", "e", "f", "g", "h"))
+	mdl := testViewport(t, width, height, strLines("a", "b", "c", "d", "e", "f", "g", "h"), WithBorder(""), testScrollbar())
 	view := buffer.LinesBufToStringForTests(mdl.Render())
 
 	lines := strings.Split(view, "\n")
@@ -1516,12 +1539,7 @@ func TestSyncAutoScrollToBottom(t *testing.T) {
 func TestSyncAutoHeightHoldsShrinkUntilAllowed(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(
-		WithWidth(20),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-		WithMaxHeight(5),
-		WithBorder(style.Color("")),
-	)
+	mdl := autoHeightViewport()
 
 	syncTestContent(t, &mdl, strLines("line1", "line2", "line3"), 20, 0)
 	assert.Equal(t, 5, mdl.Height(), "3 content lines + border")
@@ -1540,12 +1558,7 @@ func TestSyncAutoHeightHoldsShrinkUntilAllowed(t *testing.T) {
 func TestSyncAutoHeightPendingShrinkCancelledOnGrowth(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(
-		WithWidth(20),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-		WithMaxHeight(5),
-		WithBorder(style.Color("")),
-	)
+	mdl := autoHeightViewport()
 
 	syncTestContent(t, &mdl, strLines("line1", "line2", "line3"), 20, 0)
 	syncTestContent(t, &mdl, strLines("line1"), 20, 0)
@@ -1559,12 +1572,7 @@ func TestSyncAutoHeightPendingShrinkCancelledOnGrowth(t *testing.T) {
 func TestSyncExplicitHeightReleasesAutoHold(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(
-		WithWidth(20),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-		WithMaxHeight(5),
-		WithBorder(style.Color("")),
-	)
+	mdl := autoHeightViewport()
 
 	syncTestContent(t, &mdl, strLines("line1", "line2", "line3"), 20, 0)
 	syncTestContent(t, &mdl, strLines("line1"), 20, 0)
@@ -1575,6 +1583,10 @@ func TestSyncExplicitHeightReleasesAutoHold(t *testing.T) {
 
 	syncTestContent(t, &mdl, strLines("line1"), 20, 0)
 	assert.Equal(t, 3, mdl.Height(), "auto height starts fresh after an explicit size")
+}
+
+func autoHeightViewport() Viewport {
+	return New(WithWidth(20), testScrollbar(), WithMaxHeight(5), WithBorder(""))
 }
 
 func TestSyncMainNoAutoScroll(t *testing.T) {
@@ -1600,10 +1612,8 @@ func TestSyncMainNoAutoScroll(t *testing.T) {
 	assert.Contains(t, string(mdl.Render().Line(1)), "updated line2")
 }
 
-func TestResizeWrappingPreservesLineWidth(t *testing.T) {
-	t.Parallel()
-
-	longContent := strLines(
+func activationLogLines() *buffer.LinesBuf {
+	return strLines(
 		"setting up /etc...",
 		"reloading user units for krumpy-miha...",
 		"restarting the following user units: nixos-activation.service",
@@ -1612,72 +1622,42 @@ func TestResizeWrappingPreservesLineWidth(t *testing.T) {
 		"restarting sysinit-reactivation.target",
 		"the following new units were started: NetworkManager-dispatcher.service",
 	)
-	defer longContent.Release()
+}
 
-	borderColor := style.Color("")
+func verifyViewportResize(t *testing.T, longContent *buffer.LinesBuf, startWidth, targetWidth int) {
+	t.Helper()
 
-	// Create viewport at wide width where content fits without wrapping.
-	mdl := New(
-		WithWidth(80),
-		WithHeight(15),
-		WithBorder(borderColor),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-	)
-
+	mdl := New(WithWidth(startWidth), WithHeight(15), WithBorder(""), testScrollbar())
 	require.NoError(t, mdl.SetContentBuf(longContent))
 	_ = mdl.Render()
 
-	// Resize to a narrower width that forces wrapping.
-	err := mdl.SyncBuf(longContent, 62, 15)
-	require.NoError(t, err)
+	require.NoError(t, mdl.SyncBuf(longContent, targetWidth, 15), "SyncBuf startW=%d targetW=%d", startWidth, targetWidth)
 
 	rendered := mdl.Render()
-
 	for i := range rendered.Len() {
-		line := rendered.Line(i)
-		cw := style.CellWidth(line)
-		assert.Equal(t, 62, cw, "line %d width after resize: got %d, want 62", i, cw)
+		assert.Equal(t, targetWidth, style.CellWidth(rendered.Line(i)), "startW=%d targetW=%d line %d", startWidth, targetWidth, i)
 	}
+}
+
+func TestResizeWrappingPreservesLineWidth(t *testing.T) {
+	t.Parallel()
+
+	longContent := activationLogLines()
+	defer longContent.Release()
+
+	verifyViewportResize(t, longContent, 80, 62)
 }
 
 func TestResizeWrappingSweep(t *testing.T) {
 	t.Parallel()
 
-	longContent := strLines(
-		"setting up /etc...",
-		"reloading user units for krumpy-miha...",
-		"restarting the following user units: nixos-activation.service",
-		"reloading user units for root...",
-		"restarting the following user units: nixos-activation.service",
-		"restarting sysinit-reactivation.target",
-		"the following new units were started: NetworkManager-dispatcher.service",
-	)
+	longContent := activationLogLines()
 	defer longContent.Release()
-
-	borderColor := style.Color("")
 
 	// Sweep: create at width startW, resize to targetW, verify all lines.
 	for _, startW := range []int{50, 60, 70, 80} {
 		for _, targetW := range []int{40, 50, 55, 60, 62, 65, 70, 75, 80} {
-			mdl := New(
-				WithWidth(startW),
-				WithHeight(15),
-				WithBorder(borderColor),
-				WithScrollbar("█", "│", style.Color(""), style.Color("")),
-			)
-
-			require.NoError(t, mdl.SetContentBuf(longContent))
-			_ = mdl.Render()
-
-			err := mdl.SyncBuf(longContent, targetW, 15)
-			require.NoError(t, err, "SyncBuf startW=%d targetW=%d", startW, targetW)
-
-			rendered := mdl.Render()
-			for i := range rendered.Len() {
-				line := rendered.Line(i)
-				cw := style.CellWidth(line)
-				assert.Equal(t, targetW, cw, "startW=%d targetW=%d line %d", startW, targetW, i)
-			}
+			verifyViewportResize(t, longContent, startW, targetW)
 		}
 	}
 }

@@ -1,85 +1,40 @@
 {
   "mode": "dark",
-  "header": {
-    "title": {
-      "fg": "#bb9af7",
-      "bold": true
-    }
+  "colors": {
+    "accent": "#bb9af7",
+    "success": "#9ece6a",
+    "warning": "#e0af68",
+    "error": "#f7768e",
+    "running": "#7dcfff",
+    "muted": "#a9b1d6",
+    "text": "#c0caf5",
+    "selection": "#2e3c64",
+    "phase": "#ff007c",
+    "subtle": "#565f89"
   },
-  "status": {
-    "ok": {
-      "fg": "#9ece6a"
-    },
-    "warning": {
-      "fg": "#e0af68"
-    },
-    "failed": {
-      "fg": "#f7768e"
-    },
-    "running": {
-      "fg": "#7dcfff"
-    },
-    "icons": {
-      "ok": "☑",
-      "failed": "☒",
-      "running": "↻"
-    }
-  },
-  "table": {
-    "border": {
-      "fg": "#a9b1d6"
-    },
-    "row": {
-      "fg": "#c0caf5"
-    },
-    "selection_highlight_background": {
-      "bg": "#2e3c64"
-    },
-    "selection_highlight_border": {
-      "bg": "#bb9af7"
-    }
-  },
-  "phase_status": {
-    "running": [
-      "#bb9af7",
-      "#7dcfff"
-    ],
-    "failed": [
-      "#f7768e",
-      "#ff007c"
-    ],
-    "done": [
-      "#9ece6a",
-      "#7dcfff"
-    ],
-    "default": [
-      "#a9b1d6",
-      "#565f89"
-    ],
-    "pill": {
-      "fg": "#c0caf5",
-      "bold": true,
-      "pad_x": 2
-    }
-  },
-  "chars": {
+  "glyphs": {
+    "status_ok": "☑",
+    "status_failed": "☒",
+    "status_running": "↻",
     "header_separator": "┃",
     "snapshot_icon": "📸",
     "error_icon": "⊗",
     "row_span_marker": "↪",
     "header_title_sep": "═",
-    "phase_arrow": "►"
+    "phase_arrow": "►",
+    "flake": "❅",
+    "installable": "▣",
+    "output_type": "🗂",
+    "machine": "",
+    "phase": "📋",
+    "command": "",
+    "error": "☠"
   },
   "border": {
     "table": "heavy",
     "overlay": "heavy",
     "viewport": "heavy",
     "notification": "double"
-  },
-  "tree": {
-    "enumerator": {
-      "fg": "#a9b1d6"
-    }
   },
   "spinner": {
     "frames": [
@@ -90,60 +45,9 @@
     ],
     "interval": "120ms"
   },
-  "footer": {
-    "help_key": {
-      "fg": "#c0caf5"
-    },
-    "help_desc": {
-      "fg": "#a9b1d6"
-    },
-    "help_separator": {
-      "fg": "#a9b1d6"
-    },
-    "help_selected_key": {
-      "fg": "#bb9af7",
-      "bold": true
-    },
-    "help_selected_desc": {
-      "fg": "#9ece6a"
-    }
+  "bold": {
+    "command": true,
+    "error": true
   },
-  "notification": {
-    "default_fg_color": "#565f89"
-  },
-  "flake": {
-    "color": "#e0af68",
-    "icon": "❅",
-    "bold": false
-  },
-  "installable": {
-    "color": "#e0af68",
-    "icon": "▣",
-    "bold": false
-  },
-  "output_type": {
-    "color": "#e0af68",
-    "icon": "🗂",
-    "bold": false
-  },
-  "machine": {
-    "color": "#7dcfff",
-    "icon": "",
-    "bold": false
-  },
-  "phase": {
-    "color": "#ff007c",
-    "icon": "📋",
-    "bold": false
-  },
-  "command": {
-    "color": "#bb9af7",
-    "icon": "",
-    "bold": true
-  },
-  "error": {
-    "color": "#f7768e",
-    "icon": "☠",
-    "bold": true
-  }
+  "pill_pad_x": 2
 }

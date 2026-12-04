@@ -18,9 +18,7 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
-	"github.com/mihakrumpestar/panix/pkg/tui/spinners"
 	"github.com/mihakrumpestar/panix/pkg/tui/tree"
-	"github.com/mihakrumpestar/panix/pkg/tui/viewports"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 )
 
@@ -44,7 +42,8 @@ func benchView(b *testing.B, flakesCount, configsCount, machinesN int) {
 	b.Helper()
 
 	conf := makeTestConfig(flakesCount, configsCount, machinesN)
-	buildLogs, viewportsInst, spinnersInst, cachedTree := setupRender(conf)
+	buildLogs, cachedTree := setupRender(conf)
+	viewportsInst, spinnersInst := buildLogs.viewports, buildLogs.spinners
 
 	b.ResetTimer()
 
@@ -59,7 +58,8 @@ func benchFull(b *testing.B, flakesCount, configsCount, machinesN int) {
 	b.Helper()
 
 	conf := makeTestConfig(flakesCount, configsCount, machinesN)
-	buildLogs, viewportsInst, spinnersInst, cachedTree := setupRender(conf)
+	buildLogs, cachedTree := setupRender(conf)
+	viewportsInst, spinnersInst := buildLogs.viewports, buildLogs.spinners
 
 	b.ResetTimer()
 
@@ -72,24 +72,14 @@ func benchFull(b *testing.B, flakesCount, configsCount, machinesN int) {
 	}
 }
 
-func setupRender(conf *config.Config) (
-	*BuildLogs, *viewports.Viewports, *spinners.Spinners, *tree.Node,
-) {
-	statsTbl := statstable.New(conf.Fleet, testTheme())
-	phaseFlow := phaseflow.New(conf.Fleet, testTheme(), conf.Phases)
-	buildLogs := New(conf, testTheme(), statsTbl, phaseFlow)
+func setupRender(conf *config.Config) (*BuildLogs, *tree.Node) {
+	scheme := testTheme()
+	buildLogs := buildLogsFixture(conf, scheme, 0)
+	buildLogs.statsTable = statstable.New(conf.Fleet, scheme)
+	buildLogs.phaseStatus = phaseflow.New(conf.Fleet, scheme, conf.Phases)
+	cachedTree := tree.NewTree(scheme.Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
 
-	tableS := testTheme().Table
-
-	viewportsInst := viewports.New(&viewports.Dimensions{Width: 200, Height: 80},
-		conf.Flags.Tui.CommandOutputMaxHeight, tableS.Border.Style,
-		tableS.SelectionHighlightBackground.Style, tableS.SelectionHighlightBorder.Style,
-	)
-	spinnersInst := spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-
-	cachedTree := tree.NewTree(testTheme().Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
-
-	return buildLogs, viewportsInst, spinnersInst, cachedTree
+	return buildLogs, cachedTree
 }
 
 func initPhaseXpaths(xp xpath.Xpath) map[phase.Phase]xpath.Xpath {
@@ -129,20 +119,8 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 
 			for machIdx := range machinesN {
 				machName := "m" + strconv.Itoa(machIdx)
-
-				var mach *machine.Machine
-
-				switch machIdx % 4 {
-				case 0:
-					mach = newTestMachine(allPhases, true)
-				case 1:
-					mach = newTestMachine(allPhases, false)
-				case 2:
-					mach = newTestMachineWithOutput(allPhases)
-				case 3:
-					mach = newTestMachineWithError(allPhases)
-				}
-
+				states := [...]testMachineState{machineRunning, machineFinished, machineWithOutput, machineFailed}
+				mach := newTestMachine(allPhases, states[machIdx%len(states)])
 				mach.Name = stringbyte.StringByte(machName)
 				mach.Xpath = xpath.New(flakeName, cfgName, machName)
 				mach.PhaseXpaths = initPhaseXpaths(mach.Xpath)
@@ -169,52 +147,16 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 	}
 }
 
-func newTestMachine(phases []phase.Phase, running bool) *machine.Machine {
-	mach := &machine.Machine{}
-	mach.Logs = logs.New()
-	mach.State = atomicpointer.New[machine.State]()
-	mach.MetaInspect = atomicpointer.New[machine.MetaInspect]()
+type testMachineState uint8
 
-	for _, phaseI := range phases {
-		phaseLog := mach.Logs.PhaseLogs.GetOrCreate(phaseI)
-		phaseLog.TimeAndState.StartTimer()
+const (
+	machineRunning testMachineState = iota
+	machineFinished
+	machineWithOutput
+	machineFailed
+)
 
-		if running {
-			continue
-		}
-
-		phaseLog.TimeAndState.EndTimerWithError(nil)
-
-		cmd := phaseLog.NewCommand(xpath.New("test"), describe(phaseI), "in progress...", "failed", []string{"nix", string(phaseI)}, 0)
-		cmd.TimeAndState.StartTimer()
-		cmd.TimeAndState.EndTimerWithError(nil)
-		cmd.Output.Write([]byte("done in 0.5s"))
-	}
-
-	return mach
-}
-
-func newTestMachineWithOutput(phases []phase.Phase) *machine.Machine {
-	mach := &machine.Machine{}
-	mach.Logs = logs.New()
-	mach.State = atomicpointer.New[machine.State]()
-	mach.MetaInspect = atomicpointer.New[machine.MetaInspect]()
-
-	for _, phaseI := range phases {
-		phaseLog := mach.Logs.PhaseLogs.GetOrCreate(phaseI)
-		phaseLog.TimeAndState.StartTimer()
-
-		cmd := phaseLog.NewCommand(xpath.New("test"), describe(phaseI), "in progress...", "failed", []string{"nix", string(phaseI)}, 0)
-		cmd.TimeAndState.StartTimer()
-		cmd.Output.Write([]byte("output line 1"))
-		cmd.Output.Write([]byte("output line 2"))
-		cmd.Output.Write([]byte("output line 3"))
-	}
-
-	return mach
-}
-
-func newTestMachineWithError(phases []phase.Phase) *machine.Machine {
+func newTestMachine(phases []phase.Phase, state testMachineState) *machine.Machine {
 	mach := &machine.Machine{}
 	mach.Logs = logs.New()
 	mach.State = atomicpointer.New[machine.State]()
@@ -223,14 +165,38 @@ func newTestMachineWithError(phases []phase.Phase) *machine.Machine {
 	for idx, phaseI := range phases {
 		phaseLog := mach.Logs.PhaseLogs.GetOrCreate(phaseI)
 		phaseLog.TimeAndState.StartTimer()
-		phaseLog.TimeAndState.EndTimerWithError(os.ErrNotExist)
+
+		if state == machineRunning {
+			continue
+		}
+
+		var phaseErr error
+		if state == machineFailed {
+			phaseErr = os.ErrNotExist
+		}
+
+		if state != machineWithOutput {
+			phaseLog.TimeAndState.EndTimerWithError(phaseErr)
+		}
 
 		cmd := phaseLog.NewCommand(xpath.New("test"), describe(phaseI), "in progress...", "failed", []string{"nix", string(phaseI)}, 0)
 		cmd.TimeAndState.StartTimer()
-		cmd.TimeAndState.EndTimerWithError(os.ErrNotExist)
 
-		if idx == 0 {
-			cmd.Output.Write([]byte("error: something went wrong"))
+		if state != machineWithOutput {
+			cmd.TimeAndState.EndTimerWithError(phaseErr)
+		}
+
+		switch state {
+		case machineFinished:
+			cmd.Output.WriteString("done in 0.5s")
+		case machineWithOutput:
+			cmd.Output.WriteString("output line 1")
+			cmd.Output.WriteString("output line 2")
+			cmd.Output.WriteString("output line 3")
+		case machineFailed:
+			if idx == 0 {
+				cmd.Output.WriteString("error: something went wrong")
+			}
 		}
 	}
 

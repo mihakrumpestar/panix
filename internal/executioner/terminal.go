@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"slices"
 
-	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
 )
@@ -16,14 +15,19 @@ var (
 
 const escByte = '\x1b'
 
-// terminalProcessor holds the cursor state for processing PTY output across
-// segments and reads. It avoids threading (cursorOnNewLine, cursorAtColZero)
-// as return values through a deep call chain.
+type terminalCursor uint8
+
+const (
+	cursorInLine terminalCursor = iota
+	cursorOnNewLine
+	cursorAtColZero
+)
+
+// terminalProcessor owns the cursor and partial escape sequence across reads.
 type terminalProcessor struct {
-	output          *buffer.LinesBufVer
-	cursorOnNewLine bool
-	cursorAtColZero bool
-	pending         []byte
+	output  *buffer.LinesBufVer
+	cursor  terminalCursor
+	pending []byte
 }
 
 // process handles a single read's worth of PTY output, splitting on \r and
@@ -37,16 +41,7 @@ type terminalProcessor struct {
 //   - \x1b[?25h/\x1b[?25l: show/hide cursor - stripped before processing
 //
 // SGR sequences (\x1b[...m) are preserved - they carry color/style info.
-//
-// A trailing \n means the cursor sits on a new empty line. Rather than
-// storing a spurious empty line, we set PendingNewline so the next read's
-// first content starts a fresh line instead of appending.
-//
-// A trailing \r (or \r followed by ANSI-only content with no visible chars
-// and no \n) means the cursor is at column 0 of the last line. The next
-// read's first content should overwrite that line. If no more output
-// comes, finalizeCommandLog removes the transient progress line.
-func (tp *terminalProcessor) process(buf []byte, exm *command.CommandLog) {
+func (tp *terminalProcessor) process(buf []byte) {
 	buf = tp.prependPending(buf)
 	buf = tp.stripPendingANSI(buf)
 	buf = style.SanitizeTerminalOutput(nil, buf)
@@ -57,11 +52,6 @@ func (tp *terminalProcessor) process(buf []byte, exm *command.CommandLog) {
 	}
 
 	endsWithNewline := buf[len(buf)-1] == '\n'
-	tp.cursorOnNewLine = exm.PendingNewline
-	tp.cursorAtColZero = exm.CarriageReturn
-	exm.PendingNewline = false
-	exm.CarriageReturn = false
-
 	segments := bytes.Split(buf, carriageReturn)
 	lastSeg := len(segments) - 1
 
@@ -70,7 +60,19 @@ func (tp *terminalProcessor) process(buf []byte, exm *command.CommandLog) {
 		tp.processSegment(applyBackspaces(seg), segIdx, isLast, endsWithNewline)
 	}
 
-	tp.setTrailingCursorState(exm, segments, lastSeg, endsWithNewline)
+	// Remember a trailing newline without emitting a spurious empty line.
+	// A trailing CR, including a CR followed only by ANSI, instead leaves
+	// a progress line to overwrite (but CRLF starts a fresh line).
+	tail := segments[lastSeg]
+	switch {
+	case endsWithNewline:
+		tp.cursor = cursorOnNewLine
+	case lastSeg > 0 && bytes.IndexByte(tail, '\n') < 0 && !style.HasVisibleContent(tail):
+		tp.cursor = cursorAtColZero
+	default:
+		tp.cursor = cursorInLine
+	}
+
 	tp.trimANSIOnlyTrailingLines()
 }
 
@@ -114,32 +116,6 @@ func expandTabs(buf []byte) []byte {
 	}
 
 	return bytes.ReplaceAll(buf, []byte("\t"), tabToSpaces)
-}
-
-// setTrailingCursorState sets CarriageReturn or PendingNewline on the command
-// log based on the last segment after \r splitting.
-//
-// CarriageReturn is set when the buffer ends with \r (or \r followed by
-// ANSI-only content with no \n), meaning the cursor sits at column 0 of a
-// transient progress line. The next read's first content should overwrite
-// that line; if no more output comes, finalizeCommandLog removes it.
-//
-// We check !HasVisibleContent instead of len==0 to also catch ANSI-only
-// trailing segments like \x1b[?25h (DEC private "show cursor"), which nix
-// emits between the last \r and the final output. The \n exclusion ensures
-// \r\n (cursor on a new line, not column 0) sets PendingNewline instead.
-func (tp *terminalProcessor) setTrailingCursorState(
-	exm *command.CommandLog,
-	segments [][]byte,
-	lastSeg int,
-	endsWithNewline bool,
-) {
-	lastSegData := segments[lastSeg]
-	if lastSeg > 0 && bytes.IndexByte(lastSegData, '\n') < 0 && !style.HasVisibleContent(lastSegData) {
-		exm.CarriageReturn = true
-	} else {
-		exm.PendingNewline = endsWithNewline
-	}
 }
 
 // trailingIncompleteANSI detects whether buf ends with an incomplete ANSI
@@ -254,14 +230,11 @@ func (tp *terminalProcessor) processNoNewlineSegment(seg []byte, segIdx int) {
 		return
 	}
 
-	if !style.HasVisibleContent(seg) {
-		tp.resetCursorFlags()
-
-		return
+	if style.HasVisibleContent(seg) {
+		tp.output.OverrideLastLine(seg)
 	}
 
-	tp.output.OverrideLastLine(seg)
-	tp.resetCursorFlags()
+	tp.cursor = cursorInLine
 }
 
 // processPreNewlineContent handles content before the first \n in a segment.
@@ -281,24 +254,19 @@ func (tp *terminalProcessor) processPreNewlineContent(preChunk []byte, segIdx, n
 // read. The cursor position from the previous read determines behavior:
 //   - cursorAtColZero: previous read ended with \r → overwrite last line
 //   - cursorOnNewLine: previous read ended with \n → start new line
-//   - neither:         cursor mid-line → append to current line
+//   - cursorInLine:    cursor mid-line → append to current line
 func (tp *terminalProcessor) writeFirstSegmentContent(data []byte) {
-	switch {
-	case tp.cursorAtColZero:
+	switch tp.cursor {
+	case cursorAtColZero:
 		if len(data) > 0 {
 			tp.output.OverrideLastLine(data)
 		}
 
-		tp.resetCursorFlags()
-	case tp.cursorOnNewLine:
-		if len(data) == 0 {
-			tp.output.Write(nil)
-		} else {
-			tp.output.Write(data)
-		}
-
-		tp.resetCursorFlags()
-	case !tp.cursorOnNewLine && !tp.cursorAtColZero:
+		tp.cursor = cursorInLine
+	case cursorOnNewLine:
+		tp.output.Write(data)
+		tp.cursor = cursorInLine
+	case cursorInLine:
 		appendLineContent(tp.output, data)
 	}
 }
@@ -309,10 +277,10 @@ func (tp *terminalProcessor) writeOverridePreChunk(preChunk []byte, nlIdx int) {
 	switch {
 	case nlIdx > 0:
 		tp.output.OverrideLastLine(preChunk)
-		tp.resetCursorFlags()
-	case nlIdx == 0 && (tp.cursorOnNewLine || tp.cursorAtColZero):
+		tp.cursor = cursorInLine
+	case nlIdx == 0 && tp.cursor != cursorInLine:
 		tp.output.Write(nil)
-		tp.resetCursorFlags()
+		tp.cursor = cursorInLine
 	}
 }
 
@@ -333,11 +301,6 @@ func (tp *terminalProcessor) processPostNewlines(data []byte, isLast, endsWithNe
 		tp.output.Write(data[:nlIdx])
 		data = data[nlIdx+1:]
 	}
-}
-
-func (tp *terminalProcessor) resetCursorFlags() {
-	tp.cursorOnNewLine = false
-	tp.cursorAtColZero = false
 }
 
 // trimANSIOnlyTrailingLines removes trailing lines that contain only ANSI
@@ -378,18 +341,14 @@ func appendLineContent(buf *buffer.LinesBufVer, data []byte) {
 	buf.OverrideLastLine(combined)
 }
 
-// finalizeCommandLog cleans up the command log after all PTY output has been
-// read. When CarriageReturn is true, the cursor was at column 0 of the last
-// line, meaning the line was a transient progress indicator (like nix copy's
-// "[1/614/615 copied]...") that would have been overwritten by the next
-// update. Since no more output is coming, remove it.
-func finalizeCommandLog(commandLog *command.CommandLog) {
-	if commandLog.CarriageReturn && commandLog.Output.Len() > 0 {
-		commandLog.Output.RemoveLastLine()
+// finish drops the transient progress line that would have been overwritten
+// by the next update.
+func (tp *terminalProcessor) finish() {
+	if tp.cursor == cursorAtColZero && tp.output.Len() > 0 {
+		tp.output.RemoveLastLine()
 	}
 
-	commandLog.CarriageReturn = false
-	commandLog.PendingNewline = false
+	tp.cursor = cursorInLine
 }
 
 // applyBackspaces simulates terminal backspace (\b) processing on a single

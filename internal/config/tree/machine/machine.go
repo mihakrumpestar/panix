@@ -213,39 +213,25 @@ func (m *Machine) MaybeBootstrappingPath(restOfPath string, bootstrapsNixOS bool
 }
 
 func (m *Machine) ValidateSecretsPaths() error {
-	var errs []string
-
-	for _, secret := range m.Secrets {
-		// Command-only sources have no local path to stat.
-		if secret.LocalPath == "" {
-			continue
-		}
-
-		_, err := os.Stat(secret.LocalPath)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: secrets local path does not exist: %s", m.Xpath, secret.LocalPath))
-		}
-	}
-
-	if len(errs) == 0 {
-		return nil
-	}
-
-	return errors.New(strings.Join(errs, "\n"))
+	return m.validateTransferSourcePaths(m.Secrets, "secrets")
 }
 
 func (m *Machine) ValidateBootstrapSecretsPaths() error {
+	return m.validateTransferSourcePaths(m.Bootstrap.DiskEncryptionKeys, "bootstrap disk encryption key")
+}
+
+func (m *Machine) validateTransferSourcePaths(sources []attributes.TransferSource, kind string) error {
 	var errs []string
 
-	for _, key := range m.Bootstrap.DiskEncryptionKeys {
+	for _, source := range sources {
 		// Command-only sources have no local path to stat.
-		if key.LocalPath == "" {
+		if source.LocalPath == "" {
 			continue
 		}
 
-		_, err := os.Stat(key.LocalPath)
+		_, err := os.Stat(source.LocalPath)
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: bootstrap disk encryption key local path does not exist: %s", m.Xpath, key.LocalPath))
+			errs = append(errs, fmt.Sprintf("%s: %s local path does not exist: %s", m.Xpath, kind, source.LocalPath))
 		}
 	}
 

@@ -264,38 +264,13 @@ func (b *LinesBuf) Append(buf []byte) {
 // AppendFrom bulk-copies all lines from src into b. Zero allocation when
 // destination has enough capacity; single allocation on growth. No temp slices.
 func (b *LinesBuf) AppendFrom(src *LinesBuf) {
-	if src == nil {
-		return
-	}
-
-	length := len(src.indexes)
+	length := src.Len()
 	if length == 0 {
 		return
 	}
 
-	baseIdx := len(b.buf)
-	b.buf = append(b.buf, src.buf...)
-
-	oldLen := len(b.indexes)
-	newLen := oldLen + length
-
-	if newLen <= cap(b.indexes) {
-		b.indexes = b.indexes[:newLen]
-	} else {
-		newCap := cap(b.indexes) * 2
-		for newCap < newLen {
-			newCap *= 2
-		}
-
-		grown := make([]int, newLen, newCap)
-		copy(grown, b.indexes[:oldLen])
-		b.indexes = grown
-	}
-
-	dst := b.indexes[oldLen:]
-	for i, idx := range src.indexes {
-		dst[i] = baseIdx + idx
-	}
+	dst, base := b.appendLineData(src.buf, length)
+	copyLineOffsets(dst, src.indexes, base)
 }
 
 // WriteLine1 starts a new line from 1 part. Non-variadic, inlinable.
@@ -326,30 +301,9 @@ func (b *LinesBuf) WriteLine3(p1, p2, p3 []byte) {
 // One bulk append for data, one slice extension for indexes, zero per-line
 // overhead.
 func (b *LinesBuf) WritePaddedView(data []byte, offsets []int, start, end int) {
-	base := len(b.buf)
-	b.buf = append(b.buf, data[offsets[start]:offsets[end]]...)
-
-	length := end - start
-	oldLen := len(b.indexes)
-	newLen := oldLen + length
-
-	if newLen <= cap(b.indexes) {
-		b.indexes = b.indexes[:newLen]
-	} else {
-		newCap := cap(b.indexes) * 2
-		for newCap < newLen {
-			newCap *= 2
-		}
-
-		grown := make([]int, newLen, newCap)
-		copy(grown, b.indexes[:oldLen])
-		b.indexes = grown
-	}
-
-	baseOffset := base - offsets[start]
-	for i := range length {
-		b.indexes[oldLen+i] = baseOffset + offsets[start+i]
-	}
+	first := offsets[start]
+	dst, base := b.appendLineData(data[first:offsets[end]], end-start)
+	copyLineOffsets(dst, offsets[start:end], base-first)
 }
 
 // CopyFrom copies all data from src into b, reusing b's capacity when possible.
@@ -399,4 +353,52 @@ func (b *LinesBuf) WriteLineInt(prefix []byte, val int, suffix []byte) {
 	b.buf = append(b.buf, prefix...)
 	b.buf = AppendInt(b.buf, val)
 	b.buf = append(b.buf, suffix...)
+}
+
+func (b *LinesBuf) appendLineData(data []byte, count int) ([]int, int) {
+	base := len(b.buf)
+	b.buf = append(b.buf, data...)
+
+	oldLen := len(b.indexes)
+	newLen := oldLen + count
+
+	if newLen <= cap(b.indexes) {
+		b.indexes = b.indexes[:newLen]
+	} else {
+		newCap := cap(b.indexes) * 2
+		for newCap < newLen {
+			newCap *= 2
+		}
+
+		grown := make([]int, newLen, newCap)
+		copy(grown, b.indexes[:oldLen])
+		b.indexes = grown
+	}
+
+	return b.indexes[oldLen:], base
+}
+
+func copyLineOffsets(dst, src []int, base int) {
+	for i, idx := range src {
+		dst[i] = base + idx
+	}
+}
+
+// joinedLines copies the lines with newline separators, not a trailing newline.
+func (b *LinesBuf) joinedLines() []byte {
+	count := b.Len()
+	if count == 0 {
+		return nil
+	}
+
+	out := make([]byte, 0, len(b.buf)+count-1)
+	for i := range count {
+		if i > 0 {
+			out = append(out, '\n')
+		}
+
+		out = append(out, b.Line(i)...)
+	}
+
+	return out
 }

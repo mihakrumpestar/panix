@@ -63,9 +63,8 @@ var benchPrevLines = func() [][]byte {
 	lines := make([][]byte, benchNumLines)
 	for i := range lines {
 		src := benchLineData[i%len(benchLineData)]
-		cp := make([]byte, len(src))
-		copy(cp, src)
-		lines[i] = cp
+		lines[i] = make([]byte, len(src))
+		copy(lines[i], src)
 	}
 
 	for i := 4; i < len(lines); i += 5 {
@@ -240,6 +239,10 @@ type contiguousRefBuffer struct {
 	refs []lineRef
 }
 
+func benchContiguousRef() contiguousRefBuffer {
+	return contiguousRefBuffer{data: make([]byte, 0, 16*1024), refs: make([]lineRef, 0, benchNumLines)}
+}
+
 //nolint:gosec // benchmark code, sizes are controlled
 func (a *contiguousRefBuffer) WriteLine(line []byte) {
 	off := uint32(len(a.data))
@@ -273,10 +276,9 @@ func (a *contiguousRefBuffer) Diff(old benchBuffer) []int {
 
 var contiguousRefPool = sync.Pool{
 	New: func() any {
-		return &contiguousRefBuffer{
-			data: make([]byte, 0, 16*1024),
-			refs: make([]lineRef, 0, benchNumLines),
-		}
+		buf := benchContiguousRef()
+
+		return &buf
 	},
 }
 
@@ -859,7 +861,9 @@ var bufTypes = []bufType{
 	{
 		name: "ContiguousRef",
 		new: func() benchBuffer {
-			return &contiguousRefBuffer{data: make([]byte, 0, 16*1024), refs: make([]lineRef, 0, benchNumLines)}
+			buf := benchContiguousRef()
+
+			return &buf
 		},
 	},
 	/*
@@ -986,30 +990,19 @@ var bufTypes = []bufType{
 	{
 		name: "AtomicContiguousRef",
 		new: func() benchBuffer {
-			return &atomicContiguousRef{buf: contiguousRefBuffer{data: make([]byte, 0, 16*1024), refs: make([]lineRef, 0, benchNumLines)}}
+			return &atomicContiguousRef{buf: benchContiguousRef()}
 		},
 	},
 	{
 		name: "OptMutexRef_Unsafe",
 		new: func() benchBuffer {
-			return &optionalMutexContiguousRef{
-				buf: contiguousRefBuffer{
-					data: make([]byte, 0, 16*1024),
-					refs: make([]lineRef, 0, benchNumLines),
-				},
-			}
+			return &optionalMutexContiguousRef{buf: benchContiguousRef()}
 		},
 	},
 	{
 		name: "OptMutexRef_Safe",
 		new: func() benchBuffer {
-			return &optionalMutexContiguousRef{
-				buf: contiguousRefBuffer{
-					data: make([]byte, 0, 16*1024),
-					refs: make([]lineRef, 0, benchNumLines),
-				},
-				threadSafe: true,
-			}
+			return &optionalMutexContiguousRef{buf: benchContiguousRef(), threadSafe: true}
 		},
 	},
 	{
@@ -1033,12 +1026,7 @@ var bufTypes = []bufType{
 	{
 		name: "DoubleBufRef",
 		new: func() benchBuffer {
-			return &doubleBufRef{
-				bufs: [2]contiguousRefBuffer{
-					{data: make([]byte, 0, 16*1024), refs: make([]lineRef, 0, benchNumLines)},
-					{data: make([]byte, 0, 16*1024), refs: make([]lineRef, 0, benchNumLines)},
-				},
-			}
+			return &doubleBufRef{bufs: [2]contiguousRefBuffer{benchContiguousRef(), benchContiguousRef()}}
 		},
 	},
 	{
@@ -1061,15 +1049,23 @@ var bufTypes = []bufType{
 	},
 }
 
-// ─── Helpers for old-frame data ─────────────────────────────────────────────
+// ─── Helpers for benchmark setup ─────────────────────────────────────────────
 
-func makeOldBuffer(benchType *bufType) benchBuffer {
+func makeFilledBuffer(benchType *bufType, write func(benchBuffer)) benchBuffer {
 	buf := benchType.new()
+	write(buf)
+
+	return buf
+}
+
+func writeOldLines(buf benchBuffer) {
 	for i := range benchNumLines {
 		buf.WriteLine(benchPrevLines[i])
 	}
+}
 
-	return buf
+func writeMinimalLine(buf benchBuffer) {
+	buf.WriteLine(minimalLine)
 }
 
 func putPool(benchType *bufType, buf benchBuffer) {
@@ -1095,10 +1091,8 @@ func benchWriteLine(b *testing.B, benchType *bufType) {
 func benchDiffLines(b *testing.B, benchType *bufType) {
 	b.Helper()
 
-	newBuf := benchType.new()
-	writeAllLines(newBuf)
-
-	oldBuf := makeOldBuffer(benchType)
+	newBuf := makeFilledBuffer(benchType, writeAllLines)
+	oldBuf := makeFilledBuffer(benchType, writeOldLines)
 
 	for b.Loop() {
 		newBuf.Diff(oldBuf)
@@ -1112,7 +1106,7 @@ func benchWriteAndDiff(b *testing.B, benchType *bufType) {
 	b.Helper()
 
 	buf := benchType.new()
-	oldBuf := makeOldBuffer(benchType)
+	oldBuf := makeFilledBuffer(benchType, writeOldLines)
 
 	for b.Loop() {
 		buf.Reset()
@@ -1127,8 +1121,7 @@ func benchWriteAndDiff(b *testing.B, benchType *bufType) {
 func benchReset(b *testing.B, benchType *bufType) {
 	b.Helper()
 
-	buf := benchType.new()
-	writeAllLines(buf)
+	buf := makeFilledBuffer(benchType, writeAllLines)
 
 	for b.Loop() {
 		buf.Reset()
@@ -1141,8 +1134,7 @@ func benchReset(b *testing.B, benchType *bufType) {
 func benchOverrideLastLine(b *testing.B, benchType *bufType) {
 	b.Helper()
 
-	buf := benchType.new()
-	writeAllLines(buf)
+	buf := makeFilledBuffer(benchType, writeAllLines)
 
 	overrideLine := benchLineData[3]
 
@@ -1157,7 +1149,7 @@ func benchWriteOverrideDiff(b *testing.B, benchType *bufType) {
 	b.Helper()
 
 	buf := benchType.new()
-	oldBuf := makeOldBuffer(benchType)
+	oldBuf := makeFilledBuffer(benchType, writeOldLines)
 	overrideLine := benchLineData[3]
 
 	for b.Loop() {
@@ -1203,11 +1195,8 @@ func benchMinimalWriteLine(b *testing.B, benchType *bufType) {
 func benchMinimalDiffLines(b *testing.B, benchType *bufType) {
 	b.Helper()
 
-	newBuf := benchType.new()
-	newBuf.WriteLine(minimalLine)
-
-	oldBuf := benchType.new()
-	oldBuf.WriteLine(minimalLine)
+	newBuf := makeFilledBuffer(benchType, writeMinimalLine)
+	oldBuf := makeFilledBuffer(benchType, writeMinimalLine)
 
 	for b.Loop() {
 		newBuf.Diff(oldBuf)
@@ -1221,8 +1210,7 @@ func benchMinimalWriteAndDiff(b *testing.B, benchType *bufType) {
 	b.Helper()
 
 	buf := benchType.new()
-	oldBuf := benchType.new()
-	oldBuf.WriteLine(minimalLine)
+	oldBuf := makeFilledBuffer(benchType, writeMinimalLine)
 
 	for b.Loop() {
 		buf.Reset()
@@ -1237,8 +1225,7 @@ func benchMinimalWriteAndDiff(b *testing.B, benchType *bufType) {
 func benchMinimalReset(b *testing.B, benchType *bufType) {
 	b.Helper()
 
-	buf := benchType.new()
-	buf.WriteLine(minimalLine)
+	buf := makeFilledBuffer(benchType, writeMinimalLine)
 
 	for b.Loop() {
 		buf.Reset()
@@ -1251,8 +1238,7 @@ func benchMinimalReset(b *testing.B, benchType *bufType) {
 func benchMinimalOverrideLastLine(b *testing.B, benchType *bufType) {
 	b.Helper()
 
-	buf := benchType.new()
-	buf.WriteLine(minimalLine)
+	buf := makeFilledBuffer(benchType, writeMinimalLine)
 
 	for b.Loop() {
 		buf.OverrideLastLine(minimalLine)
@@ -1265,8 +1251,7 @@ func benchMinimalWriteOverrideDiff(b *testing.B, benchType *bufType) {
 	b.Helper()
 
 	buf := benchType.new()
-	oldBuf := benchType.new()
-	oldBuf.WriteLine(minimalLine)
+	oldBuf := makeFilledBuffer(benchType, writeMinimalLine)
 
 	for b.Loop() {
 		buf.Reset()

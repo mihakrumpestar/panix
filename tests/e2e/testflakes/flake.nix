@@ -186,80 +186,48 @@
       systemManagerConfig = system-manager.lib.makeSystemConfig {
         modules = [ ./system-manager-config.nix ];
       };
+
+      mkGuestSystem =
+        configuration: extraModules:
+        lib.nixosSystem {
+          inherit system;
+          modules = [
+            disko.nixosModules.disko
+            configuration
+            authorizedKeysModule
+          ]
+          ++ extraModules;
+        };
+
+      mkHome =
+        username: homeDirectory:
+        home-manager.lib.homeManagerConfiguration {
+          inherit pkgs;
+          modules = [
+            {
+              home = {
+                inherit username homeDirectory;
+                stateVersion = lib.trivial.release;
+                file.".panix-home-test-marker".text = "panix-e2e-test-pass";
+              };
+            }
+          ];
+        };
     in
     {
-      nixosConfigurations.test-vm = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          disko.nixosModules.disko
-          ./configuration.nix
-          authorizedKeysModule
-        ];
-      };
+      nixosConfigurations.test-vm = mkGuestSystem ./configuration.nix [ ];
 
-      # Dedicated configuration for the kexec-bootstrapped machine: it
-      # imports the generated hardware config, so a missing generation step
-      # fails the disko build right after kexec.
-      nixosConfigurations.test-vm-kexec = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          disko.nixosModules.disko
-          ./configuration.nix
-          authorizedKeysModule
-          generatedHardwareConfigModule
-        ];
-      };
+      # The disko build fails if bootstrap has not generated this module after kexec.
+      nixosConfigurations.test-vm-kexec = mkGuestSystem ./configuration.nix [
+        generatedHardwareConfigModule
+      ];
+      nixosConfigurations.test-vm-remote = mkGuestSystem ./configuration.nix [ substitutersModule ];
 
-      nixosConfigurations.test-vm-remote = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          disko.nixosModules.disko
-          ./configuration.nix
-          authorizedKeysModule
-          substitutersModule
-        ];
-      };
+      # Activation always fails after the profile switch, to exercise auto-rollback.
+      nixosConfigurations.test-vm-failing = mkGuestSystem ./configuration-failing.nix [ ];
 
-      # Dedicated NixOS config whose activation ALWAYS fails (after the profile
-      # switch). Used by the e2e auto-rollback test to deterministically
-      # trigger an activation failure without a runtime flag file or a fresh
-      # re-evaluation of configuration.nix.
-      nixosConfigurations.test-vm-failing = nixpkgs.lib.nixosSystem {
-        inherit system;
-        modules = [
-          disko.nixosModules.disko
-          ./configuration-failing.nix
-          authorizedKeysModule
-        ];
-      };
-
-      homeConfigurations.test-home = home-manager.lib.homeManagerConfiguration {
-        inherit pkgs;
-        modules = [
-          {
-            home = {
-              username = "root";
-              homeDirectory = "/root";
-              stateVersion = lib.trivial.release;
-              file.".panix-home-test-marker".text = "panix-e2e-test-pass";
-            };
-          }
-        ];
-      };
-
-      homeConfigurations.test-home-alice = home-manager.lib.homeManagerConfiguration {
-        inherit pkgs;
-        modules = [
-          {
-            home = {
-              username = "alice";
-              homeDirectory = "/home/alice";
-              stateVersion = lib.trivial.release;
-              file.".panix-home-test-marker".text = "panix-e2e-test-pass";
-            };
-          }
-        ];
-      };
+      homeConfigurations.test-home = mkHome "root" "/root";
+      homeConfigurations.test-home-alice = mkHome "alice" "/home/alice";
 
       # system-manager config for non-NixOS Linux (the Debian VMs).
       # Manages system-level packages and /etc files via systemd.

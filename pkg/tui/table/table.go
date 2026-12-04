@@ -457,16 +457,7 @@ func (t *Table) syncRowCache(colWidths []int, hasBorder bool) {
 
 	// Detect column width changes: even if cell data is unchanged,
 	// different colWidths means every row renders differently.
-	colWidthsChanged := len(t.rowCacheColWidths) != len(colWidths)
-	if !colWidthsChanged {
-		for i := range colWidths {
-			if t.rowCacheColWidths[i] != colWidths[i] {
-				colWidthsChanged = true
-
-				break
-			}
-		}
-	}
+	colWidthsChanged := !slices.Equal(t.rowCacheColWidths, colWidths)
 
 	// Full rebuild: structural change, row count change, or column
 	// width change.
@@ -484,12 +475,11 @@ func (t *Table) syncRowCache(colWidths []int, hasBorder bool) {
 
 		copy(t.rowCacheColWidths, colWidths)
 		t.structuralChange = false
-
-		return
+	} else {
+		t.incrementalRowCacheUpdate(colWidths, selChanged, hasBorder)
 	}
 
-	// Incremental: re-render only dirty rows.
-	t.incrementalRowCacheUpdate(colWidths, selChanged, hasBorder)
+	t.rowCacheSel = t.selectedIndex
 }
 
 func (t *Table) fullRowCacheRebuild(colWidths []int, numRows int, hasBorder bool) {
@@ -502,21 +492,8 @@ func (t *Table) fullRowCacheRebuild(colWidths []int, numRows int, hasBorder bool
 	}
 
 	for rowIdx, row := range t.rows {
-		t.buildRow(row, colWidths, rowIdx, hasBorder)
-
-		rowBytes := t.rowBuf.Bytes()
-
-		if cap(t.rowCacheBytes[rowIdx]) < len(rowBytes) {
-			t.rowCacheBytes[rowIdx] = make([]byte, len(rowBytes))
-		} else {
-			t.rowCacheBytes[rowIdx] = t.rowCacheBytes[rowIdx][:len(rowBytes)]
-		}
-
-		copy(t.rowCacheBytes[rowIdx], rowBytes)
-		t.rowCacheData[rowIdx] = row
+		t.cacheRow(rowIdx, row, colWidths, hasBorder)
 	}
-
-	t.rowCacheSel = t.selectedIndex
 }
 
 func (t *Table) incrementalRowCacheUpdate(colWidths []int, selChanged bool, hasBorder bool) {
@@ -528,22 +505,26 @@ func (t *Table) incrementalRowCacheUpdate(colWidths []int, selChanged bool, hasB
 		}
 
 		if dirty {
-			t.buildRow(row, colWidths, rowIdx, hasBorder)
-
-			rowBytes := t.rowBuf.Bytes()
-
-			if cap(t.rowCacheBytes[rowIdx]) < len(rowBytes) {
-				t.rowCacheBytes[rowIdx] = make([]byte, len(rowBytes))
-			} else {
-				t.rowCacheBytes[rowIdx] = t.rowCacheBytes[rowIdx][:len(rowBytes)]
-			}
-
-			copy(t.rowCacheBytes[rowIdx], rowBytes)
-			t.rowCacheData[rowIdx] = row
+			t.cacheRow(rowIdx, row, colWidths, hasBorder)
 		}
 	}
+}
 
-	t.rowCacheSel = t.selectedIndex
+func (t *Table) cacheRow(rowIdx int, row [][]byte, colWidths []int, hasBorder bool) {
+	t.buildRow(row, colWidths, rowIdx, hasBorder)
+
+	rendered := t.rowBuf.Bytes()
+
+	dst := t.rowCacheBytes[rowIdx]
+	if cap(dst) < len(rendered) {
+		dst = make([]byte, len(rendered))
+	} else {
+		dst = dst[:len(rendered)]
+	}
+
+	copy(dst, rendered)
+	t.rowCacheBytes[rowIdx] = dst
+	t.rowCacheData[rowIdx] = row
 }
 
 // buildRow renders a single row into t.rowBuf.

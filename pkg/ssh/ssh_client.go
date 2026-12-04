@@ -113,42 +113,13 @@ func (sC *SSHClient) MaybeSSHCommandArguments() []string {
 		}
 	}
 
-	// OpenSSH honours the first value for an option, so user flags must come
-	// before panix's own -o options to let users tighten them.
-	sshArgs = append(sshArgs, sC.ExtraFlags...)
-
-	if !sC.hostnameIsAlias && sC.IdentityFile != "" {
-		sshArgs = append(sshArgs, "-o", "IdentitiesOnly=yes")
-	}
-
-	sshArgs = append(sshArgs, sC.controlMasterArgs()...)
-	sshArgs = append(sshArgs, sC.hostKeySSHArgs()...)
-
-	return sshArgs
+	return sC.appendSSHOptions(sshArgs)
 }
 
 // MaybeNixSSHOpts returns NIX_SSHOPTS environment variable entries for nix commands.
-// Only includes host key verification settings and extra flags; identity files, ports,
-// and usernames are handled via nix store URL params (NixStoreURL) or SSH config.
+// Identity files, ports, and usernames are handled via NixStoreURL or SSH config.
 func (sC SSHClient) MaybeNixSSHOpts() []string {
-	var sshArgs []string
-
-	// OpenSSH honours the first value for an option, so user flags must come
-	// before panix's own -o options to let users tighten them.
-	sshArgs = append(sshArgs, sC.ExtraFlags...)
-
-	if !sC.hostnameIsAlias && sC.IdentityFile != "" {
-		sshArgs = append(sshArgs, "-o", "IdentitiesOnly=yes")
-	}
-
-	sshArgs = append(sshArgs, sC.controlMasterArgs()...)
-	sshArgs = append(sshArgs, sC.hostKeySSHArgs()...)
-
-	if len(sshArgs) == 0 {
-		return []string{"NIX_SSHOPTS="}
-	}
-
-	return []string{"NIX_SSHOPTS=" + strings.Join(sshArgs, " ")}
+	return []string{"NIX_SSHOPTS=" + strings.Join(sC.appendSSHOptions(nil), " ")}
 }
 
 // NixStoreURL returns a nix store URL for this SSH client.
@@ -201,6 +172,20 @@ func (sC SSHClient) NixStoreURLWithParams(params ...string) string {
 	}
 
 	return url + strings.Join(parts, "")
+}
+
+func (sC SSHClient) appendSSHOptions(sshArgs []string) []string {
+	// OpenSSH honours the first value for an option, so user flags must come
+	// before panix's own -o options to let users tighten them.
+	sshArgs = append(sshArgs, sC.ExtraFlags...)
+
+	if !sC.hostnameIsAlias && sC.IdentityFile != "" {
+		sshArgs = append(sshArgs, "-o", "IdentitiesOnly=yes")
+	}
+
+	sshArgs = append(sshArgs, sC.controlMasterArgs()...)
+
+	return append(sshArgs, sC.hostKeySSHArgs()...)
 }
 
 // resolveHostname sets the hostname from machineName. If all minimal SSH config fields are

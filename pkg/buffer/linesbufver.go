@@ -54,7 +54,7 @@ func (b *LinesBufVer) Append(buf []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	b.appendLocked(buf)
+	b.inner.Append(buf)
 }
 
 // AppendString is a string version of Append.
@@ -83,10 +83,7 @@ func (b *LinesBufVer) WriteLines(lines [][]byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	for _, line := range lines {
-		b.inner.WriteLine(line)
-	}
-
+	b.inner.WriteLines(lines)
 	b.version++
 	b.maybeTrimLocked()
 }
@@ -193,23 +190,7 @@ func (b *LinesBufVer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	length := b.lenLocked()
-	if length == 0 {
-		return ""
-	}
-
-	size := len(b.inner.buf) + length - 1
-	out := make([]byte, 0, size)
-
-	for i := range length {
-		if i > 0 {
-			out = append(out, '\n')
-		}
-
-		out = append(out, b.lineLocked(i)...)
-	}
-
-	return string(out)
+	return string(b.inner.joinedLines())
 }
 
 // Bytes returns all lines joined by newlines as a byte slice.
@@ -217,7 +198,7 @@ func (b *LinesBufVer) Bytes() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	return b.bytesLocked()
+	return b.inner.joinedLines()
 }
 
 // Reset clears all content. maxLines is preserved.
@@ -298,34 +279,6 @@ func (b *LinesBufVer) lineLocked(i int) []byte {
 	}
 
 	return b.inner.Line(i)
-}
-
-func (b *LinesBufVer) bytesLocked() []byte {
-	length := b.lenLocked()
-	if length == 0 {
-		return nil
-	}
-
-	size := len(b.inner.buf) + length - 1
-	result := make([]byte, 0, size)
-
-	for i := range length {
-		if i > 0 {
-			result = append(result, '\n')
-		}
-
-		result = append(result, b.inner.Line(i)...)
-	}
-
-	return result
-}
-
-func (b *LinesBufVer) appendLocked(buf []byte) {
-	if b.lenLocked() == 0 {
-		b.inner.WriteLine(buf)
-	} else {
-		b.inner.AppendToLine(buf)
-	}
 }
 
 // maybeTrimLocked trims excess lines from the front when len > maxLines.

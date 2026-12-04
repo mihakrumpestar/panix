@@ -120,7 +120,7 @@ func ensureRandomPools() {
 		randomCviewJoined = make([][]byte, randomPoolSize)
 
 		for idx := range randomPoolSize {
-			ansiLines := makeRandomBenchANSILines(rng, largeVPContentLines)
+			ansiLines := benchLogLines(largeVPContentLines, rng, appendBenchANSILine)
 			randomZerotermPool[idx].WriteLines(ansiLines)
 
 			strs := make([]string, len(ansiLines))
@@ -130,7 +130,7 @@ func ensureRandomPools() {
 
 			randomBubbleteaPool[idx] = strs
 
-			cviewLines := makeRandomCviewColorLines(rng, largeVPContentLines)
+			cviewLines := benchLogLines(largeVPContentLines, rng, appendBenchCviewLine)
 			randomCviewPool[idx] = cviewLines
 			randomCviewJoined[idx] = joinLines(cviewLines)
 		}
@@ -141,55 +141,63 @@ func ensureRandomPools() {
 // Shared data generators
 // ────────────────────────────────────────────────────────────────────────────
 
+const plainBenchLine = "line %d: plain text with some content that is reasonably long for testing purposes here  "
+
+func appendBenchANSILine(dst []byte, number int) []byte {
+	switch {
+	case number%10 == 0:
+		return fmt.Appendf(dst, "\x1b[1;34msrc/pkg%-4d\x1b[0m \x1b[32mOK\x1b[0m package with a longer description that fills the line", number)
+	case number%3 == 0:
+		return fmt.Appendf(dst, "\x1b[3%dmline %d: colored text with escape sequences\x1b[0m and plain suffix to fill width", number%6, number)
+	default:
+		return fmt.Appendf(dst, plainBenchLine, number)
+	}
+}
+
+func appendBenchCviewLine(dst []byte, number int) []byte {
+	switch {
+	case number%10 == 0:
+		return fmt.Appendf(dst, "[blue::b]src/pkg%-4d[-] [green]OK[-] package with a longer description that fills the line", number)
+	case number%3 == 0:
+		return fmt.Appendf(dst, "[%s]line %d: colored text with escape sequences[-] and plain suffix to fill width", cviewColorNames[number%6], number)
+	default:
+		return fmt.Appendf(dst, plainBenchLine, number)
+	}
+}
+
 func makeBenchANSILines(lineCount int) *buffer.LinesBuf {
 	lines := buffer.NewLinesBuf()
-
 	for idx := range lineCount {
-		switch {
-		case idx%10 == 0:
-			lines.WriteLine1(fmt.Appendf(nil, "\x1b[1;34msrc/pkg%-4d\x1b[0m \x1b[32mOK\x1b[0m package with a longer description that fills the line", idx))
-		case idx%3 == 0:
-			lines.WriteLine1(fmt.Appendf(nil, "\x1b[3%dmline %d: colored text with escape sequences\x1b[0m and plain suffix to fill width", idx%6, idx))
-		default:
-			lines.WriteLine1(fmt.Appendf(nil, "line %d: plain text with some content that is reasonably long for testing purposes here  ", idx))
-		}
+		lines.WriteLine1(appendBenchANSILine(nil, idx))
 	}
 
 	return lines
 }
 
 func makeBenchANSIContentString(lineCount int) string {
-	var builder strings.Builder
+	var text []byte
 
 	for idx := range lineCount {
-		switch {
-		case idx%10 == 0:
-			fmt.Fprintf(&builder, "\x1b[1;34msrc/pkg%-4d\x1b[0m \x1b[32mOK\x1b[0m package with a longer description that fills the line", idx)
-		case idx%3 == 0:
-			fmt.Fprintf(&builder, "\x1b[3%dmline %d: colored text with escape sequences\x1b[0m and plain suffix to fill width", idx%6, idx)
-		default:
-			fmt.Fprintf(&builder, "line %d: plain text with some content that is reasonably long for testing purposes here  ", idx)
+		if idx > 0 {
+			text = append(text, '\n')
 		}
 
-		if idx < lineCount-1 {
-			builder.WriteByte('\n')
-		}
+		text = appendBenchANSILine(text, idx)
 	}
 
-	return builder.String()
+	return string(text)
 }
 
-func makeCviewColorLines(lineCount int) [][]byte {
+// A nil RNG produces the sequential fixture; a seeded RNG feeds the update pools.
+func benchLogLines(lineCount int, rng *rand.Rand, appendLine func([]byte, int) []byte) [][]byte {
 	lines := make([][]byte, lineCount)
-	for idx := range lineCount {
-		switch {
-		case idx%10 == 0:
-			lines[idx] = fmt.Appendf(nil, "[blue::b]src/pkg%-4d[-] [green]OK[-] package with a longer description that fills the line", idx)
-		case idx%3 == 0:
-			lines[idx] = fmt.Appendf(nil, "[%s]line %d: colored text with escape sequences[-] and plain suffix to fill width", cviewColorNames[idx%6], idx)
-		default:
-			lines[idx] = fmt.Appendf(nil, "line %d: plain text with some content that is reasonably long for testing purposes here  ", idx)
+	for idx := range lines {
+		value := idx
+		if rng != nil {
+			value = rng.IntN(10000)
 		}
+
+		lines[idx] = appendLine(nil, value)
 	}
 
 	return lines
@@ -239,46 +247,6 @@ const (
 	updateEveryFrame   = 1
 	updateQuarterFrame = 2
 )
-
-// ────────────────────────────────────────────────────────────────────────────
-// Random line generators (for EveryFrameUpdate: full content randomization)
-// ────────────────────────────────────────────────────────────────────────────
-
-func makeRandomBenchANSILines(rng *rand.Rand, lineCount int) [][]byte {
-	lines := make([][]byte, lineCount)
-
-	for idx := range lineCount {
-		val := rng.IntN(10000)
-		switch {
-		case val%10 == 0:
-			lines[idx] = fmt.Appendf(nil, "\x1b[1;34msrc/pkg%-4d\x1b[0m \x1b[32mOK\x1b[0m package with a longer description that fills the line", val)
-		case val%3 == 0:
-			lines[idx] = fmt.Appendf(nil, "\x1b[3%dmline %d: colored text with escape sequences\x1b[0m and plain suffix to fill width", val%6, val)
-		default:
-			lines[idx] = fmt.Appendf(nil, "line %d: plain text with some content that is reasonably long for testing purposes here  ", val)
-		}
-	}
-
-	return lines
-}
-
-func makeRandomCviewColorLines(rng *rand.Rand, lineCount int) [][]byte {
-	lines := make([][]byte, lineCount)
-
-	for idx := range lineCount {
-		val := rng.IntN(10000)
-		switch {
-		case val%10 == 0:
-			lines[idx] = fmt.Appendf(nil, "[blue::b]src/pkg%-4d[-] [green]OK[-] package with a longer description that fills the line", val)
-		case val%3 == 0:
-			lines[idx] = fmt.Appendf(nil, "[%s]line %d: colored text with escape sequences[-] and plain suffix to fill width", cviewColorNames[val%6], val)
-		default:
-			lines[idx] = fmt.Appendf(nil, "line %d: plain text with some content that is reasonably long for testing purposes here  ", val)
-		}
-	}
-
-	return lines
-}
 
 //nolint:gosec // G404: intentional seeded PRNG for deterministic benchmark results
 func newBenchRNG() *rand.Rand {
@@ -789,6 +757,14 @@ func newCviewSepTV() *cview.TextView {
 	return tv
 }
 
+func newCviewLogView() *cview.TextView {
+	tv := cview.NewTextView()
+	tv.SetScrollBarVisibility(cview.ScrollBarNever)
+	tv.SetDynamicColors(true)
+
+	return tv
+}
+
 func newCviewPipeline() *cviewPipeline {
 	ensureRandomPools()
 
@@ -796,11 +772,8 @@ func newCviewPipeline() *cviewPipeline {
 	flex.SetDirection(cview.FlexRow)
 
 	// Large viewport
-	largeTV := cview.NewTextView()
-	largeTV.SetScrollBarVisibility(cview.ScrollBarNever)
-	largeTV.SetDynamicColors(true)
-
-	largeLines := makeCviewColorLines(largeVPContentLines)
+	largeTV := newCviewLogView()
+	largeLines := benchLogLines(largeVPContentLines, nil, appendBenchCviewLine)
 
 	largeTV.SetBytes(joinLines(largeLines))
 	largeTV.ScrollToEnd()
@@ -810,11 +783,8 @@ func newCviewPipeline() *cviewPipeline {
 	flex.AddItem(newCviewSepTV(), 1, 0, false)
 
 	// Small viewport
-	smallTV := cview.NewTextView()
-	smallTV.SetScrollBarVisibility(cview.ScrollBarNever)
-	smallTV.SetDynamicColors(true)
-
-	smallLines := makeCviewColorLines(smallVPContentLines)
+	smallTV := newCviewLogView()
+	smallLines := benchLogLines(smallVPContentLines, nil, appendBenchCviewLine)
 	smallTV.SetBytes(joinLines(smallLines))
 	smallTV.SetRect(0, 0, benchWidth, smallVPVisibleLines)
 	flex.AddItem(smallTV, smallVPVisibleLines, 0, false)

@@ -342,12 +342,6 @@ func (s Style) AppendStyledLine(buf *buffer.LineBuf, cell []byte) {
 	prefix := s.stylePrefix()
 	reset := ansiReset
 
-	if len(prefix) == 0 && len(reset) == 0 {
-		buf.Write(cell)
-
-		return
-	}
-
 	if len(prefix) == 0 {
 		buf.Write(cell)
 		buf.Write(reset)
@@ -356,7 +350,16 @@ func (s Style) AppendStyledLine(buf *buffer.LineBuf, cell []byte) {
 	}
 
 	buf.Write(prefix)
-	writeWithResetReemit(buf, cell, prefix, reset)
+
+	if len(cell) > 0 {
+		if idx := bytes.Index(cell, reset); idx >= 0 {
+			sink := resetReplaySink{line: buf}
+			sink.replay(cell, prefix, reset, idx)
+		} else {
+			buf.Write(cell)
+		}
+	}
+
 	buf.Write(reset)
 }
 
@@ -458,15 +461,7 @@ func (s Style) renderColorOnlyInto(dst *buffer.LinesBuf, content [][]byte) {
 	}
 
 	for _, line := range content {
-		if !bytes.Contains(line, reset) {
-			dst.WriteLine3(prefix, line, reset)
-
-			continue
-		}
-
-		dst.EmptyLine()
-		dst.AppendToLine(prefix)
-		appendWithResetReemit(dst, line, prefix, reset)
+		writeStyledRow(dst, line, prefix, reset)
 	}
 }
 
@@ -518,36 +513,23 @@ func writeBufLinesWithReset(dst *buffer.LinesBuf, content *buffer.LinesBuf, rese
 // writeBufLinesStyled writes all lines with prefix and reset, handling embedded resets.
 func writeBufLinesStyled(dst *buffer.LinesBuf, content *buffer.LinesBuf, prefix, reset []byte) {
 	for i := range content.Len() {
-		line := content.Line(i)
-		if !bytes.Contains(line, reset) {
-			dst.WriteLine3(prefix, line, reset)
-
-			continue
-		}
-
-		dst.EmptyLine()
-		dst.AppendToLine(prefix)
-		appendWithResetReemit(dst, line, prefix, reset)
+		writeStyledRow(dst, content.Line(i), prefix, reset)
 	}
 }
 
-// appendWithResetReemit appends content to the current line of dst.
-// After every occurrence of reset in content, prefix is re-emitted.
-func appendWithResetReemit(dst *buffer.LinesBuf, content, prefix, reset []byte) {
-	for len(content) > 0 {
-		idx := bytes.Index(content, reset)
-		if idx < 0 {
-			dst.AppendToLine(content)
+func writeStyledRow(dst *buffer.LinesBuf, line, prefix, reset []byte) {
+	idx := bytes.Index(line, reset)
+	if idx < 0 {
+		dst.WriteLine3(prefix, line, reset)
 
-			break
-		}
-
-		end := idx + len(reset)
-		dst.AppendToLine(content[:end])
-		dst.AppendToLine(prefix)
-
-		content = content[end:]
+		return
 	}
+
+	// The multi-row writers replay the prefix without a closing reset in
+	// this path. RenderLineInto and RenderAppend close the style explicitly.
+	dst.WriteLine1(prefix)
+	sink := resetReplaySink{lines: dst}
+	sink.replay(line, prefix, reset, idx)
 }
 
 // applyLayout applies padding, alignment, borders, and width constraints.
@@ -845,39 +827,56 @@ func renderColorOnlyFast(content [][]byte, prefix, reset []byte) [][]byte {
 }
 
 func appendWithResetReemitBytes(buf, content, prefix, reset []byte) []byte {
-	for len(content) > 0 {
-		idx := bytes.Index(content, reset)
-		if idx < 0 {
-			buf = append(buf, content...)
-
-			break
-		}
-
-		end := idx + len(reset)
-		buf = append(buf, content[:end]...)
-		buf = append(buf, prefix...)
-		content = content[end:]
+	if len(content) == 0 {
+		return buf
 	}
 
-	return buf
+	sink := resetReplaySink{bytes: buf}
+	sink.replay(content, prefix, reset, bytes.Index(content, reset))
+
+	return sink.bytes
 }
 
-// writeWithResetReemit writes content into buf, re-emitting prefix after every
-// ANSI reset so a parent style persists across pre-styled content.
-func writeWithResetReemit(buf *buffer.LineBuf, content, prefix, reset []byte) {
-	for len(content) > 0 {
-		idx := bytes.Index(content, reset)
-		if idx < 0 {
-			buf.Write(content)
+func appendWithResetReemit(dst *buffer.LinesBuf, content, prefix, reset []byte) {
+	if len(content) > 0 {
+		sink := resetReplaySink{lines: dst}
+		sink.replay(content, prefix, reset, bytes.Index(content, reset))
+	}
+}
 
-			break
-		}
+// resetReplaySink writes directly into one of the three render destinations.
+// The caller chooses any opening prefix and closing reset for its output.
+type resetReplaySink struct {
+	bytes []byte
+	line  *buffer.LineBuf
+	lines *buffer.LinesBuf
+}
 
+func (s *resetReplaySink) replay(content, prefix, reset []byte, idx int) {
+	for idx >= 0 {
 		end := idx + len(reset)
-		buf.Write(content[:end])
-		buf.Write(prefix)
+		s.write(content[:end])
+		s.write(prefix)
 
 		content = content[end:]
+		if len(content) == 0 {
+			return
+		}
+
+		idx = bytes.Index(content, reset)
+	}
+
+	s.write(content)
+}
+
+func (s *resetReplaySink) write(chunk []byte) {
+	switch {
+	case s.line != nil:
+		s.line.Write(chunk)
+	case s.lines != nil:
+		s.lines.AppendToLine(chunk)
+	default:
+		s.bytes = append(s.bytes, chunk...)
 	}
 }
 

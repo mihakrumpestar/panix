@@ -28,6 +28,34 @@ var (
 	ErrPlatformUnsupported     = errors.New("platform unsupported, kexec supports limited platforms")
 )
 
+const dryRunSystemInfo = "DRY_RUN"
+
+// inspectResult writes parsed metadata while the command is still running, so
+// the command's completion update sees the new fields.
+func inspectResult[T any](
+	mach *machine.Machine,
+	dryRun T,
+	parse func(string) (T, error),
+	store func(*machine.MetaInspect, T),
+) executioner.ExecOption {
+	return phaseops.OnResult(dryRun, func(log *command.CommandLog) (T, error) {
+		return parse(log.Output.String())
+	}, func(result T) {
+		mach.MetaInspect.Update(func(mi *machine.MetaInspect) { store(mi, result) })
+	})
+}
+
+func requiredText(prefix string, missing error) func(string) (string, error) {
+	return func(output string) (string, error) {
+		value := strings.TrimSpace(output)
+		if value == "" {
+			return "", missing
+		}
+
+		return prefix + value, nil
+	}
+}
+
 func checkSSHReachability(exc *executioner.Executioner, machineI *machine.Machine) error {
 	err := exc.ExecFn(
 		"SSH reachability check",
@@ -79,24 +107,11 @@ func checkSSHConnection(exc *executioner.Executioner, machineI *machine.Machine)
 		executioner.OnFailure(func(log *command.CommandLog, err error) error {
 			return errors.Wrap(err, log.Output.String())
 		}),
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				mi.SSHConnectable = true
-			})
-
-			return nil
-		}),
-		executioner.OnDryRun(func() {
-			machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				mi.SSHConnectable = true
-			})
-		}),
+		inspectResult(machineI, true, func(string) (bool, error) { return true, nil },
+			func(mi *machine.MetaInspect, connectable bool) { mi.SSHConnectable = connectable }),
 	)
-	if err != nil {
-		return errors.Wrap(err, "SSH connect failed")
-	}
 
-	return nil
+	return errors.Wrap(err, "SSH connect failed")
 }
 
 func detectArchitecture(exc *executioner.Executioner, machineI *machine.Machine) error {
@@ -105,29 +120,11 @@ func detectArchitecture(exc *executioner.Executioner, machineI *machine.Machine)
 		"detecting architecture",
 		"uname failed",
 		[]string{"uname", "-m"},
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			architecture := strings.TrimSpace(log.Output.String())
-			if architecture == "" {
-				return ErrArchitectureOutputEmpty
-			}
-
-			machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				mi.Architecture = stringbyte.StringByte(architecture)
-			})
-
-			return nil
-		}),
-		executioner.OnDryRun(func() {
-			machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				mi.Architecture = stringbyte.StringByte("DRY_RUN")
-			})
-		}),
+		inspectResult(machineI, dryRunSystemInfo, requiredText("", ErrArchitectureOutputEmpty),
+			func(mi *machine.MetaInspect, arch string) { mi.Architecture = stringbyte.StringByte(arch) }),
 	)
-	if err != nil {
-		return errors.Wrap(err, "architecture detection failed")
-	}
 
-	return nil
+	return errors.Wrap(err, "architecture detection failed")
 }
 
 func detectOS(exc *executioner.Executioner, machineI *machine.Machine) error {
@@ -136,29 +133,11 @@ func detectOS(exc *executioner.Executioner, machineI *machine.Machine) error {
 		"detecting OS family",
 		"OS detection failed",
 		[]string{"uname", "-s"},
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			osFamily := strings.TrimSpace(log.Output.String())
-			if osFamily == "" {
-				return ErrOSOutputEmpty
-			}
-
-			machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				mi.OS = stringbyte.StringByte(osFamily)
-			})
-
-			return nil
-		}),
-		executioner.OnDryRun(func() {
-			machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				mi.OS = stringbyte.StringByte("DRY_RUN")
-			})
-		}),
+		inspectResult(machineI, dryRunSystemInfo, requiredText("", ErrOSOutputEmpty),
+			func(mi *machine.MetaInspect, family string) { mi.OS = stringbyte.StringByte(family) }),
 	)
-	if err != nil {
-		return errors.Wrap(err, "OS detection failed")
-	}
 
-	return nil
+	return errors.Wrap(err, "OS detection failed")
 }
 
 // isDarwinHost reports whether the inspect phase detected a macOS host (the
@@ -185,7 +164,7 @@ func detectBootstrapStatus(exc *executioner.Executioner, machineI *machine.Machi
 			machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
 				mi.Bootstrapped = false
 				mi.RequiresKexec = true
-				mi.OSVersion = stringbyte.StringByte("DRY_RUN")
+				mi.OSVersion = stringbyte.StringByte(dryRunSystemInfo)
 			})
 		}),
 	)
@@ -236,31 +215,22 @@ func detectOSVersion(exc *executioner.Executioner, machineI *machine.Machine) er
 		"detecting system info",
 		"system info detection failed",
 		[]string{"cat", "/etc/os-release"},
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			osr, err := osrelease.ReadString(log.Output.String())
-			if err != nil {
-				return errors.Wrap(err, "error parsing /etc/os-release")
-			}
+		inspectResult(machineI, map[string]string{"VERSION": dryRunSystemInfo},
+			func(output string) (map[string]string, error) {
+				osr, err := osrelease.ReadString(output)
 
-			machineI.MetaInspect.Update(func(metaInspect *machine.MetaInspect) {
+				return osr, errors.Wrap(err, "error parsing /etc/os-release")
+			},
+			func(meta *machine.MetaInspect, osr map[string]string) {
 				version, ok := osr["VERSION"]
-				if ok {
-					metaInspect.OSVersion = stringbyte.StringByte(version)
-				} else {
-					pretty, ok2 := osr["PRETTY_NAME"]
-					if ok2 {
-						metaInspect.OSVersion = stringbyte.StringByte(pretty)
-					}
+				if !ok {
+					version, ok = osr["PRETTY_NAME"]
 				}
-			})
 
-			return nil
-		}),
-		executioner.OnDryRun(func() {
-			machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				mi.OSVersion = stringbyte.StringByte("DRY_RUN")
-			})
-		}),
+				if ok {
+					meta.OSVersion = stringbyte.StringByte(version)
+				}
+			}),
 	)
 
 	return errors.Wrap(err, "system info detection failed")
@@ -272,23 +242,8 @@ func detectMacOSVersion(exc *executioner.Executioner, machineI *machine.Machine)
 		"detecting system info",
 		"system info detection failed",
 		[]string{"sw_vers", "-productVersion"},
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			version := strings.TrimSpace(log.Output.String())
-			if version == "" {
-				return ErrMacOSVersionEmpty
-			}
-
-			machineI.MetaInspect.Update(func(metaInspect *machine.MetaInspect) {
-				metaInspect.OSVersion = stringbyte.StringByte("macOS " + version)
-			})
-
-			return nil
-		}),
-		executioner.OnDryRun(func() {
-			machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				mi.OSVersion = stringbyte.StringByte("DRY_RUN")
-			})
-		}),
+		inspectResult(machineI, dryRunSystemInfo, requiredText("macOS ", ErrMacOSVersionEmpty),
+			func(mi *machine.MetaInspect, version string) { mi.OSVersion = stringbyte.StringByte(version) }),
 	)
 
 	return errors.Wrap(err, "system info detection failed")
@@ -300,20 +255,14 @@ func detectKernel(exc *executioner.Executioner, machineI *machine.Machine) error
 		"detecting kernel version",
 		"kernel detection failed",
 		[]string{"uname", "-r"},
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			kernel := strings.TrimSpace(log.Output.String())
+		phaseops.OnResult(dryRunSystemInfo, func(log *command.CommandLog) (string, error) {
+			return strings.TrimSpace(log.Output.String()), nil
+		}, func(kernel string) {
 			if kernel != "" {
 				machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
 					mi.Kernel = stringbyte.StringByte(kernel)
 				})
 			}
-
-			return nil
-		}),
-		executioner.OnDryRun(func() {
-			machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				mi.Kernel = stringbyte.StringByte("DRY_RUN")
-			})
 		}),
 	)
 
@@ -440,16 +389,17 @@ func generationsArgv(
 	targetUser string,
 	nixCfg *nix.NixConfig,
 ) ([]string, error) {
-	flags, err := runtimevars.Vars{runtimevars.Profile: profilePath}.ExpandList(nixCfg.NixEnvListGenerationsDefaultFlags)
+	const field = "nix_env_list_generations_default_flags"
+
+	flags, err := phaseops.ExpandFlags(field, nixCfg.NixEnvListGenerationsDefaultFlags, runtimevars.Vars{runtimevars.Profile: profilePath})
 	if err != nil {
-		return nil, errors.Wrap(err, "nix_env_list_generations_default_flags")
+		return nil, err //nolint:wrapcheck // error already names the field
 	}
 
 	// A built-in nix-env without the profile reads the default profile. Require
 	// the listing operation too: -G means switch-generation, not list.
 	if phaseops.CommandInvokes(nixCfg.NixEnvCommand, "nix-env") {
-		err = phaseops.RequireExpandedOperand(
-			"nix_env_list_generations_default_flags", "$PANIX_PROFILE_PATH", flags, profilePath)
+		err = phaseops.RequireExpandedOperand(field, "$PANIX_PROFILE_PATH", flags, profilePath)
 		if err != nil {
 			return nil, err //nolint:wrapcheck // error already names the field
 		}
@@ -460,12 +410,12 @@ func generationsArgv(
 		}
 	}
 
-	args := argv.Argv(nixCfg.NixEnvCommand, nil, flags)
+	var guard []string
 	if usesStockGenerationList(nixCfg) {
-		args = append([]string{"sh", "-c", stockGenerationListScript, "panix-list-generations", profilePath}, args...)
+		guard = []string{"sh", "-c", stockGenerationListScript, "panix-list-generations", profilePath}
 	}
 
-	args = append([]string{"env", "NIX_PAGER=cat"}, args...)
+	args := argv.Argv([]string{"env", "NIX_PAGER=cat"}, guard, nixCfg.NixEnvCommand, flags)
 
 	return phaseops.WrapAsTargetUser(machineI, preset, targetUser, args), nil
 }
@@ -487,33 +437,37 @@ func readGenerations(
 
 	legacyNixEnv := phaseops.CommandInvokes(nixCfg.NixEnvCommand, "nix-env") && !usesStockGenerationList(nixCfg)
 
+	type generationResult struct {
+		data *machine.Generations
+		date string
+	}
+
+	dryRun := generationResult{data: &machine.Generations{Current: 1, Available: []uint{1}}}
 	err = exc.Exec(
 		"list generations",
 		"listing generations",
 		"failed to list generations",
 		args,
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			genData, date := parseNixEnvGenerations(log.Output.String())
+		inspectResult(machineI, dryRun, func(output string) (generationResult, error) {
+			genData, date := parseNixEnvGenerations(output)
 
 			// Exit 0 with non-empty but unparseable output means the configured
 			// command is not a nix-env --list-generations drop-in. Silently
 			// storing nil would disable auto-rollback for the rest of the run.
 			// Empty output stays legitimate: it is a fresh profile.
-			if genData == nil && strings.TrimSpace(log.Output.String()) != "" {
-				return errors.Errorf(
+			if genData == nil && strings.TrimSpace(output) != "" {
+				return generationResult{}, errors.Errorf(
 					"%s exited 0 but printed no parseable generations, so auto-rollback would be disabled: %s",
-					strings.Join(nixCfg.NixEnvCommand, " "), strconv.Quote(log.Output.String()),
+					strings.Join(nixCfg.NixEnvCommand, " "), strconv.Quote(output),
 				)
 			}
 
-			machineI.MetaInspect.Update(func(metaInspect *machine.MetaInspect) {
-				metaInspect.Generations = genData
-				if date != "" {
-					metaInspect.Date = stringbyte.StringByte(date)
-				}
-			})
-
-			return nil
+			return generationResult{data: genData, date: date}, nil
+		}, func(mi *machine.MetaInspect, result generationResult) {
+			mi.Generations = result.data
+			if result.date != "" {
+				mi.Date = stringbyte.StringByte(result.date)
+			}
 		}),
 		executioner.OnFailure(func(_ *command.CommandLog, err error) error {
 			// Preserve the old fallback for custom nix-env invocations. The
@@ -528,14 +482,6 @@ func readGenerations(
 			}
 
 			return err
-		}),
-		executioner.OnDryRun(func() {
-			machineI.MetaInspect.Update(func(metaInspect *machine.MetaInspect) {
-				metaInspect.Generations = &machine.Generations{
-					Current:   1,
-					Available: []uint{1},
-				}
-			})
 		}),
 	)
 

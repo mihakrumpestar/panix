@@ -13,54 +13,30 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 )
 
-func TestResolveHostname_AllFieldsUnset(t *testing.T) {
+func TestResolveHostname(t *testing.T) {
 	t.Parallel()
 
-	client := &SSHClient{}
-	client.resolveHostname("my-alias")
+	for _, tt := range []struct {
+		name     string
+		client   SSHClient
+		hostname string
+		alias    bool
+	}{
+		{"all fields unset", SSHClient{}, "machine-name", true},
+		{"hostname set", SSHClient{Hostname: "explicit.host"}, "explicit.host", false},
+		{"port set", SSHClient{Port: 2222}, "machine-name", false},
+		{"username set", SSHClient{Username: "deploy"}, "machine-name", false},
+		{"identity file set", SSHClient{IdentityFile: "/home/user/.ssh/key"}, "machine-name", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.True(t, client.hostnameIsAlias)
-	assert.Equal(t, "my-alias", client.Hostname)
-}
-
-func TestResolveHostname_HostnameSet(t *testing.T) {
-	t.Parallel()
-
-	client := &SSHClient{Hostname: "explicit.host"}
-	client.resolveHostname("machine-name")
-
-	assert.False(t, client.hostnameIsAlias)
-	assert.Equal(t, "explicit.host", client.Hostname)
-}
-
-func TestResolveHostname_PortSet(t *testing.T) {
-	t.Parallel()
-
-	client := &SSHClient{Port: 2222}
-	client.resolveHostname("machine-name")
-
-	assert.False(t, client.hostnameIsAlias)
-	assert.Equal(t, "machine-name", client.Hostname)
-}
-
-func TestResolveHostname_UsernameSet(t *testing.T) {
-	t.Parallel()
-
-	client := &SSHClient{Username: "deploy"}
-	client.resolveHostname("machine-name")
-
-	assert.False(t, client.hostnameIsAlias)
-	assert.Equal(t, "machine-name", client.Hostname)
-}
-
-func TestResolveHostname_IdentityFileSet(t *testing.T) {
-	t.Parallel()
-
-	client := &SSHClient{IdentityFile: "/home/user/.ssh/key"}
-	client.resolveHostname("machine-name")
-
-	assert.False(t, client.hostnameIsAlias)
-	assert.Equal(t, "machine-name", client.Hostname)
+			client := tt.client
+			client.resolveHostname("machine-name")
+			assert.Equal(t, tt.alias, client.hostnameIsAlias)
+			assert.Equal(t, tt.hostname, client.Hostname)
+		})
+	}
 }
 
 func TestApplyDefaults(t *testing.T) {
@@ -123,80 +99,27 @@ func TestHostPortString(t *testing.T) {
 	assert.Equal(t, "192.168.1.1:2222", custom.HostPortString())
 }
 
-func TestMaybeSSHCommandArguments_WithIdentityFile(t *testing.T) {
-	t.Parallel()
+func decodeTestSSHConfig(t *testing.T, content string) *SSHConfig {
+	t.Helper()
 
-	client := SSHClient{
-		Hostname:     "example.com",
-		Port:         22,
-		Username:     "root",
-		IdentityFile: "/home/user/.ssh/id_ed25519",
-	}
+	cfg, err := ssh_config.Decode(strings.NewReader(content))
+	require.NoError(t, err)
 
-	args := client.MaybeSSHCommandArguments()
-
-	assertion := assert.New(t)
-	assertion.Contains(args, "-i")
-	assertion.Contains(args, "/home/user/.ssh/id_ed25519")
-	assertion.Contains(args, "-o")
-	assertion.Contains(args, "IdentitiesOnly=yes")
-}
-
-func TestMaybeSSHCommandArguments_Alias(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:        "my-alias",
-		Port:            22,
-		Username:        "root",
-		hostnameIsAlias: true,
-	}
-
-	args := client.MaybeSSHCommandArguments()
-
-	assertion := assert.New(t)
-	assertion.NotContains(args, "-l")
-	assertion.NotContains(args, "-p")
-	assertion.Contains(args, "-o")
-	assertion.Contains(args, "StrictHostKeyChecking=accept-new")
-}
-
-func TestMaybeSSHCommandArguments_ExtraFlags(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:   "example.com",
-		Port:       22,
-		Username:   "root",
-		ExtraFlags: []string{"-v", "-o", "Compression=yes"},
-	}
-
-	args := client.MaybeSSHCommandArguments()
-
-	assertion := assert.New(t)
-	assertion.Contains(args, "-v")
-	assertion.Contains(args, "Compression=yes")
+	return &SSHConfig{sshConfig: cfg}
 }
 
 func TestInit_ResolveHostnameAlias(t *testing.T) {
 	t.Parallel()
 
-	cfgStr := `Host my-alias
+	sshCfg := decodeTestSSHConfig(t, `Host my-alias
     HostName 10.0.0.1
     User deploy
     Port 2222
-`
-	cfg, err := ssh_config.Decode(strings.NewReader(cfgStr))
-	require.NoError(t, err)
-
-	sshCfg := &SSHConfig{sshConfig: cfg}
+`)
 	client := &SSHClient{}
 
-	err = client.Init("my-alias", "localhost", nixver.Info{})
-	require.NoError(t, err)
-
-	err = sshCfg.RetrieveFullParamsFromSSHConfig(client)
-	require.NoError(t, err)
+	require.NoError(t, client.Init("my-alias", "localhost", nixver.Info{}))
+	require.NoError(t, sshCfg.RetrieveFullParamsFromSSHConfig(client))
 
 	assertion := assert.New(t)
 	assertion.True(client.hostnameIsAlias)
@@ -354,19 +277,14 @@ func TestKnownHostsFile_CreateAfterRemoveAutoRecreatesAndRecords(t *testing.T) {
 func TestSSHConfig_RetrieveFullParamsFromSSHConfig(t *testing.T) {
 	t.Parallel()
 
-	cfgStr := `Host my-server
+	sshCfg := decodeTestSSHConfig(t, `Host my-server
     HostName 192.168.1.100
     Port 2222
     User deploy
-`
-	cfg, err := ssh_config.Decode(strings.NewReader(cfgStr))
-	require.NoError(t, err)
-
-	sshCfg := &SSHConfig{sshConfig: cfg}
+`)
 	client := &SSHClient{Hostname: "my-server", hostnameIsAlias: true}
 
-	err = sshCfg.RetrieveFullParamsFromSSHConfig(client)
-	require.NoError(t, err)
+	require.NoError(t, sshCfg.RetrieveFullParamsFromSSHConfig(client))
 
 	assert.Equal(t, "192.168.1.100", client.Hostname)
 	assert.Equal(t, uint16(2222), client.Port)
@@ -376,17 +294,12 @@ func TestSSHConfig_RetrieveFullParamsFromSSHConfig(t *testing.T) {
 func TestSSHConfig_RetrieveFullParamsFromSSHConfig_MissingHostname(t *testing.T) {
 	t.Parallel()
 
-	cfgStr := `Host my-server
+	sshCfg := decodeTestSSHConfig(t, `Host my-server
     User deploy
-`
-	cfg, err := ssh_config.Decode(strings.NewReader(cfgStr))
-	require.NoError(t, err)
-
-	sshCfg := &SSHConfig{sshConfig: cfg}
+`)
 	client := &SSHClient{Hostname: "my-server", hostnameIsAlias: true}
 
-	err = sshCfg.RetrieveFullParamsFromSSHConfig(client)
-	assert.ErrorIs(t, err, ErrSSHConfigMissingHostname)
+	assert.ErrorIs(t, sshCfg.RetrieveFullParamsFromSSHConfig(client), ErrSSHConfigMissingHostname)
 }
 
 func TestSSHConfig_RetrieveFullParamsFromSSHConfig_NilReceiver(t *testing.T) {
@@ -403,17 +316,12 @@ func TestSSHConfig_RetrieveFullParamsFromSSHConfig_NilReceiver(t *testing.T) {
 func TestSSHConfig_RetrieveFullParamsFromSSHConfig_PartialConfig(t *testing.T) {
 	t.Parallel()
 
-	cfgStr := `Host my-server
+	sshCfg := decodeTestSSHConfig(t, `Host my-server
     HostName 10.0.0.1
-`
-	cfg, err := ssh_config.Decode(strings.NewReader(cfgStr))
-	require.NoError(t, err)
-
-	sshCfg := &SSHConfig{sshConfig: cfg}
+`)
 	client := &SSHClient{Hostname: "my-server", hostnameIsAlias: true}
 
-	err = sshCfg.RetrieveFullParamsFromSSHConfig(client)
-	require.NoError(t, err)
+	require.NoError(t, sshCfg.RetrieveFullParamsFromSSHConfig(client))
 
 	assert.Equal(t, "10.0.0.1", client.Hostname)
 	assert.Equal(t, uint16(0), client.Port)
@@ -429,35 +337,6 @@ func TestResolveIdentityFile_RelativePath(t *testing.T) {
 	absPath, absErr := filepath.Abs("keys/id_ed25519")
 	require.NoError(t, absErr)
 	assert.Equal(t, absPath, result)
-}
-
-func TestMaybeNixSSHOpts_IdentityFile(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:     "example.com",
-		IdentityFile: "/home/user/.ssh/id_ed25519",
-	}
-
-	opts := client.MaybeNixSSHOpts()
-
-	assertion := assert.New(t)
-	assertion.Contains(opts[0], "IdentitiesOnly=yes")
-}
-
-func TestMaybeNixSSHOpts_KnownHostsFile(t *testing.T) {
-	t.Parallel()
-
-	client := SSHClient{
-		Hostname:       "example.com",
-		KnownHostsFile: KnownHostsFile("/home/user/.ssh/known_hosts"),
-	}
-
-	opts := client.MaybeNixSSHOpts()
-
-	assertion := assert.New(t)
-	assertion.Contains(opts[0], "UserKnownHostsFile=/home/user/.ssh/known_hosts")
-	assertion.Contains(opts[0], "StrictHostKeyChecking=accept-new")
 }
 
 func TestInit_LocalAlias_NoSSHConfigNeeded(t *testing.T) {

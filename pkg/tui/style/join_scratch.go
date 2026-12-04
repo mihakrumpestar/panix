@@ -40,65 +40,36 @@ func (s *joinScratch) release() {
 }
 
 func (s *joinScratch) allocLines(n int) [][]byte {
-	start := len(s.lines)
-	end := start + n
+	lines := allocJoinScratch(&s.lines, n)
+	clear(lines)
 
-	if end <= cap(s.lines) {
-		s.lines = s.lines[:end]
-	} else {
-		newCap := cap(s.lines) * 2
-		for newCap < end {
-			newCap *= 2
-		}
-
-		newBuf := make([][]byte, end, newCap)
-		copy(newBuf, s.lines)
-		s.lines = newBuf
-	}
-
-	for i := start; i < end; i++ {
-		s.lines[i] = nil
-	}
-
-	return s.lines[start:]
+	return lines
 }
 
 func (s *joinScratch) allocWidths(n int) []int {
-	start := len(s.widths)
-	end := start + n
-
-	if end <= cap(s.widths) {
-		s.widths = s.widths[:end]
-	} else {
-		newCap := cap(s.widths) * 2
-		for newCap < end {
-			newCap *= 2
-		}
-
-		newBuf := make([]int, end, newCap)
-		copy(newBuf, s.widths)
-		s.widths = newBuf
-	}
-
-	return s.widths[start:]
+	return allocJoinScratch(&s.widths, n)
 }
 
 func (s *joinScratch) allocInfos(n int) []blockInfo {
-	start := len(s.infos)
+	return allocJoinScratch(&s.infos, n)
+}
+
+func allocJoinScratch[T any](items *[]T, n int) []T {
+	start := len(*items)
 	end := start + n
 
-	if end <= cap(s.infos) {
-		s.infos = s.infos[:end]
+	if end <= cap(*items) {
+		*items = (*items)[:end]
 	} else {
-		newCap := cap(s.infos) * 2
+		newCap := cap(*items) * 2
 		for newCap < end {
 			newCap *= 2
 		}
 
-		newBuf := make([]blockInfo, end, newCap)
-		copy(newBuf, s.infos)
-		s.infos = newBuf
+		grown := make([]T, end, newCap)
+		copy(grown, *items)
+		*items = grown
 	}
 
-	return s.infos[start:]
+	return (*items)[start:]
 }

@@ -7,15 +7,13 @@ import (
 	"sync"
 
 	"github.com/pkg/errors"
-
-	"github.com/mihakrumpestar/panix/pkg/jsonx"
 )
 
 // DefaultName names the full built-in theme that every partial theme merges onto.
 const DefaultName = "panix"
 
-// builtinDir contains one <name>.json per built-in theme, including the full
-// default panix.json. These files are the source of truth for built-in themes.
+// builtinDir contains the full default panix.json and one palette record per
+// other built-in theme. These files are the source of truth for built-in themes.
 const builtinDir = "builtin"
 
 //go:embed builtin/*.json
@@ -54,11 +52,9 @@ func loadEmbeddedThemes() (map[string]Theme, error) {
 				return
 			}
 
-			var theme Theme
-
-			err = jsonx.Decode(data, &theme)
-			if err != nil {
-				errEmbeddedThemes = errors.Wrapf(err, "decode embedded theme %q", name)
+			theme, decodeErr := decodeBuiltinTheme(name, data)
+			if decodeErr != nil {
+				errEmbeddedThemes = errors.Wrapf(decodeErr, "decode embedded theme %q", name)
 
 				return
 			}

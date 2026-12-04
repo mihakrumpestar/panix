@@ -79,9 +79,6 @@ type Viewport struct {
 	// When it changes, content was trimmed from the front.
 	prevLineOffset uint64
 
-	// Scratch buffer reused for building individual output lines.
-	scratchBuf []byte
-
 	cacheValid   bool
 	cachedOutput *buffer.LinesBuf
 }
@@ -560,7 +557,7 @@ func (m *Viewport) renderEmpty(buf *buffer.LinesBuf, contentW, contentH int) {
 		contentW -= scrollbarColWidth
 	}
 
-	m.renderEmptyInto(buf, contentW, contentH, showBar)
+	m.renderRows(buf, 0, 0, contentW, contentH, showBar, 0, 0, false)
 }
 
 func (m *Viewport) scrollbarInfo(contentH int) (bool, int, int, bool) {
@@ -613,55 +610,7 @@ func (m *Viewport) renderViewInto(buf *buffer.LinesBuf) {
 		return
 	}
 
-	if m.bordered {
-		m.renderBorderedInto(buf, start, end, contentW, contentH, showBar, thumbPos, thumbEnd, hasBar)
-
-		return
-	}
-
-	m.renderUnborderedInto(buf, start, end, contentW, contentH, showBar, thumbPos, thumbEnd, hasBar)
-}
-
-func (m *Viewport) renderEmptyInto(buf *buffer.LinesBuf, contentW, contentH int, showBar bool) {
-	if m.bordered {
-		line := m.scratchBuf[:0]
-		line = append(line, m.borderTopL...)
-		line = m.appendHorizBorder(line, contentW, showBar)
-		line = append(line, m.borderTopR...)
-		buf.WriteLine1(line)
-
-		for range contentH {
-			line = line[:0]
-			line = append(line, m.borderLeft...)
-			line = append(line, spaces[:contentW]...)
-
-			if showBar {
-				line = append(line, m.emptyCell...)
-			}
-
-			line = append(line, m.borderRight...)
-			buf.WriteLine1(line)
-		}
-
-		line = line[:0]
-		line = append(line, m.borderBotL...)
-		line = m.appendHorizBorder(line, contentW, showBar)
-		line = append(line, m.borderBotR...)
-		buf.WriteLine1(line)
-
-		return
-	}
-
-	for range contentH {
-		line := m.scratchBuf[:0]
-		line = append(line, spaces[:contentW]...)
-
-		if showBar {
-			line = append(line, m.emptyCell...)
-		}
-
-		buf.WriteLine1(line)
-	}
+	m.renderRows(buf, start, end, contentW, contentH, showBar, thumbPos, thumbEnd, hasBar)
 }
 
 // ensureBufSizes pre-allocates paddedBuf and lineOffsets capacity,
@@ -768,83 +717,58 @@ func (m *Viewport) ensurePaddedCache(contentW int) {
 	}
 }
 
-// appendScrollbarCell appends the appropriate scrollbar cell directly to the
-// last line in buf, avoiding the intermediate scratchBuf copy.
-func (m *Viewport) appendScrollbarCell(buf *buffer.LinesBuf, showBar, hasBar, inThumb bool) {
-	if !showBar {
-		return
-	}
-
+func (m *Viewport) scrollbarCell(showBar, hasBar, inThumb bool) []byte {
 	switch {
+	case !showBar:
+		return nil
 	case !hasBar:
-		buf.AppendToLine(m.emptyCell)
+		return m.emptyCell
 	case inThumb:
-		buf.AppendToLine(m.thumbCell)
+		return m.thumbCell
 	default:
-		buf.AppendToLine(m.trackCell)
+		return m.trackCell
 	}
 }
 
-func (m *Viewport) renderBorderedInto(
+func (m *Viewport) renderRows(
 	buf *buffer.LinesBuf,
 	start, end, contentW, contentH int,
 	showBar bool,
 	thumbPos, thumbEnd int,
 	hasBar bool,
 ) {
-	line := m.scratchBuf[:0]
-	line = append(line, m.borderTopL...)
-	line = m.appendHorizBorder(line, contentW, showBar)
-	line = append(line, m.borderTopR...)
-	buf.WriteLine1(line)
-
-	for idx := start; idx < end; idx++ {
-		buf.WriteLine2(m.borderLeft, m.paddedBuf[m.lineOffsets[idx]:m.lineOffsets[idx+1]])
-		m.appendScrollbarCell(buf, showBar, hasBar, idx-start >= thumbPos && idx-start < thumbEnd)
-		buf.AppendToLine(m.borderRight)
+	var horizontal []byte
+	if m.bordered {
+		horizontal = m.horizontalBorder(contentW, showBar)
+		buf.WriteLine3(m.borderTopL, horizontal, m.borderTopR)
 	}
 
-	fillStart := end - start
-	for idx := fillStart; idx < contentH; idx++ {
-		buf.WriteLine2(m.borderLeft, spaces[:contentW])
-		m.appendScrollbarCell(buf, showBar, hasBar, idx >= thumbPos && idx < thumbEnd)
-		buf.AppendToLine(m.borderRight)
+	for row := range contentH {
+		var line []byte
+		if idx := start + row; idx < end {
+			line = m.paddedBuf[m.lineOffsets[idx]:m.lineOffsets[idx+1]]
+		} else {
+			line = spaces[:contentW]
+		}
+
+		cell := m.scrollbarCell(showBar, hasBar, row >= thumbPos && row < thumbEnd)
+		if m.bordered {
+			buf.WriteLine3(m.borderLeft, line, cell)
+			buf.AppendToLine(m.borderRight)
+		} else {
+			buf.WriteLine2(line, cell)
+		}
 	}
 
-	line = line[:0]
-	line = append(line, m.borderBotL...)
-	line = m.appendHorizBorder(line, contentW, showBar)
-	line = append(line, m.borderBotR...)
-	buf.WriteLine1(line)
-}
-
-func (m *Viewport) renderUnborderedInto(
-	buf *buffer.LinesBuf,
-	start, end, contentW, contentH int,
-	showBar bool,
-	thumbPos, thumbEnd int,
-	hasBar bool,
-) {
-	if start < end {
-		buf.WriteLine1(m.paddedBuf[m.lineOffsets[start]:m.lineOffsets[start+1]])
-		m.appendScrollbarCell(buf, showBar, hasBar, thumbPos == 0)
-	}
-
-	for idx := start + 1; idx < end; idx++ {
-		buf.WriteLine1(m.paddedBuf[m.lineOffsets[idx]:m.lineOffsets[idx+1]])
-		m.appendScrollbarCell(buf, showBar, hasBar, idx-start >= thumbPos && idx-start < thumbEnd)
-	}
-
-	for idx := end - start; idx < contentH; idx++ {
-		buf.WriteLine1(spaces[:contentW])
-		m.appendScrollbarCell(buf, showBar, hasBar, idx >= thumbPos && idx < thumbEnd)
+	if m.bordered {
+		buf.WriteLine3(m.borderBotL, horizontal, m.borderBotR)
 	}
 }
 
-// appendHorizBorder appends the styled horizontal border line. Border glyphs
+// horizontalBorder returns the cached styled horizontal border. Border glyphs
 // are single-cell by registry invariant (see
 // style.TestBorderPresets_SingleCellGlyphs), so horizLen counts cells directly.
-func (m *Viewport) appendHorizBorder(buf []byte, contentW int, showBar bool) []byte {
+func (m *Viewport) horizontalBorder(contentW int, showBar bool) []byte {
 	horizLen := contentW
 	if showBar {
 		horizLen += scrollbarColWidth
@@ -860,7 +784,7 @@ func (m *Viewport) appendHorizBorder(buf []byte, contentW int, showBar bool) []b
 		m.horizBorderCacheKey = key
 	}
 
-	return append(buf, m.horizBorderCache...)
+	return m.horizBorderCache
 }
 
 func (m *Viewport) contentHeight() int {

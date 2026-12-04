@@ -357,11 +357,34 @@ func TestAppendToNewBuffer(t *testing.T) {
 
 // --- Trim / maxLines tests ---
 
+func versionedFixture(t *testing.T, limit uint64, lines ...string) *LinesBufVer {
+	t.Helper()
+
+	buf := NewLinesBufVer()
+
+	t.Cleanup(func() { buf.inner.Release() })
+
+	if limit != 0 {
+		buf.SetMaxLines(limit)
+	}
+
+	for _, line := range lines {
+		buf.WriteString(line)
+	}
+
+	return buf
+}
+
+func writeRepeatedLine(buf *LinesBufVer, line string, count int) {
+	for range count {
+		buf.WriteString(line)
+	}
+}
+
 func TestSetMaxLinesTrims(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
-	buf.SetMaxLines(5)
+	buf := versionedFixture(t, 5)
 
 	// maxLines=5, batch=5/10=0→1. Each write past 5 trims 1 line.
 	for i := range 10 {
@@ -378,13 +401,9 @@ func TestSetMaxLinesTrims(t *testing.T) {
 func TestSetMaxLinesBatchTrim(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
 	// With maxLines=100, batch=10. First trim at 101 lines, trims 10.
-	buf.SetMaxLines(100)
-
-	for range 101 {
-		buf.Write([]byte("line"))
-	}
+	buf := versionedFixture(t, 100)
+	writeRepeatedLine(buf, "line", 101)
 
 	// After 101 writes: trim 10 → 91 lines
 	assert.Equal(t, 91, buf.Len(), "should trim batch of 10 from 101")
@@ -396,12 +415,8 @@ func TestSetMaxLinesBatchTrim(t *testing.T) {
 func TestNoTrimWhenUnlimited(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
-	// maxLines=0 (default) means unlimited
-
-	for range 1000 {
-		buf.Write([]byte("line"))
-	}
+	buf := versionedFixture(t, 0)
+	writeRepeatedLine(buf, "line", 1000)
 
 	assert.Equal(t, 1000, buf.Len(), "unlimited buffer should not trim")
 	assert.Zero(t, buf.LineOffset(), "lineOffset should be 0 when no trimming")
@@ -410,20 +425,14 @@ func TestNoTrimWhenUnlimited(t *testing.T) {
 func TestLineOffsetAfterTrim(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
-	buf.SetMaxLines(100)
-
-	for range 101 {
-		buf.Write([]byte("line"))
-	}
+	buf := versionedFixture(t, 100)
+	writeRepeatedLine(buf, "line", 101)
 
 	// First trim: 101 lines, batch=10, trims 10
 	assert.Equal(t, uint64(10), buf.LineOffset(), "lineOffset should be 10 after first trim")
 
 	// Write 10 more to trigger next trim (91 + 10 = 101 again)
-	for range 10 {
-		buf.Write([]byte("line"))
-	}
+	writeRepeatedLine(buf, "line", 10)
 
 	assert.Equal(t, uint64(20), buf.LineOffset(), "lineOffset should be 20 after second trim")
 }
@@ -431,12 +440,8 @@ func TestLineOffsetAfterTrim(t *testing.T) {
 func TestLineOffsetResetOnReset(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
-	buf.SetMaxLines(5)
-
-	for range 10 {
-		buf.Write([]byte("line"))
-	}
+	buf := versionedFixture(t, 5)
+	writeRepeatedLine(buf, "line", 10)
 
 	assert.Positive(t, buf.LineOffset(), "should have non-zero lineOffset after trim")
 
@@ -448,12 +453,8 @@ func TestLineOffsetResetOnReset(t *testing.T) {
 func TestSnapshotCarriesLineOffset(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
-	buf.SetMaxLines(100)
-
-	for range 101 {
-		buf.Write([]byte("line"))
-	}
+	buf := versionedFixture(t, 100)
+	writeRepeatedLine(buf, "line", 101)
 
 	snap := buf.Snapshot()
 	defer snap.Release()
@@ -464,9 +465,7 @@ func TestSnapshotCarriesLineOffset(t *testing.T) {
 func TestSnapshotLineOffsetZeroWhenNoTrim(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
-	buf.Write([]byte("hello"))
-	buf.Write([]byte("world"))
+	buf := versionedFixture(t, 0, "hello", "world")
 
 	snap := buf.Snapshot()
 	defer snap.Release()
@@ -479,36 +478,24 @@ func TestIdenticalLinesTrim(t *testing.T) {
 
 	// Simulates the issue scenario: thousands of identical error lines.
 	// The buffer should trim correctly regardless of line content.
-	buf := NewLinesBufVer()
-	buf.SetMaxLines(100)
+	const errLine = "'http://localhost:8080/nar/0xabc.nar.zst': HTTP error 200 (OK) (curl error code=18)"
 
-	errLine := []byte("'http://localhost:8080/nar/0xabc.nar.zst': HTTP error 200 (OK) (curl error code=18)")
-
-	for range 250 {
-		buf.Write(errLine)
-	}
+	buf := versionedFixture(t, 100)
+	writeRepeatedLine(buf, errLine, 250)
 
 	assert.LessOrEqual(t, buf.Len(), 100, "should not exceed maxLines with identical lines")
 	assert.Positive(t, buf.LineOffset(), "should have trimmed some lines")
 
 	// Verify content is correct — all remaining lines should be the error line
 	for i := range buf.Len() {
-		assert.Equal(t, string(errLine), string(buf.Line(i)), "line %d should be the error line", i)
+		assert.Equal(t, errLine, string(buf.Line(i)), "line %d should be the error line", i)
 	}
 }
 
 func TestTrimDoesNotBumpVersionSeparately(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
-	buf.SetMaxLines(5)
-
-	buf.Write([]byte("a")) // v1
-	buf.Write([]byte("b")) // v2
-	buf.Write([]byte("c")) // v3
-	buf.Write([]byte("d")) // v4
-	buf.Write([]byte("e")) // v5
-	buf.Write([]byte("f")) // v6 + trim
+	buf := versionedFixture(t, 5, "a", "b", "c", "d", "e", "f")
 
 	// Version should be 6 (6 writes), not 7 (6 writes + 1 trim)
 	assert.Equal(t, uint64(6), buf.Version(), "trim should not bump version separately")
@@ -517,11 +504,7 @@ func TestTrimDoesNotBumpVersionSeparately(t *testing.T) {
 func TestOverrideLastLineDoesNotTrim(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
-	buf.SetMaxLines(3)
-	buf.Write([]byte("a"))
-	buf.Write([]byte("b"))
-	buf.Write([]byte("c"))
+	buf := versionedFixture(t, 3, "a", "b", "c")
 
 	// OverrideLastLine doesn't add lines, so no trim should happen
 	buf.OverrideLastLine([]byte("C"))
@@ -533,11 +516,7 @@ func TestOverrideLastLineDoesNotTrim(t *testing.T) {
 func TestRemoveLastLineDoesNotTrim(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
-	buf.SetMaxLines(3)
-	buf.Write([]byte("a"))
-	buf.Write([]byte("b"))
-	buf.Write([]byte("c"))
+	buf := versionedFixture(t, 3, "a", "b", "c")
 
 	buf.RemoveLastLine()
 
@@ -548,11 +527,10 @@ func TestRemoveLastLineDoesNotTrim(t *testing.T) {
 func TestLineOffsetAfterCopyFrom(t *testing.T) {
 	t.Parallel()
 
-	src := NewLinesBuf()
-	src.WriteLine([]byte("data"))
+	src := fixtureLines(t, "data")
 	src.lineOffset = 42
 
-	buf := NewLinesBufVer()
+	buf := versionedFixture(t, 0)
 	buf.CopyFrom(src)
 
 	assert.Equal(t, uint64(42), buf.LineOffset(), "CopyFrom should adopt lineOffset from source")
@@ -561,12 +539,8 @@ func TestLineOffsetAfterCopyFrom(t *testing.T) {
 func TestLineOffsetAfterUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBufVer()
-	buf.SetMaxLines(5)
-
-	for range 10 {
-		buf.Write([]byte("line"))
-	}
+	buf := versionedFixture(t, 5)
+	writeRepeatedLine(buf, "line", 10)
 
 	assert.Positive(t, buf.LineOffset())
 
@@ -579,4 +553,36 @@ func TestLineOffsetAfterUnmarshalJSON(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Zero(t, buf2.LineOffset(), "UnmarshalJSON should reset lineOffset")
+}
+
+func TestLinesBufJoinedWireBytes(t *testing.T) {
+	t.Parallel()
+
+	const want = "\nred\x1b[m\n"
+
+	diff := NewLinesBufDiff()
+	t.Cleanup(diff.Release)
+
+	ver := versionedFixture(t, 0)
+	for _, dst := range []interface {
+		WriteString(line string)
+		Bytes() []byte
+		String() string
+	}{diff, ver} {
+		assert.Nil(t, dst.Bytes())
+		assert.Empty(t, dst.String())
+
+		dst.WriteString("")
+		assert.Equal(t, []byte{}, dst.Bytes(), "an empty line is not a nil buffer")
+		dst.WriteString("red\x1b[m")
+		dst.WriteString("")
+
+		got := dst.Bytes()
+		assert.Equal(t, []byte(want), got)
+		assert.Equal(t, want, dst.String())
+
+		got[1] = 'x'
+
+		assert.Equal(t, want, dst.String(), "joined output may not alias the source")
+	}
 }

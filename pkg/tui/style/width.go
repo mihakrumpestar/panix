@@ -86,7 +86,7 @@ func matchMeasuredSequence(data []byte, pos int) (int, int, bool) {
 //   - OSC sequences: \x1b]...<BEL> or \x1b]...\x1b\\
 //   - Bare ESC sequences: \x1b<0x40-0x5F> (2-byte C1 codes like \x1b[)
 //
-//nolint:cyclop,mnd
+//nolint:mnd
 func SkipANSI(line []byte, pos int) int {
 	if pos >= len(line) || line[pos] != '\x1b' {
 		return pos
@@ -102,40 +102,11 @@ func SkipANSI(line []byte, pos int) int {
 
 	switch {
 	case next == '[':
-		// CSI: ESC [ <param bytes 0x30-0x3F> <intermediate bytes 0x20-0x2F>
-		// <final byte 0x40-0x7E>
-		pos++
+		end, _ := scanCSIEnd(line, pos+1)
 
-		for pos < len(line) && line[pos] >= 0x20 && line[pos] <= 0x3F {
-			pos++
-		}
-
-		for pos < len(line) && line[pos] >= 0x20 && line[pos] <= 0x2F {
-			pos++
-		}
-
-		if pos < len(line) && line[pos] >= 0x40 && line[pos] <= 0x7E {
-			pos++
-		}
+		return end
 	case next == ']':
-		// OSC: ESC ] ... <BEL (0x07)> or <ST (ESC \)>
-		pos++
-
-		for pos < len(line) {
-			if line[pos] == 0x07 {
-				pos++
-
-				break
-			}
-
-			if line[pos] == '\x1b' && pos+1 < len(line) && line[pos+1] == '\\' {
-				pos += 2
-
-				break
-			}
-
-			pos++
-		}
+		return scanStringSequence(line, pos+1, true)
 	case next >= 0x40 && next <= 0x5F:
 		// 2-byte C1 escape code (e.g. ESC [ is CSI, ESC ] is OSC,
 		// but we handle those above; this catches ESC O, ESC P, etc.)

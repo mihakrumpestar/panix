@@ -18,12 +18,7 @@ import (
 )
 
 func validateFlakes(fleet *fleet.Fleet, timeout time.Duration) error {
-	var (
-		mu   sync.Mutex
-		errs []string
-	)
-
-	var waitGroup sync.WaitGroup
+	probes := flakeProbeGroup{timeout: timeout}
 
 	for _, entry := range fleet.Flakes {
 		flakeURL := entry.Value.URL
@@ -33,45 +28,51 @@ func validateFlakes(fleet *fleet.Fleet, timeout time.Duration) error {
 
 		flakeName := entry.Key
 
-		waitGroup.Go(func() {
-			err := checkFlakeURLExists(flakeURL, timeout)
-			if err == nil {
-				return
-			}
-
-			mu.Lock()
-
-			if errors.Is(err, errProbeNegative) {
-				errs = append(errs, fmt.Sprintf("  - flake URL '%s' does not exist or is unreachable (%s)", flakeName, flakeURL))
-			} else {
-				errs = append(errs, "  - "+err.Error())
-			}
-
-			mu.Unlock()
+		probes.goCheck(checkFlakeURLExists, flakeURL, func() string {
+			return fmt.Sprintf("flake URL '%s' does not exist or is unreachable (%s)", flakeName, flakeURL)
 		})
 
-		validateInstallablesExist(&waitGroup, &mu, &errs, entry.Value, flakeURL, flakeName, timeout)
+		probes.checkInstallables(entry.Value, flakeName)
 	}
 
-	waitGroup.Wait()
+	probes.waitGroup.Wait()
 
-	if len(errs) > 0 {
-		return errors.New("configuration validation errors:\n" + strings.Join(errs, "\n"))
+	if len(probes.errs) > 0 {
+		return errors.New("configuration validation errors:\n" + strings.Join(probes.errs, "\n"))
 	}
 
 	return nil
 }
 
-// validateInstallablesExist launches goroutines to check that each installable
-// exists in the given flake URL. Errors are appended to errs under mu.
-func validateInstallablesExist(
-	waitGroup *sync.WaitGroup,
-	mu *sync.Mutex,
-	errs *[]string,
-	target *flake.Flake,
-	flakeURL, flakeName string,
-	timeout time.Duration,
-) {
+type flakeProbeGroup struct {
+	timeout   time.Duration
+	waitGroup sync.WaitGroup
+	mu        sync.Mutex
+	errs      []string
+}
+
+// goCheck runs one probe concurrently and collects failures. A negative probe
+// uses the check's absence diagnostic; infrastructure errors keep their text.
+func (g *flakeProbeGroup) goCheck(check func(string, time.Duration) error, ref string, absent func() string) {
+	g.waitGroup.Go(func() {
+		err := check(ref, g.timeout)
+		if err == nil {
+			return
+		}
+
+		g.mu.Lock()
+		defer g.mu.Unlock()
+
+		message := err.Error()
+		if errors.Is(err, errProbeNegative) {
+			message = absent()
+		}
+
+		g.errs = append(g.errs, "  - "+message)
+	})
+}
+
+func (g *flakeProbeGroup) checkInstallables(target *flake.Flake, flakeName string) {
 	for typeKey, entry := range target.AllInstallables() {
 		installable := entry.Value
 		if installable == nil {
@@ -83,26 +84,11 @@ func validateInstallablesExist(
 			installablepkg.AttributeName(entry.Key),
 			installable.Preset,
 		)
-		installablePath := fmt.Sprintf("%s#%s", flakeURL, flakeInstallable)
+		installablePath := fmt.Sprintf("%s#%s", target.URL, flakeInstallable)
 
-		waitGroup.Add(1)
-
-		go func(outputName, inst string) {
-			defer waitGroup.Done()
-
-			err := checkInstallableExists(inst, timeout)
-			if err != nil && errors.Is(err, errProbeNegative) {
-				mu.Lock()
-
-				*errs = append(*errs, fmt.Sprintf("  - output '%s' not found in flake '%s' (%s)", outputName, flakeName, inst))
-				mu.Unlock()
-			} else if err != nil {
-				mu.Lock()
-
-				*errs = append(*errs, "  - "+err.Error())
-				mu.Unlock()
-			}
-		}(entry.Key, installablePath)
+		g.goCheck(checkInstallableExists, installablePath, func() string {
+			return fmt.Sprintf("output '%s' not found in flake '%s' (%s)", entry.Key, flakeName, installablePath)
+		})
 	}
 }
 

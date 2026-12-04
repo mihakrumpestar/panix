@@ -60,26 +60,23 @@ func BuildInstallable(
 
 	var storePath string
 
-	commandWithArgs := executioner.WithEnv(env, args)
+	dryRunPath := strcase.SnakeCase(whatIsBuilding) + "_BUILD_OUTPUT_PATH_PLACEHOLDER"
 
 	err = exc.Exec(
 		"build "+whatIsBuilding,
 		"building "+whatIsBuilding,
 		whatIsBuilding+" build failed",
-		commandWithArgs,
+		executioner.WithEnv(env, args),
 		executioner.DisableAutoSSHCommand(),
 		executioner.Trim(),
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			storePath = string(style.StripANSI(log.Output.LastLine()))
+		CaptureResult(&storePath, dryRunPath, func(log *command.CommandLog) (string, error) {
+			path := string(style.StripANSI(log.Output.LastLine()))
 
-			if !isStorePath(storePath) {
-				return errors.Wrapf(ErrNoBuildOutputs, "%s/%s: %s", fleetLeaf.Flake.Name, out.Name, strconv.Quote(storePath))
+			if !isStorePath(path) {
+				return "", errors.Wrapf(ErrNoBuildOutputs, "%s/%s: %s", fleetLeaf.Flake.Name, out.Name, strconv.Quote(path))
 			}
 
-			return nil
-		}),
-		executioner.OnDryRun(func() {
-			storePath = strcase.SnakeCase(whatIsBuilding) + "_BUILD_OUTPUT_PATH_PLACEHOLDER"
+			return path, nil
 		}),
 	)
 	if err != nil {
@@ -130,21 +127,23 @@ func remoteBuilderSSH(out *installable.Installable) (*ssh.SSHClient, error) {
 func nixBuildCommand(installable *installable.Installable, installables []string, outLink, storeURL string) []string {
 	nixCfg := &installable.Nix
 
-	flags := nixCfg.ExperimentalFeatures
+	var stockStore, customStore []string
 
 	if storeURL != "" {
 		remoteFlags := []string{"--eval-store", "auto", "--store", storeURL, "--option", "builders", ""}
 		if nixconfig.IsStockNixBuildCommand(nixCfg.BuildCommand) {
 			// Keep the assigned store ahead of configurable flag values.
-			flags = slices.Concat(remoteFlags, flags)
+			stockStore = remoteFlags
 		} else {
-			flags = slices.Concat(flags, remoteFlags)
+			customStore = remoteFlags
 		}
 	}
 
 	return argv.Argv(
 		nixCfg.BuildCommand,
-		flags,
+		stockStore,
+		nixCfg.ExperimentalFeatures,
+		customStore,
 		combineBuildFlags(nixCfg, outLink),
 		nixCfg.ExtraFlags,
 		nixCfg.BuildFlags,

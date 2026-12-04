@@ -76,202 +76,127 @@ func assertCommandTestMode(t *testing.T, path string, want os.FileMode) {
 	assert.Equal(t, want, info.Mode().Perm())
 }
 
-type transferCommandScriptCase struct {
-	name    string
-	staging string
-	source  attributes.TransferSource
-	want    string
-}
+// TestTransferCommandScripts pins exact shell steps for private staging and
+// read-only probing, including check order, metadata and shell quoting.
+//
+//nolint:funlen // literal shell expectations
+func TestTransferCommandScripts(t *testing.T) {
+	t.Parallel()
 
-//nolint:funlen // table fixture
-func transferCommandScriptCases() []transferCommandScriptCase {
+	const (
+		staging     = "/var/secrets/.panix-secret.key.suffix.tmp"
+		writePrefix = `set -e
+umask 077
+mkdir -p -- '/var/secrets'
+if [ -L '/var/secrets/key' ]; then
+  echo 'refusing to write through symlink: /var/secrets/key' >&2
+  exit 1
+fi
+if [ -d '/var/secrets/key' ]; then
+  echo 'refusing to write to directory: /var/secrets/key' >&2
+  exit 1
+fi
+tmp='/var/secrets/.panix-secret.key.suffix.tmp'
+rm -f -- "$tmp"
+set -C
+cat > "$tmp"
+if [ ! -f "$tmp" ] || [ -L "$tmp" ]; then
+  echo 'refusing non-regular staged file: /var/secrets/.panix-secret.key.suffix.tmp' >&2
+  exit 1
+fi
+`
+		probePrefix = `set -e
+if [ -L '/var/secrets/key' ]; then
+  echo 'refusing to read through symlink: /var/secrets/key' >&2
+  exit 1
+fi
+if [ -d '/var/secrets/key' ]; then
+  echo 'refusing to read directory: /var/secrets/key' >&2
+  exit 1
+fi
+if [ -f '/var/secrets/key' ] && [ ! -L '/var/secrets/key' ]; then
+`
+		probeHash = "  sha256sum -- '/var/secrets/key'\nfi\n"
+	)
+
 	uid := uint(1000)
 	gid := uint(100)
-
-	return []transferCommandScriptCase{
+	tests := []struct {
+		name      string
+		staging   string
+		source    attributes.TransferSource
+		wantWrite string
+		wantProbe string
+	}{
 		{
-			name:    "no ownership defaults to 0700",
-			staging: "/var/secrets/.panix-secret.key.suffix.tmp",
-			source:  attributes.TransferSource{RemotePath: "/var/secrets/key"},
-			want: "set -e\numask 077\nmkdir -p -- '/var/secrets'\n" +
-				"if [ -L '/var/secrets/key' ]; then\n" +
-				"  echo 'refusing to write through symlink: /var/secrets/key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"if [ -d '/var/secrets/key' ]; then\n" +
-				"  echo 'refusing to write to directory: /var/secrets/key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"tmp='/var/secrets/.panix-secret.key.suffix.tmp'\n" +
-				"rm -f -- \"$tmp\"\n" +
-				"set -C\n" +
-				"cat > \"$tmp\"\n" +
-				"if [ ! -f \"$tmp\" ] || [ -L \"$tmp\" ]; then\n" +
-				"  echo 'refusing non-regular staged file: /var/secrets/.panix-secret.key.suffix.tmp' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"chmod -h 0700 -- \"$tmp\"\n",
+			name:      "no ownership enforces the default mode only",
+			staging:   staging,
+			source:    attributes.TransferSource{RemotePath: "/var/secrets/key"},
+			wantWrite: writePrefix + "chmod -h 0700 -- \"$tmp\"\n",
+			wantProbe: probePrefix + "  [ \"$(stat -c '%a' -- '/var/secrets/key')\" = '700' ] || exit 0\n" + probeHash,
 		},
 		{
-			name:    "uid and gid chown between cat and chmod",
-			staging: "/var/secrets/.panix-secret.key.suffix.tmp",
+			name:    "owner before mode",
+			staging: staging,
 			source: attributes.TransferSource{
 				RemotePath:  "/var/secrets/key",
 				UID:         &uid,
 				GID:         &gid,
 				Permissions: attributes.FileMode(0o640),
 			},
-			want: "set -e\numask 077\nmkdir -p -- '/var/secrets'\n" +
-				"if [ -L '/var/secrets/key' ]; then\n" +
-				"  echo 'refusing to write through symlink: /var/secrets/key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"if [ -d '/var/secrets/key' ]; then\n" +
-				"  echo 'refusing to write to directory: /var/secrets/key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"tmp='/var/secrets/.panix-secret.key.suffix.tmp'\n" +
-				"rm -f -- \"$tmp\"\n" +
-				"set -C\n" +
-				"cat > \"$tmp\"\n" +
-				"if [ ! -f \"$tmp\" ] || [ -L \"$tmp\" ]; then\n" +
-				"  echo 'refusing non-regular staged file: /var/secrets/.panix-secret.key.suffix.tmp' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"chown -h 1000:100 -- \"$tmp\"\n" +
-				"chmod -h 0640 -- \"$tmp\"\n",
+			wantWrite: writePrefix + "chown -h 1000:100 -- \"$tmp\"\nchmod -h 0640 -- \"$tmp\"\n",
+			wantProbe: probePrefix +
+				"  [ \"$(stat -c '%u:%g' -- '/var/secrets/key')\" = '1000:100' ] || exit 0\n" +
+				"  [ \"$(stat -c '%a' -- '/var/secrets/key')\" = '640' ] || exit 0\n" + probeHash,
 		},
 		{
 			name:    "spaces and single quotes stay one shell word",
 			staging: "/var/my secrets/.panix-secret.it's a key.suffix.tmp",
 			source:  attributes.TransferSource{RemotePath: "/var/my secrets/it's a key"},
-			want: "set -e\numask 077\nmkdir -p -- '/var/my secrets'\n" +
-				"if [ -L " + quotedTrickyPath + " ]; then\n" +
-				"  echo 'refusing to write through symlink: /var/my secrets/it'\\''s a key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"if [ -d " + quotedTrickyPath + " ]; then\n" +
-				"  echo 'refusing to write to directory: /var/my secrets/it'\\''s a key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"tmp=" + quotedTrickyTemp + "\n" +
-				"rm -f -- \"$tmp\"\n" +
-				"set -C\n" +
-				"cat > \"$tmp\"\n" +
-				"if [ ! -f \"$tmp\" ] || [ -L \"$tmp\" ]; then\n" +
-				"  echo 'refusing non-regular staged file: /var/my secrets/.panix-secret.it'\\''s a key.suffix.tmp' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"chmod -h 0700 -- \"$tmp\"\n",
+			wantWrite: `set -e
+umask 077
+mkdir -p -- '/var/my secrets'
+if [ -L '/var/my secrets/it'\''s a key' ]; then
+  echo 'refusing to write through symlink: /var/my secrets/it'\''s a key' >&2
+  exit 1
+fi
+if [ -d '/var/my secrets/it'\''s a key' ]; then
+  echo 'refusing to write to directory: /var/my secrets/it'\''s a key' >&2
+  exit 1
+fi
+tmp='/var/my secrets/.panix-secret.it'\''s a key.suffix.tmp'
+rm -f -- "$tmp"
+set -C
+cat > "$tmp"
+if [ ! -f "$tmp" ] || [ -L "$tmp" ]; then
+  echo 'refusing non-regular staged file: /var/my secrets/.panix-secret.it'\''s a key.suffix.tmp' >&2
+  exit 1
+fi
+chmod -h 0700 -- "$tmp"
+`,
+			wantProbe: `set -e
+if [ -L '/var/my secrets/it'\''s a key' ]; then
+  echo 'refusing to read through symlink: /var/my secrets/it'\''s a key' >&2
+  exit 1
+fi
+if [ -d '/var/my secrets/it'\''s a key' ]; then
+  echo 'refusing to read directory: /var/my secrets/it'\''s a key' >&2
+  exit 1
+fi
+if [ -f '/var/my secrets/it'\''s a key' ] && [ ! -L '/var/my secrets/it'\''s a key' ]; then
+  [ "$(stat -c '%a' -- '/var/my secrets/it'\''s a key')" = '700' ] || exit 0
+  sha256sum -- '/var/my secrets/it'\''s a key'
+fi
+`,
 		},
 	}
-}
 
-// TestTransferCommandScript pins the exact destination script: step order, the
-// configured ownership and mode, noclobber staging, the post-write regular-file
-// check, and shellquoting of space and quote bearing paths.
-func TestTransferCommandScript(t *testing.T) {
-	t.Parallel()
-
-	for _, tt := range transferCommandScriptCases() {
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, tt.want, transferCommandScript(tt.source.RemotePath, tt.staging, tt.source))
-		})
-	}
-}
-
-// quotedTrickyPath is shellquote.Quote("/var/my secrets/it's a key"): spaces
-// and a single quote stay one literal shell word.
-const quotedTrickyPath = `'/var/my secrets/it'\''s a key'`
-
-// quotedTrickyTemp is the matching staging path quote.
-const quotedTrickyTemp = `'/var/my secrets/.panix-secret.it'\''s a key.suffix.tmp'`
-
-type transferCommandProbeScriptCase struct {
-	name   string
-	source attributes.TransferSource
-	want   string
-}
-
-//nolint:funlen // table fixture
-func transferCommandProbeScriptCases() []transferCommandProbeScriptCase {
-	uid := uint(1000)
-	gid := uint(100)
-
-	return []transferCommandProbeScriptCase{
-		{
-			name:   "no ownership enforces the default mode only",
-			source: attributes.TransferSource{RemotePath: "/var/secrets/key"},
-			want: "set -e\n" +
-				"if [ -L '/var/secrets/key' ]; then\n" +
-				"  echo 'refusing to read through symlink: /var/secrets/key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"if [ -d '/var/secrets/key' ]; then\n" +
-				"  echo 'refusing to read directory: /var/secrets/key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"if [ -f '/var/secrets/key' ] && [ ! -L '/var/secrets/key' ]; then\n" +
-				"  [ \"$(stat -c '%a' -- '/var/secrets/key')\" = '700' ] || exit 0\n" +
-				"  sha256sum -- '/var/secrets/key'\n" +
-				"fi\n",
-		},
-		{
-			name: "owner line runs before the mode line",
-			source: attributes.TransferSource{
-				RemotePath:  "/var/secrets/key",
-				UID:         &uid,
-				GID:         &gid,
-				Permissions: attributes.FileMode(0o640),
-			},
-			want: "set -e\n" +
-				"if [ -L '/var/secrets/key' ]; then\n" +
-				"  echo 'refusing to read through symlink: /var/secrets/key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"if [ -d '/var/secrets/key' ]; then\n" +
-				"  echo 'refusing to read directory: /var/secrets/key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"if [ -f '/var/secrets/key' ] && [ ! -L '/var/secrets/key' ]; then\n" +
-				"  [ \"$(stat -c '%u:%g' -- '/var/secrets/key')\" = '1000:100' ] || exit 0\n" +
-				"  [ \"$(stat -c '%a' -- '/var/secrets/key')\" = '640' ] || exit 0\n" +
-				"  sha256sum -- '/var/secrets/key'\n" +
-				"fi\n",
-		},
-		{
-			name:   "spaces and single quotes stay one shell word",
-			source: attributes.TransferSource{RemotePath: "/var/my secrets/it's a key"},
-			want: "set -e\n" +
-				"if [ -L " + quotedTrickyPath + " ]; then\n" +
-				"  echo 'refusing to read through symlink: /var/my secrets/it'\\''s a key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"if [ -d " + quotedTrickyPath + " ]; then\n" +
-				"  echo 'refusing to read directory: /var/my secrets/it'\\''s a key' >&2\n" +
-				"  exit 1\n" +
-				"fi\n" +
-				"if [ -f " + quotedTrickyPath + " ] && [ ! -L " + quotedTrickyPath + " ]; then\n" +
-				"  [ \"$(stat -c '%a' -- " + quotedTrickyPath + ")\" = '700' ] || exit 0\n" +
-				"  sha256sum -- " + quotedTrickyPath + "\n" +
-				"fi\n",
-		},
-	}
-}
-
-// TestTransferCommandProbeScript pins the exact read-only probe script: symlink
-// and directory rejection, the owner/mode gates that print nothing on mismatch,
-// the sha256sum output, and shellquoting.
-func TestTransferCommandProbeScript(t *testing.T) {
-	t.Parallel()
-
-	for _, tt := range transferCommandProbeScriptCases() {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			assert.Equal(t, tt.want, transferCommandProbeScript(tt.source.RemotePath, tt.source))
+			assert.Equal(t, tt.wantWrite, transferCommandScript(tt.source.RemotePath, tt.staging, tt.source), "write")
+			assert.Equal(t, tt.wantProbe, transferCommandProbeScript(tt.source.RemotePath, tt.source), "probe")
 		})
 	}
 }
@@ -333,11 +258,8 @@ func runTransferCommandProbeScript(t *testing.T, script string) (string, error) 
 	t.Helper()
 
 	output, err := exec.CommandContext(t.Context(), "sh", "-c", script).Output() //nolint:gosec // script is the unit under test
-	if err != nil {
-		return string(output), err
-	}
 
-	return string(output), nil
+	return string(output), err
 }
 
 // TestTransferCommandProbeScript_IsReadOnly pins that a metadata mismatch
@@ -418,6 +340,9 @@ func TestTransferCommandPipeSpecElevation(t *testing.T) {
 
 			assert.Equal(t, []string{"sh", "-u", "-c", "printf secret"}, plan.Source)
 
+			probe := assertShScriptArgv(t, plan.Probe, tt.wantSudo)
+			assert.Contains(t, probe, "sha256sum -- '/var/secrets/key'")
+
 			script := assertShScriptArgv(t, plan.Write, tt.wantSudo)
 			staging := stagingPathFromScript(t, script)
 
@@ -461,8 +386,8 @@ func TestTransferCommandPipeSpec_UniqueStagingPath(t *testing.T) {
 	assert.Equal(t, "rm -f -- '"+secondStaging+"'\n", assertShScriptArgv(t, second.Cleanup, false))
 }
 
-// TestTransferCommandPipeSpecBootstrapping pins the /mnt prefix on the
-// destination script: NixOS-bootstrapped content is prefixed until the
+// TestTransferCommandPipeSpecBootstrapping pins the /mnt prefix in the
+// probe and commit: NixOS-bootstrapped content is prefixed until the
 // machine is bootstrapped, staging content (and every other bootstrap mode)
 // never is.
 func TestTransferCommandPipeSpecBootstrapping(t *testing.T) {
@@ -472,31 +397,31 @@ func TestTransferCommandPipeSpecBootstrapping(t *testing.T) {
 		name            string
 		bootstrapped    bool
 		bootstrapsNixOS bool
-		wantScript      string
-		wantNoScript    string
+		wantPath        string
+		wantNoMount     bool
 	}{
 		{
 			name:            "nixos-bootstrapped content gets the bootstrapping prefix",
 			bootstrapsNixOS: true,
-			wantScript:      "mv -T -- \"$tmp\" '/mnt/var/secrets/key'",
+			wantPath:        "/mnt/var/secrets/key",
 		},
 		{
 			name:            "nixos-bootstrapped content drops the prefix once bootstrapped",
 			bootstrapped:    true,
 			bootstrapsNixOS: true,
-			wantScript:      "mv -T -- \"$tmp\" '/var/secrets/key'",
-			wantNoScript:    "/mnt",
+			wantPath:        "/var/secrets/key",
+			wantNoMount:     true,
 		},
 		{
-			name:         "staging transfers never get the prefix",
-			wantScript:   "mv -T -- \"$tmp\" '/var/secrets/key'",
-			wantNoScript: "/mnt",
+			name:        "staging transfers never get the prefix",
+			wantPath:    "/var/secrets/key",
+			wantNoMount: true,
 		},
 		{
 			name:            "non-NixOS bootstrap modes never get the prefix",
 			bootstrapsNixOS: false,
-			wantScript:      "mv -T -- \"$tmp\" '/var/secrets/key'",
-			wantNoScript:    "/mnt",
+			wantPath:        "/var/secrets/key",
+			wantNoMount:     true,
 		},
 	}
 
@@ -510,68 +435,16 @@ func TestTransferCommandPipeSpecBootstrapping(t *testing.T) {
 			source := attributes.TransferSource{Command: "printf secret", RemotePath: "/var/secrets/key"}
 			plan := transferCommandPipeSpec(mach, source, tt.bootstrapsNixOS)
 
-			script := assertShScriptArgv(t, plan.Commit, false)
-			assert.Contains(t, script, tt.wantScript)
+			commit := assertShScriptArgv(t, plan.Commit, false)
+			assert.Contains(t, commit, "mv -T -- \"$tmp\" '"+tt.wantPath+"'")
 
-			if tt.wantNoScript != "" {
-				assert.NotContains(t, script, tt.wantNoScript)
+			probe := assertShScriptArgv(t, plan.Probe, false)
+			assert.Contains(t, probe, "sha256sum -- '"+tt.wantPath+"'")
+
+			if tt.wantNoMount {
+				assert.NotContains(t, commit, "/mnt")
+				assert.NotContains(t, probe, "/mnt")
 			}
-		})
-	}
-}
-
-// TestTransferCommandPipeSpecProbe pins probe argv routing: the same
-// elevation and bootstrapping prefix rules as the write argv, plus the
-// sha256sum marker.
-func TestTransferCommandPipeSpecProbe(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name            string
-		isRoot          bool
-		bootstrapped    bool
-		bootstrapsNixOS bool
-		wantSudo        bool
-		wantScript      string
-	}{
-		{
-			name:       "root runs the probe directly",
-			isRoot:     true,
-			wantScript: "sha256sum -- '/var/secrets/key'",
-		},
-		{
-			name:       "non-root elevates the probe",
-			isRoot:     false,
-			wantSudo:   true,
-			wantScript: "sha256sum -- '/var/secrets/key'",
-		},
-		{
-			name:            "nixos-bootstrapped content probes the bootstrapping root",
-			isRoot:          true,
-			bootstrapsNixOS: true,
-			wantScript:      "sha256sum -- '/mnt/var/secrets/key'",
-		},
-		{
-			name:            "bootstrapped nixos content probes the final root",
-			isRoot:          true,
-			bootstrapped:    true,
-			bootstrapsNixOS: true,
-			wantScript:      "sha256sum -- '/var/secrets/key'",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			mach := newLocalTransferMachine(t, tt.isRoot)
-			mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: tt.isRoot, Bootstrapped: tt.bootstrapped})
-
-			source := attributes.TransferSource{Command: "printf secret", RemotePath: "/var/secrets/key"}
-			plan := transferCommandPipeSpec(mach, source, tt.bootstrapsNixOS)
-
-			script := assertShScriptArgv(t, plan.Probe, tt.wantSudo)
-			assert.Contains(t, script, tt.wantScript)
 		})
 	}
 }
@@ -582,16 +455,15 @@ func TestTransferCommandPipeSpecProbe(t *testing.T) {
 func assertShScriptArgv(t *testing.T, argv []string, wantSudo bool) string {
 	t.Helper()
 
+	require.GreaterOrEqual(t, len(argv), 3)
 	script := argv[len(argv)-1]
 	assert.Equal(t, []string{"sh", "-c", script}, argv[len(argv)-3:])
 
 	if wantSudo {
 		assert.Equal(t, []string{"sudo"}, argv[:len(argv)-3])
-
-		return script
+	} else {
+		assert.Empty(t, argv[:len(argv)-3], "elevation must be absent")
 	}
-
-	assert.Empty(t, argv[:len(argv)-3], "elevation must be absent")
 
 	return script
 }
@@ -735,39 +607,65 @@ func TestTransferCommand_ConditionalWrite(t *testing.T) {
 	assertCommandTestMode(t, destination, 0o640)
 }
 
-// TestTransferCommand_RefusesSymlinkDestination pins that a symlink planted at
-// the destination is rejected by both the probe and the write script, so the
-// file it points at is never clobbered.
-func TestTransferCommand_RefusesSymlinkDestination(t *testing.T) {
+func TestTransferCommand_RefusesUnsafeDestination(t *testing.T) {
 	t.Parallel()
 
-	mach := newLocalTransferMachine(t, true)
-	exc, _ := realExecutionerFor(t, mach)
+	for _, tt := range []struct {
+		name    string
+		wantErr string
+		isDir   bool
+		isLink  bool
+	}{
+		{name: "directory", wantErr: "directory", isDir: true},
+		{name: "symlink to file", wantErr: "symlink", isLink: true},
+		{name: "symlink to directory", wantErr: "symlink", isDir: true, isLink: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	dir := t.TempDir()
-	victim := filepath.Join(dir, "victim")
-	require.NoError(t, os.WriteFile(victim, []byte("keep me"), 0o600))
+			mach := newLocalTransferMachine(t, true)
+			exc, _ := realExecutionerFor(t, mach)
+			dir := t.TempDir()
+			destination := filepath.Join(dir, "secret.bin")
 
-	destination := filepath.Join(dir, "secret.bin")
-	require.NoError(t, os.Symlink(victim, destination))
+			target := destination
+			if tt.isLink {
+				target = filepath.Join(dir, "target")
+			}
 
-	source := attributes.TransferSource{
-		Command:     "printf replacement",
-		RemotePath:  destination,
-		Permissions: attributes.FileMode(0o600),
+			if tt.isDir {
+				require.NoError(t, os.Mkdir(target, 0o700))
+			} else {
+				require.NoError(t, os.WriteFile(target, []byte("keep me"), 0o600))
+			}
+
+			if tt.isLink {
+				require.NoError(t, os.Symlink(target, destination))
+			}
+
+			source := attributes.TransferSource{
+				Command:     "printf replacement",
+				RemotePath:  destination,
+				Permissions: attributes.FileMode(0o600),
+			}
+			require.ErrorContains(t, TransferCommand(exc, mach, source, "secrets", false), tt.wantErr)
+
+			if tt.isDir {
+				entries, err := os.ReadDir(target)
+				require.NoError(t, err)
+				assert.Empty(t, entries, "no payload may land inside the directory")
+			} else {
+				assert.Equal(t, []byte("keep me"), readCommandTestFile(t, target), "the symlink target must never be written")
+				assertCommandTestMode(t, target, 0o600)
+
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				assert.Len(t, entries, 2, "the refused transfer must not leave a temp file behind")
+			}
+
+			assertNoStagedTransferFiles(t, dir)
+		})
 	}
-
-	err := TransferCommand(exc, mach, source, "secrets", false)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "symlink")
-
-	assert.Equal(t, []byte("keep me"), readCommandTestFile(t, victim),
-		"the symlink target must never be written")
-	assertCommandTestMode(t, victim, 0o600)
-
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	assert.Len(t, entries, 2, "the refused transfer must not leave a temp file behind")
 }
 
 // TestTransferCommand_CleansTempFileOnFailure pins the trap: a failure after
@@ -862,68 +760,6 @@ func TestTransferCommand_StreamFailureLeavesNoPartialFile(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "the trap must remove the streamed temp file")
-}
-
-// TestTransferCommand_RefusesDirectoryDestination pins that a directory at the
-// destination is rejected instead of having the secret moved inside it, and no
-// staged file remains.
-func TestTransferCommand_RefusesDirectoryDestination(t *testing.T) {
-	t.Parallel()
-
-	mach := newLocalTransferMachine(t, true)
-	exc, _ := realExecutionerFor(t, mach)
-
-	dir := t.TempDir()
-	destination := filepath.Join(dir, "secret.bin")
-	require.NoError(t, os.Mkdir(destination, 0o700))
-
-	source := attributes.TransferSource{
-		Command:     "printf secret",
-		RemotePath:  destination,
-		Permissions: attributes.FileMode(0o600),
-	}
-
-	err := TransferCommand(exc, mach, source, "secrets", false)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "directory")
-
-	entries, err := os.ReadDir(destination)
-	require.NoError(t, err)
-	assert.Empty(t, entries, "the secret must not be moved inside the directory")
-
-	assertNoStagedTransferFiles(t, dir)
-}
-
-// TestTransferCommand_RefusesSymlinkToDirectoryDestination pins that a symlink
-// to a directory is rejected and nothing lands inside the target directory.
-func TestTransferCommand_RefusesSymlinkToDirectoryDestination(t *testing.T) {
-	t.Parallel()
-
-	mach := newLocalTransferMachine(t, true)
-	exc, _ := realExecutionerFor(t, mach)
-
-	dir := t.TempDir()
-	targetDir := filepath.Join(dir, "target")
-	require.NoError(t, os.Mkdir(targetDir, 0o700))
-
-	destination := filepath.Join(dir, "secret.bin")
-	require.NoError(t, os.Symlink(targetDir, destination))
-
-	source := attributes.TransferSource{
-		Command:     "printf secret",
-		RemotePath:  destination,
-		Permissions: attributes.FileMode(0o600),
-	}
-
-	err := TransferCommand(exc, mach, source, "secrets", false)
-	require.Error(t, err)
-	require.ErrorContains(t, err, "symlink")
-
-	entries, err := os.ReadDir(targetDir)
-	require.NoError(t, err)
-	assert.Empty(t, entries, "the symlinked directory must stay empty")
-
-	assertNoStagedTransferFiles(t, dir)
 }
 
 // TestTransferCommand_StreamedSourceFailureLeavesNothing pins the >4 MiB path:

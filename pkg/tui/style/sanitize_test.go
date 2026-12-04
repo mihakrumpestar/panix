@@ -23,6 +23,7 @@ func TestSanitizeTerminalOutput(t *testing.T) {
 		{"OSC 52 clipboard stripped (ST)", "a\x1b]52;c;c2VjcmV0\x1b\\b", "ab"},
 		{"OSC 8 hyperlink stripped", "a\x1b]8;;https://example.com\x1b\\click\x1b]8;;\x1b\\b", "aclickb"},
 		{"DCS stripped", "a\x1bP1;2|payload\x1b\\b", "ab"},
+		{"BEL does not terminate DCS", "a\x1bPpayload\x07ignored\x1b\\b", "ab"},
 		{"SOS stripped", "a\x1bXpayload\x1b\\b", "ab"},
 		{"PM stripped", "a\x1b^payload\x1b\\b", "ab"},
 		{"APC stripped", "a\x1b_payload\x1b\\b", "ab"},
@@ -35,6 +36,7 @@ func TestSanitizeTerminalOutput(t *testing.T) {
 		{"Unicode C1 control stripped", "a\u0085b", "ab"},
 		{"printable Unicode kept", "héllo 📦", "héllo 📦"},
 		{"incomplete CSI dropped", "a\x1b[31", "a"},
+		{"malformed CSI drops remaining input", "a\x1b[31\nb", "a"},
 		{"lone trailing ESC dropped", "a\x1b", "a"},
 		{"unterminated OSC dropped", "a\x1b]52;c;secret", "a"},
 	}

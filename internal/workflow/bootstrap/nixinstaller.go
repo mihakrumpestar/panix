@@ -2,11 +2,11 @@ package bootstrap
 
 import (
 	"path"
-	"slices"
 
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/workflow/phaseops"
+	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/pkg/errors"
 )
 
@@ -45,25 +45,11 @@ func installNix(exc *executioner.Executioner, machineI *machine.Machine) error {
 // installer into it, and makes it executable. It returns the staged path so
 // the caller can run and clean up exactly this run's artifact.
 func fetchNixInstaller(exc *executioner.Executioner, machineI *machine.Machine, source string) (string, error) {
-	stagingDir, err := newStagingDirPath(installerStagingPrefix)
+	nixCfg := &machineI.Bootstrap.Nix
+
+	installerPath, err := stageArtifact(exc, machineI, source, installerStagingPrefix, installerFileName, "nix installer",
+		nixCfg.CurlCommand, nixCfg.CurlDefaultFlags)
 	if err != nil {
-		return "", err
-	}
-
-	err = createPrivateStagingDir(exc, machineI, stagingDir)
-	if err != nil {
-		return "", err
-	}
-
-	cleanup := func() { _ = removeStagingDir(exc, machineI, stagingDir) }
-
-	installerPath := path.Join(stagingDir, installerFileName)
-
-	err = downloadOrTransfer(exc, machineI, source, installerPath, "nix installer",
-		machineI.Bootstrap.Nix.CurlCommand, machineI.Bootstrap.Nix.CurlDefaultFlags)
-	if err != nil {
-		cleanup()
-
 		return "", err
 	}
 
@@ -75,7 +61,7 @@ func fetchNixInstaller(exc *executioner.Executioner, machineI *machine.Machine, 
 		[]string{"chmod", "+x", installerPath},
 	)
 	if err != nil {
-		cleanup()
+		_ = removeStagingDir(exc, machineI, path.Dir(installerPath))
 
 		return "", errors.Wrap(err, "nix installer chmod failed")
 	}
@@ -89,7 +75,7 @@ func fetchNixInstaller(exc *executioner.Executioner, machineI *machine.Machine, 
 // file is exec'd directly: a shell script runs via its shebang, an installer
 // binary runs natively.
 func nixInstallerRunArgv(machineI *machine.Machine, installerPath string) []string {
-	return slices.Concat(
+	return argv.Argv(
 		machineI.MaybeSudo(),
 		[]string{installerPath},
 		machineI.Bootstrap.Nix.Args,
@@ -105,11 +91,8 @@ func runNixInstaller(exc *executioner.Executioner, machineI *machine.Machine, in
 		nixInstallerRunArgv(machineI, installerPath),
 		executioner.Trim(),
 	)
-	if err != nil {
-		return errors.Wrap(err, "nix installer run failed")
-	}
 
-	return nil
+	return errors.Wrap(err, "nix installer run failed")
 }
 
 // verifyNixInstallation re-probes nix and refreshes MetaInspect.NixAvailable.

@@ -21,10 +21,8 @@ type CommandLog struct {
 	StatusIfFailed  string          `json:"-"`
 	Command         *buffer.LineBuf `json:"command,omitempty"`
 
-	Output         *buffer.LinesBufVer                    `json:"output"`
-	TimeAndState   *atomictimeandstate.AtomicTimeAndState `json:"time_and_state,omitempty"`
-	PendingNewline bool                                   `json:"-"`
-	CarriageReturn bool                                   `json:"-"` // cursor at column 0 after trailing \r
+	Output       *buffer.LinesBufVer                    `json:"output"`
+	TimeAndState *atomictimeandstate.AtomicTimeAndState `json:"time_and_state,omitempty"`
 
 	Xpath       xpath.Xpath `json:"xpath,omitzero"`
 	LabelXpath  xpath.Xpath `json:"-"`

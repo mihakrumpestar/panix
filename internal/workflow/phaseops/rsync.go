@@ -2,13 +2,13 @@ package phaseops
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/nix/config"
+	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/shellquote"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/pkg/errors"
@@ -24,29 +24,11 @@ func TransferFile(
 	transferOfWhat string,
 	bootstrapsNixOS bool,
 ) error {
-	activeSSH := machine.GetActiveSSH()
-
-	commandWithArgs := rsyncCommandArgs(machine, activeSSH, source)
-	commandWithArgs = append(commandWithArgs, source.LocalPath)
-
-	secretRemotePath := machine.MaybeBootstrappingPath(source.RemotePath, bootstrapsNixOS)
-
-	if activeSSH.IsLocal() {
-		commandWithArgs = append(commandWithArgs, secretRemotePath)
-	} else {
-		sshArgs := activeSSH.MaybeSSHCommandArguments()
-		if len(sshArgs) != 0 {
-			commandWithArgs = append(commandWithArgs, "-e=ssh "+strings.Join(sshArgs, " "))
-		}
-
-		commandWithArgs = append(commandWithArgs, fmt.Sprintf("%s:%s", activeSSH.SSHTarget(), secretRemotePath))
-	}
-
 	err := exc.Exec(
 		"transfer of "+transferOfWhat,
 		"transferring "+transferOfWhat,
 		transferOfWhat+" transfer failed",
-		commandWithArgs,
+		rsyncCommandArgs(machine, machine.GetActiveSSH(), source, bootstrapsNixOS),
 		executioner.DisableAutoSSHCommand(),
 		executioner.Trim(),
 	)
@@ -57,31 +39,39 @@ func TransferFile(
 	return nil
 }
 
-// rsyncCommandArgs assembles the leading argv: the configured command, default
-// flags, elevation and --chmod/--chown.
-//
 // Remotely the receiving rsync writes the files, so sudo rides along via
 // --rsync-path; locally the whole command is elevated instead. --rsync-path is
 // also the only channel a configured command reaches the remote side on, so it
 // is emitted whenever the command is not the built-in one.
-func rsyncCommandArgs(machine *machine.Machine, activeSSH ssh.SSHClient, source attributes.TransferSource) []string {
-	commandWithArgs := slices.Concat(machine.RsyncCommand, machine.RsyncDefaultFlags)
+func rsyncCommandArgs(machine *machine.Machine, activeSSH ssh.SSHClient, source attributes.TransferSource, bootstrapsNixOS bool) []string {
 	maybeSudo := machine.MaybeSudo()
 
-	switch {
-	case activeSSH.IsLocal() && len(maybeSudo) != 0:
-		commandWithArgs = slices.Concat(maybeSudo, commandWithArgs)
-	case !activeSSH.IsLocal() && (len(maybeSudo) != 0 || !nixconfig.IsStockRsyncCommand(machine.RsyncCommand)):
-		commandWithArgs = append(commandWithArgs, "--rsync-path="+remoteRsyncPath(maybeSudo, machine.RsyncCommand))
-	}
+	var localSudo, remoteRsync, ownership, transport []string
 
-	commandWithArgs = append(commandWithArgs, "--chmod="+rsyncChmodFlag(source.Permissions))
+	if activeSSH.IsLocal() {
+		localSudo = maybeSudo
+	} else if len(maybeSudo) != 0 || !nixconfig.IsStockRsyncCommand(machine.RsyncCommand) {
+		remoteRsync = []string{"--rsync-path=" + remoteRsyncPath(maybeSudo, machine.RsyncCommand)}
+	}
 
 	if source.UID != nil && source.GID != nil {
-		commandWithArgs = append(commandWithArgs, fmt.Sprintf("--chown=%d:%d", *source.UID, *source.GID))
+		ownership = []string{fmt.Sprintf("--chown=%d:%d", *source.UID, *source.GID)}
 	}
 
-	return commandWithArgs
+	destination := machine.MaybeBootstrappingPath(source.RemotePath, bootstrapsNixOS)
+
+	if !activeSSH.IsLocal() {
+		sshArgs := activeSSH.MaybeSSHCommandArguments()
+		if len(sshArgs) != 0 {
+			transport = []string{"-e=ssh " + strings.Join(sshArgs, " ")}
+		}
+
+		destination = activeSSH.SSHTarget() + ":" + destination
+	}
+
+	return argv.Argv(localSudo, machine.RsyncCommand, machine.RsyncDefaultFlags, remoteRsync,
+		[]string{"--chmod=" + rsyncChmodFlag(source.Permissions)}, ownership,
+		[]string{source.LocalPath}, transport, []string{destination})
 }
 
 // remoteRsyncPath renders the --rsync-path value: the elevation command followed
@@ -92,7 +82,7 @@ func rsyncCommandArgs(machine *machine.Machine, activeSSH ssh.SSHClient, source 
 // invocation. Elements are quoted only when they are not already one inert
 // word, keeping the common `sudo rsync` form unchanged.
 func remoteRsyncPath(maybeSudo, rsyncCommand []string) string {
-	parts := slices.Concat(maybeSudo, rsyncCommand)
+	parts := argv.Argv(maybeSudo, rsyncCommand)
 
 	quoted := make([]string, len(parts))
 	for i, part := range parts {

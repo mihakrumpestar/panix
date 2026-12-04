@@ -9,7 +9,8 @@ import (
 	"codeberg.org/tslocum/cview"
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/vt"
-	"github.com/mihakrumpestar/panix/pkg/tui/style"
+
+	"github.com/mihakrumpestar/panix/pkg/buffer"
 )
 
 func makeStringLines(n int) []string {
@@ -89,6 +90,26 @@ func newCviewTV(height int) *cview.TextView {
 	return textView
 }
 
+func cviewWithContent(height int, lines []string, colored bool) *cview.TextView {
+	text := strings.Join(lines, "\n")
+
+	textView := newCviewTV(height)
+	if colored {
+		textView.SetDynamicColors(true)
+	}
+
+	textView.SetText(text)
+
+	return textView
+}
+
+func bubblesWithContent(height int, lines []string) bubbles.Model {
+	vp := bubbles.New(bubbles.WithWidth(80), bubbles.WithHeight(height))
+	vp.SetContentLines(lines)
+
+	return vp
+}
+
 // --- New (viewport creation) ---
 
 func Benchmark__New(b *testing.B) {
@@ -158,8 +179,7 @@ func Benchmark_Bubbles__SetContentLines(b *testing.B) {
 // --- View (large, 1000 lines) ---
 
 func Benchmark__View(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(24))
-	setTestContent(b, &mdl, strLines(makeStringLines(1000)...))
+	mdl := testViewport(b, 80, 24, strLines(makeStringLines(1000)...))
 	mdl.SetYOffset(500)
 
 	b.ResetTimer()
@@ -170,8 +190,7 @@ func Benchmark__View(b *testing.B) {
 }
 
 func Benchmark_Bubbles__View(b *testing.B) {
-	mdl := bubbles.New(bubbles.WithWidth(80), bubbles.WithHeight(24))
-	mdl.SetContentLines(makeStringLines(1000))
+	mdl := bubblesWithContent(24, makeStringLines(1000))
 	mdl.SetYOffset(500)
 
 	b.ResetTimer()
@@ -182,8 +201,7 @@ func Benchmark_Bubbles__View(b *testing.B) {
 }
 
 func Benchmark__ViewANSI(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(24))
-	setTestContent(b, &mdl, strLines(makeStringANSILines(1000)...))
+	mdl := testViewport(b, 80, 24, strLines(makeStringANSILines(1000)...))
 	mdl.SetYOffset(500)
 
 	b.ResetTimer()
@@ -194,8 +212,7 @@ func Benchmark__ViewANSI(b *testing.B) {
 }
 
 func Benchmark_Bubbles__ViewANSI(b *testing.B) {
-	mdl := bubbles.New(bubbles.WithWidth(80), bubbles.WithHeight(24))
-	mdl.SetContentLines(makeStringANSILines(1000))
+	mdl := bubblesWithContent(24, makeStringANSILines(1000))
 	mdl.SetYOffset(500)
 
 	b.ResetTimer()
@@ -206,8 +223,7 @@ func Benchmark_Bubbles__ViewANSI(b *testing.B) {
 }
 
 func Benchmark__ViewANSIScroll(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(24))
-	setTestContent(b, &mdl, strLines(makeStringANSILines(1000)...))
+	mdl := testViewport(b, 80, 24, strLines(makeStringANSILines(1000)...))
 
 	b.ResetTimer()
 
@@ -218,8 +234,7 @@ func Benchmark__ViewANSIScroll(b *testing.B) {
 }
 
 func Benchmark_Bubbles__ViewANSIScroll(b *testing.B) {
-	mdl := bubbles.New(bubbles.WithWidth(80), bubbles.WithHeight(24))
-	mdl.SetContentLines(makeStringANSILines(1000))
+	mdl := bubblesWithContent(24, makeStringANSILines(1000))
 
 	b.ResetTimer()
 
@@ -230,8 +245,7 @@ func Benchmark_Bubbles__ViewANSIScroll(b *testing.B) {
 }
 
 func Benchmark__ViewScroll(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(24))
-	setTestContent(b, &mdl, strLines(makeStringLines(1000)...))
+	mdl := testViewport(b, 80, 24, strLines(makeStringLines(1000)...))
 
 	b.ResetTimer()
 
@@ -242,8 +256,7 @@ func Benchmark__ViewScroll(b *testing.B) {
 }
 
 func Benchmark_Bubbles__ViewScroll(b *testing.B) {
-	mdl := bubbles.New(bubbles.WithWidth(80), bubbles.WithHeight(24))
-	mdl.SetContentLines(makeStringLines(1000))
+	mdl := bubblesWithContent(24, makeStringLines(1000))
 
 	b.ResetTimer()
 
@@ -256,8 +269,7 @@ func Benchmark_Bubbles__ViewScroll(b *testing.B) {
 // --- View (small, 50 lines) ---
 
 func Benchmark__ViewSmall(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(8))
-	setTestContent(b, &mdl, strLines(makeStringLines(50)...))
+	mdl := testViewport(b, 80, 8, strLines(makeStringLines(50)...))
 	mdl.SetYOffset(20)
 
 	b.ResetTimer()
@@ -268,8 +280,7 @@ func Benchmark__ViewSmall(b *testing.B) {
 }
 
 func Benchmark_Bubbles__ViewSmall(b *testing.B) {
-	mdl := bubbles.New(bubbles.WithWidth(80), bubbles.WithHeight(8))
-	mdl.SetContentLines(makeStringLines(50))
+	mdl := bubblesWithContent(8, makeStringLines(50))
 	mdl.SetYOffset(20)
 
 	b.ResetTimer()
@@ -280,8 +291,7 @@ func Benchmark_Bubbles__ViewSmall(b *testing.B) {
 }
 
 func Benchmark__ViewSmallANSI(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(8))
-	setTestContent(b, &mdl, strLines(makeStringANSILines(50)...))
+	mdl := testViewport(b, 80, 8, strLines(makeStringANSILines(50)...))
 	mdl.SetYOffset(20)
 
 	b.ResetTimer()
@@ -292,8 +302,7 @@ func Benchmark__ViewSmallANSI(b *testing.B) {
 }
 
 func Benchmark_Bubbles__ViewSmallANSI(b *testing.B) {
-	mdl := bubbles.New(bubbles.WithWidth(80), bubbles.WithHeight(8))
-	mdl.SetContentLines(makeStringANSILines(50))
+	mdl := bubblesWithContent(8, makeStringANSILines(50))
 	mdl.SetYOffset(20)
 
 	b.ResetTimer()
@@ -304,8 +313,7 @@ func Benchmark_Bubbles__ViewSmallANSI(b *testing.B) {
 }
 
 func Benchmark__ViewSmallANSIScroll(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(8))
-	setTestContent(b, &mdl, strLines(makeStringANSILines(50)...))
+	mdl := testViewport(b, 80, 8, strLines(makeStringANSILines(50)...))
 
 	b.ResetTimer()
 
@@ -316,8 +324,7 @@ func Benchmark__ViewSmallANSIScroll(b *testing.B) {
 }
 
 func Benchmark_Bubbles__ViewSmallANSIScroll(b *testing.B) {
-	mdl := bubbles.New(bubbles.WithWidth(80), bubbles.WithHeight(8))
-	mdl.SetContentLines(makeStringANSILines(50))
+	mdl := bubblesWithContent(8, makeStringANSILines(50))
 
 	b.ResetTimer()
 
@@ -328,8 +335,7 @@ func Benchmark_Bubbles__ViewSmallANSIScroll(b *testing.B) {
 }
 
 func Benchmark__ViewSmallScroll(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(8))
-	setTestContent(b, &mdl, strLines(makeStringLines(50)...))
+	mdl := testViewport(b, 80, 8, strLines(makeStringLines(50)...))
 
 	b.ResetTimer()
 
@@ -340,8 +346,7 @@ func Benchmark__ViewSmallScroll(b *testing.B) {
 }
 
 func Benchmark_Bubbles__ViewSmallScroll(b *testing.B) {
-	mdl := bubbles.New(bubbles.WithWidth(80), bubbles.WithHeight(8))
-	mdl.SetContentLines(makeStringLines(50))
+	mdl := bubblesWithContent(8, makeStringLines(50))
 
 	b.ResetTimer()
 
@@ -353,12 +358,17 @@ func Benchmark_Bubbles__ViewSmallScroll(b *testing.B) {
 
 // --- Content append (most common TUI pattern: logs grow) ---
 
-func Benchmark__SetContentLines_Append(b *testing.B) {
+func appendBenchViewport() (Viewport, *buffer.LinesBuf) {
 	content := strLines(makeStringANSILines(500)...)
-	defer content.Release()
-
 	mdl := New(WithWidth(80), WithHeight(24))
 	_ = mdl.SetContentBuf(content)
+
+	return mdl, content
+}
+
+func Benchmark__SetContentLines_Append(b *testing.B) {
+	mdl, content := appendBenchViewport()
+	defer content.Release()
 
 	b.ResetTimer()
 
@@ -372,11 +382,9 @@ func Benchmark__SetContentLines_Append(b *testing.B) {
 }
 
 func Benchmark__SetContentLines_Append_ThenView(b *testing.B) {
-	content := strLines(makeStringANSILines(500)...)
+	mdl, content := appendBenchViewport()
 	defer content.Release()
 
-	mdl := New(WithWidth(80), WithHeight(24))
-	_ = mdl.SetContentBuf(content)
 	_ = mdl.Render()
 
 	b.ResetTimer()
@@ -394,9 +402,7 @@ func Benchmark__SetContentLines_Append_ThenView(b *testing.B) {
 // --- Scrollbar benchmarks (measures renderUnborderedInto with scrollbar) ---
 
 func Benchmark__ViewScrollbar(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(24),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(b, &mdl, strLines(makeStringANSILines(1000)...))
+	mdl := testViewport(b, 80, 24, strLines(makeStringANSILines(1000)...), testScrollbar())
 	mdl.SetYOffset(500)
 	_ = mdl.Render()
 
@@ -410,9 +416,7 @@ func Benchmark__ViewScrollbar(b *testing.B) {
 }
 
 func Benchmark__ViewScrollbarSmall(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(8),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(b, &mdl, strLines(makeStringANSILines(50)...))
+	mdl := testViewport(b, 80, 8, strLines(makeStringANSILines(50)...), testScrollbar())
 	_ = mdl.Render()
 
 	b.ResetTimer()
@@ -425,8 +429,7 @@ func Benchmark__ViewScrollbarSmall(b *testing.B) {
 }
 
 func Benchmark__SetContentLines_FullReplace(b *testing.B) {
-	mdl := New(WithWidth(80), WithHeight(24))
-	setTestContent(b, &mdl, strLines(makeStringANSILines(500)...))
+	mdl := testViewport(b, 80, 24, strLines(makeStringANSILines(500)...))
 
 	b.ResetTimer()
 
@@ -462,8 +465,7 @@ func Benchmark_Cview__New(b *testing.B) {
 // --- Cview New + SetContentLines (typical usage) ---
 
 func Benchmark_Cview__NewAndSetContentLines(b *testing.B) {
-	lines := makeStringLines(1000)
-	text := strings.Join(lines, "\n")
+	text := strings.Join(makeStringLines(1000), "\n")
 
 	b.ResetTimer()
 
@@ -476,8 +478,7 @@ func Benchmark_Cview__NewAndSetContentLines(b *testing.B) {
 // --- Cview SetContentLines (reuse viewport) ---
 
 func Benchmark_Cview__SetContentLines(b *testing.B) {
-	lines := makeStringLines(1000)
-	text := strings.Join(lines, "\n")
+	text := strings.Join(makeStringLines(1000), "\n")
 	textView := newCviewTV(24)
 
 	b.ResetTimer()
@@ -490,10 +491,7 @@ func Benchmark_Cview__SetContentLines(b *testing.B) {
 // --- Cview View (large, 1000 lines) ---
 
 func Benchmark_Cview__View(b *testing.B) {
-	lines := makeStringLines(1000)
-	text := strings.Join(lines, "\n")
-	textView := newCviewTV(24)
-	textView.SetText(text)
+	textView := cviewWithContent(24, makeStringLines(1000), false)
 	textView.ScrollTo(500, 0)
 
 	screen := mustInitScreen(24)
@@ -506,11 +504,7 @@ func Benchmark_Cview__View(b *testing.B) {
 }
 
 func Benchmark_Cview__ViewANSI(b *testing.B) {
-	lines := makeCviewColorLines(1000)
-	text := strings.Join(lines, "\n")
-	textView := newCviewTV(24)
-	textView.SetDynamicColors(true)
-	textView.SetText(text)
+	textView := cviewWithContent(24, makeCviewColorLines(1000), true)
 	textView.ScrollTo(500, 0)
 
 	screen := mustInitScreen(24)
@@ -523,12 +517,7 @@ func Benchmark_Cview__ViewANSI(b *testing.B) {
 }
 
 func Benchmark_Cview__ViewANSIScroll(b *testing.B) {
-	lines := makeCviewColorLines(1000)
-	text := strings.Join(lines, "\n")
-	textView := newCviewTV(24)
-	textView.SetDynamicColors(true)
-	textView.SetText(text)
-
+	textView := cviewWithContent(24, makeCviewColorLines(1000), true)
 	screen := mustInitScreen(24)
 
 	b.ResetTimer()
@@ -540,11 +529,7 @@ func Benchmark_Cview__ViewANSIScroll(b *testing.B) {
 }
 
 func Benchmark_Cview__ViewScroll(b *testing.B) {
-	lines := makeStringLines(1000)
-	text := strings.Join(lines, "\n")
-	textView := newCviewTV(24)
-	textView.SetText(text)
-
+	textView := cviewWithContent(24, makeStringLines(1000), false)
 	screen := mustInitScreen(24)
 
 	b.ResetTimer()
@@ -558,10 +543,7 @@ func Benchmark_Cview__ViewScroll(b *testing.B) {
 // --- Cview View (small, 50 lines) ---
 
 func Benchmark_Cview__ViewSmall(b *testing.B) {
-	lines := makeStringLines(50)
-	text := strings.Join(lines, "\n")
-	textView := newCviewTV(8)
-	textView.SetText(text)
+	textView := cviewWithContent(8, makeStringLines(50), false)
 	textView.ScrollTo(20, 0)
 
 	screen := mustInitScreen(8)
@@ -574,11 +556,7 @@ func Benchmark_Cview__ViewSmall(b *testing.B) {
 }
 
 func Benchmark_Cview__ViewSmallANSI(b *testing.B) {
-	lines := makeCviewColorLines(50)
-	text := strings.Join(lines, "\n")
-	textView := newCviewTV(8)
-	textView.SetDynamicColors(true)
-	textView.SetText(text)
+	textView := cviewWithContent(8, makeCviewColorLines(50), true)
 	textView.ScrollTo(20, 0)
 
 	screen := mustInitScreen(8)
@@ -591,12 +569,7 @@ func Benchmark_Cview__ViewSmallANSI(b *testing.B) {
 }
 
 func Benchmark_Cview__ViewSmallANSIScroll(b *testing.B) {
-	lines := makeCviewColorLines(50)
-	text := strings.Join(lines, "\n")
-	textView := newCviewTV(8)
-	textView.SetDynamicColors(true)
-	textView.SetText(text)
-
+	textView := cviewWithContent(8, makeCviewColorLines(50), true)
 	screen := mustInitScreen(8)
 
 	b.ResetTimer()
@@ -608,11 +581,7 @@ func Benchmark_Cview__ViewSmallANSIScroll(b *testing.B) {
 }
 
 func Benchmark_Cview__ViewSmallScroll(b *testing.B) {
-	lines := makeStringLines(50)
-	text := strings.Join(lines, "\n")
-	textView := newCviewTV(8)
-	textView.SetText(text)
-
+	textView := cviewWithContent(8, makeStringLines(50), false)
 	screen := mustInitScreen(8)
 
 	b.ResetTimer()
@@ -631,11 +600,7 @@ func Benchmark_Cview__ViewSmallScroll(b *testing.B) {
 // current lines. Both represent the "content grows" use case.
 
 func Benchmark_Cview__SetContentLines_Append(b *testing.B) {
-	base := makeCviewColorLines(500)
-	text := strings.Join(base, "\n")
-	textView := newCviewTV(24)
-	textView.SetDynamicColors(true)
-	textView.SetText(text)
+	textView := cviewWithContent(24, makeCviewColorLines(500), true)
 
 	b.ResetTimer()
 
@@ -647,12 +612,7 @@ func Benchmark_Cview__SetContentLines_Append(b *testing.B) {
 }
 
 func Benchmark_Cview__SetContentLines_Append_ThenView(b *testing.B) {
-	base := makeCviewColorLines(500)
-	text := strings.Join(base, "\n")
-	textView := newCviewTV(24)
-	textView.SetDynamicColors(true)
-	textView.SetText(text)
-
+	textView := cviewWithContent(24, makeCviewColorLines(500), true)
 	screen := mustInitScreen(24)
 	textView.Draw(screen) // Build initial index
 

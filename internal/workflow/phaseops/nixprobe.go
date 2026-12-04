@@ -26,12 +26,9 @@ func ProbeNixAvailable(exc *executioner.Executioner, machineI *machine.Machine) 
 		"checking nix availability",
 		"nix probe failed",
 		[]string{"sh", "-c", nixProbeScript},
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			available = !hasNixMissingMarker(log.Output.String())
-
-			return nil
+		CaptureResult(&available, true, func(log *command.CommandLog) (bool, error) {
+			return !hasNixMissingMarker(log.Output.String()), nil
 		}),
-		executioner.OnDryRun(func() { available = true }),
 	)
 
 	machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {

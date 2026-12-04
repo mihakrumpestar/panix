@@ -11,6 +11,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/filepermissions"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -57,6 +58,36 @@ func TestReadReplaysLegacyExample(t *testing.T) {
 	assert.Equal(t, capturedDuration, rows[0].Duration)
 	assert.Equal(t, "offline-host", rows[1].MachineName.String())
 	assert.Equal(t, "SSH unreachable", rows[1].State.StatusMsg.String())
+
+	for leaf := range replay.Fleet.AllMachines() {
+		if leaf.Machine.Name.String() == "workstation" {
+			assertLegacyInspectCommands(t, leaf.Machine)
+		}
+	}
+}
+
+func assertLegacyInspectCommands(t *testing.T, m *machine.Machine) {
+	t.Helper()
+
+	log, ok := m.Logs.PhaseLogs.Get(phase.Inspect)
+	require.True(t, ok)
+
+	var descriptions []string
+
+	log.CommandLogs.ForEach(func(_ int, cmd *command.CommandLog) bool {
+		descriptions = append(descriptions, cmd.Description)
+		assert.NotEmpty(t, cmd.Xpath.String())
+		assert.Equal(t, cmd.Xpath.NewXpathWithAppend("label"), cmd.LabelXpath)
+		assert.Equal(t, cmd.Xpath.NewXpathWithAppend("output"), cmd.OutputXpath)
+		assert.Equal(t, cmd.Xpath.NewXpathWithAppend("error"), cmd.ErrorXpath)
+
+		return true
+	})
+	assert.Equal(t, []string{
+		"SSH reachability check", "SSH connect", "architecture", "superuser check",
+		"bootstrap detection", "validate SSH config upon detected machine state",
+		"system info", "kernel version", "list generations",
+	}, descriptions)
 }
 
 //nolint:paralleltest // isolateReadEnvironment and nixInvocationCanary use t.Chdir/t.Setenv.

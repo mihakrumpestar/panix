@@ -128,9 +128,9 @@ func nixCopyToURL(activeSSH ssh.SSHClient, machineI *machine.Machine, preset ins
 func nixCopyArgs(out *installable.Installable, built installable.MetaBuild, toURL string) ([]string, error) {
 	nixCfg := &out.Nix
 
-	flags, err := runtimevars.Vars{runtimevars.StoreURL: toURL}.ExpandList(nixCfg.CopyDefaultFlags)
+	flags, err := ExpandFlags("copy_default_flags", nixCfg.CopyDefaultFlags, runtimevars.Vars{runtimevars.StoreURL: toURL})
 	if err != nil {
-		return nil, errors.Wrap(err, "copy_default_flags")
+		return nil, err
 	}
 
 	var fromArgs []string
@@ -145,7 +145,7 @@ func nixCopyArgs(out *installable.Installable, built installable.MetaBuild, toUR
 		return argv.Argv(nixCfg.CopyCommand, nixCfg.ExperimentalFeatures, fromArgs, flags, nixCfg.ExtraFlags, nixCfg.CopyFlags, closure), nil
 	}
 
-	allFlags := slices.Concat(nixCfg.ExperimentalFeatures, flags, nixCfg.ExtraFlags, nixCfg.CopyFlags)
+	allFlags := argv.Argv(nixCfg.ExperimentalFeatures, flags, nixCfg.ExtraFlags, nixCfg.CopyFlags)
 	toIndex := copyDestinationFlagIndex(allFlags, toURL)
 
 	if toIndex < 0 {

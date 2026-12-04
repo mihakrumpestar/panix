@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
@@ -78,20 +79,22 @@ func TestFetchNixInstaller_Argv(t *testing.T) {
 func assertFetchNixInstallerArgv(t *testing.T, tt fetchNixInstallerCase) {
 	t.Helper()
 
-	mach := newKexecMachine(t, true)
+	mach, exc, phaseLog := dryBootstrap(t, true)
 	if tt.curlFlags != nil {
 		mach.Bootstrap.Nix.CurlDefaultFlags = tt.curlFlags
 	}
-
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
 
 	installerPath, err := fetchNixInstaller(exc, mach, tt.source)
 
 	if tt.wantErrIs != nil {
 		require.ErrorIs(t, err, tt.wantErrIs)
 		assert.Empty(t, installerPath)
-		assert.NotContains(t, strings.Join(testutil.CommandLines(t, phaseLog), "\n"), "curl",
-			"an insecure source must not reach curl")
+		lines := testutil.CommandLines(t, phaseLog)
+		require.Len(t, lines, 2, "an insecure source reaches only directory creation and cleanup")
+		dir, ok := strings.CutPrefix(lines[0], "install -d -m 700 -o kexec-user ")
+		require.True(t, ok)
+		assert.True(t, strings.HasPrefix(dir, "/tmp/panix-installer-"), dir)
+		assert.Equal(t, "rm -rf -- "+dir, lines[1], "the rejected source's staging directory is removed")
 
 		return
 	}
@@ -100,7 +103,7 @@ func assertFetchNixInstallerArgv(t *testing.T, tt fetchNixInstallerCase) {
 
 	stagingDir := path.Dir(installerPath)
 	assert.True(t, strings.HasPrefix(stagingDir, "/tmp/panix-installer-"), installerPath)
-	assert.Equal(t, installerFileName, path.Base(installerPath))
+	assert.Equal(t, "installer", path.Base(installerPath))
 
 	lines := testutil.CommandLines(t, phaseLog)
 	require.Len(t, lines, 3)
@@ -153,12 +156,10 @@ func TestRunNixInstaller_Argv(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newKexecMachine(t, tt.isRoot)
+			mach, exc, phaseLog := dryBootstrap(t, tt.isRoot)
 			if tt.args != nil {
 				mach.Bootstrap.Nix.Args = tt.args
 			}
-
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
 
 			require.NoError(t, runNixInstaller(exc, mach, installerPath))
 
@@ -167,21 +168,24 @@ func TestRunNixInstaller_Argv(t *testing.T) {
 	}
 }
 
-// Exercise the real transport without downloading, installing or rebooting.
-func TestBootstrap_StockInstallerAndTarArgv(t *testing.T) {
-	dir := t.TempDir()
+const dumpBootstrapArgv = "printf '%s\\n' \"$@\"\n"
 
-	installer := filepath.Join(dir, "installer")
-	for _, file := range []string{installer, filepath.Join(dir, "tar")} {
-		script := "#!/bin/sh\nprintf '%s\\n' \"$@\"\n"
+func stubBootstrapCommands(t *testing.T, scripts map[string]string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	for name, body := range scripts {
 		//nolint:gosec // the test stub needs the executable bit
-		require.NoError(t, os.WriteFile(file, []byte(script), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o700))
 	}
 
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", dir)
 
-	mach := newKexecMachine(t, true)
-	require.Equal(t, []string{"tar"}, mach.Bootstrap.Kexec.TarCommand)
+	return dir
+}
+
+func realBootstrap(t *testing.T, mach *machine.Machine) (*executioner.Executioner, *phaselogs.PhaseLog) {
+	t.Helper()
 
 	phaseLog := phaselogs.NewPhaseLog()
 	exc := executioner.NewExecutioner(executioner.ExecutionerConf{
@@ -193,6 +197,19 @@ func TestBootstrap_StockInstallerAndTarArgv(t *testing.T) {
 		OnUpdateHook: func() {},
 	})
 
+	return exc, phaseLog
+}
+
+// Exercise the real transport without downloading, installing or rebooting.
+//
+//nolint:paralleltest // stubbing tar requires changing PATH
+func TestBootstrap_StockInstallerAndTarArgv(t *testing.T) {
+	dir := stubBootstrapCommands(t, map[string]string{"installer": dumpBootstrapArgv, "tar": dumpBootstrapArgv})
+	installer := filepath.Join(dir, "installer")
+	mach := newKexecMachine(t, true)
+	require.Equal(t, []string{"tar"}, mach.Bootstrap.Kexec.TarCommand)
+	exc, phaseLog := realBootstrap(t, mach)
+
 	require.NoError(t, runNixInstaller(exc, mach, installer))
 
 	installLog, ok := phaseLog.CommandLogs.Last()
@@ -200,7 +217,7 @@ func TestBootstrap_StockInstallerAndTarArgv(t *testing.T) {
 	assert.Equal(t, "install\n--no-confirm", strings.TrimSpace(installLog.Output.String()))
 
 	staging := filepath.Join(dir, "kexec staging")
-	require.NoError(t, extractKexecTarball(exc, mach, "image.tar.gz", staging))
+	require.NoError(t, extractKexecTarball(exc, mach, "image.tar.gz", filepath.Join(staging, "kexec.tar")))
 
 	tarLog, ok := phaseLog.CommandLogs.Last()
 	require.True(t, ok)
@@ -228,9 +245,8 @@ func TestInstallNix_SourceKindDoesNotChangeRunArgv(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newKexecMachine(t, true)
+			mach, exc, phaseLog := dryBootstrap(t, true)
 			mach.Bootstrap.Nix.URL = tt.source
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
 
 			require.NoError(t, installNix(exc, mach))
 
@@ -238,7 +254,7 @@ func TestInstallNix_SourceKindDoesNotChangeRunArgv(t *testing.T) {
 			require.Len(t, lines, 6)
 
 			stagingDir := path.Dir(strings.TrimPrefix(lines[2], "chmod +x "))
-			installerPath := path.Join(stagingDir, installerFileName)
+			installerPath := path.Join(stagingDir, "installer")
 
 			assert.Equal(t, "install -d -m 700 -o kexec-user "+stagingDir, lines[0])
 			assert.Equal(t, "chmod +x "+installerPath, lines[2])
@@ -258,8 +274,7 @@ func TestInstallNix_SourceKindDoesNotChangeRunArgv(t *testing.T) {
 func TestVerifyNixInstallation_RefreshesNixAvailable(t *testing.T) {
 	t.Parallel()
 
-	mach := newKexecMachine(t, true)
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
+	mach, exc, phaseLog := dryBootstrap(t, true)
 
 	require.NoError(t, verifyNixInstallation(exc, mach))
 

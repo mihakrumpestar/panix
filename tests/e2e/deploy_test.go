@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -41,22 +40,24 @@ func TestWithPanixConfig(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(configDir, "fixture-input.json")) //nolint:gosec // test-owned scratch file
 		require.NoError(t, err, "read staged fixture inputs")
 
-		var got map[string]string
-
-		err = json.Unmarshal(data, &got)
-		require.NoError(t, err, "decode fixture input JSON")
-
-		expected := map[string]string{
-			"phase":                   "bootstrap",
-			"scope":                   "both",
-			"e2eDir":                  "/example/e2e with spaces",
-			"keyPath":                 "/example/key-file",
-			"kexecInstallerPath":      "/example/kexec.tar.gz",
-			"nixInstallerPath":        "/example/nix-installer",
-			"isoHardwareConfigPath":   "/example/iso-hardware.nix",
+		assert.JSONEq(t, `{
+			"phase": "bootstrap",
+			"scope": "both",
+			"e2eDir": "/example/e2e with spaces",
+			"keyPath": "/example/key-file",
+			"kexecInstallerPath": "/example/kexec.tar.gz",
+			"nixInstallerPath": "/example/nix-installer",
+			"isoHardwareConfigPath": "/example/iso-hardware.nix",
 			"kexecHardwareConfigPath": "/example/generated hardware.nix",
-		}
-		assert.Equal(t, expected, got)
+			"ports": {
+				"nixos-iso-vm": 10022,
+				"kexec-vm": 10023,
+				"nixos-iso-vm-remote": 10025,
+				"kexec-vm-remote": 10026,
+				"debian-nix-vm": 10027,
+				"debian-nonix-vm": 10028
+			}
+		}`, string(data))
 
 		return errTestPhase
 	})
@@ -64,6 +65,15 @@ func TestWithPanixConfig(t *testing.T) {
 
 	_, err = os.Stat(configDir)
 	assert.ErrorIs(t, err, os.ErrNotExist, "phase config directory not removed: %q", configDir)
+}
+
+func TestNixInstallGuestUsesPlainDebianAndIsAirGapped(t *testing.T) {
+	t.Parallel()
+
+	spec := debianNonixVM.spec()
+	assert.Equal(t, plainDebian, spec.base)
+	assert.Equal(t, "seed-nonix-iso", spec.seedAttr)
+	assert.Equal(t, "user,id=net0,hostfwd=tcp:127.0.0.1:10028-:22,restrict=on", userNetdev(spec.port, spec.network))
 }
 
 func TestRunPanixDeployToLog(t *testing.T) {

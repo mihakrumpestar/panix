@@ -101,12 +101,17 @@ func scanEscape(src []byte, pos int) (int, bool) {
 
 	switch src[pos+1] {
 	case '[':
-		return scanCSI(src, pos)
+		end, final := scanCSIEnd(src, pos+2)
+		if final == 0 {
+			return len(src), false // drop the remainder of a malformed CSI
+		}
+
+		return end, final == 'm'
 	case ']':
-		return scanStringSequence(src, pos, isOSCTerminator), false
+		return scanStringSequence(src, pos+2, true), false
 	case 'P', 'X', '^', '_':
 		// DCS, SOS, PM, APC: all terminated by ST (ESC \).
-		return scanStringSequence(src, pos, isSTTerminator), false
+		return scanStringSequence(src, pos+2, false), false
 
 	default:
 		// Bare two-byte escape (for example ESC c or ESC M). Drop both bytes
@@ -120,52 +125,33 @@ func scanEscape(src []byte, pos int) (int, bool) {
 	}
 }
 
-// scanCSI parses a CSI sequence and keeps it only when its final byte is 'm'
-// (SGR). A CSI without a final byte is incomplete and is dropped to the end of
-// the buffer.
-func scanCSI(src []byte, pos int) (int, bool) {
-	next := pos + 2
-
+// scanCSIEnd scans from just past ESC [. If the final byte is missing, it
+// returns the first unconsumed position and a zero final byte. Width measurement
+// resumes there, while the terminal sanitizer drops the rest of the input.
+func scanCSIEnd(src []byte, next int) (int, byte) {
 	for next < len(src) && src[next] >= 0x20 && src[next] <= 0x3F {
 		next++
 	}
 
 	if next < len(src) && src[next] >= 0x40 && src[next] <= 0x7E {
-		final := src[next]
-
-		return next + 1, final == 'm'
+		return next + 1, src[next]
 	}
 
-	return len(src), false
+	return next, 0
 }
 
-// scanStringSequence skips an OSC or DCS-style sequence. It stops at the first
-// terminator accepted by done; an unterminated sequence consumes the rest of
-// the buffer.
-func scanStringSequence(src []byte, pos int, done func([]byte, int) (int, bool)) int {
-	for next := pos + 2; next < len(src); next++ {
-		if end, ok := done(src, next); ok {
-			return end
+// scanStringSequence scans a string control body until ST (ESC \) or, for OSC,
+// BEL. An unterminated sequence consumes the rest of the buffer.
+func scanStringSequence(src []byte, next int, osc bool) int {
+	for ; next < len(src); next++ {
+		if osc && src[next] == bel {
+			return next + 1
+		}
+
+		if src[next] == '\x1b' && next+1 < len(src) && src[next+1] == '\\' {
+			return next + 2
 		}
 	}
 
 	return len(src)
-}
-
-// isOSCTerminator matches BEL or ST at pos.
-func isOSCTerminator(src []byte, pos int) (int, bool) {
-	if src[pos] == bel {
-		return pos + 1, true
-	}
-
-	return isSTTerminator(src, pos)
-}
-
-// isSTTerminator matches ST (ESC \) at pos.
-func isSTTerminator(src []byte, pos int) (int, bool) {
-	if src[pos] == '\x1b' && pos+1 < len(src) && src[pos+1] == '\\' {
-		return pos + 2, true
-	}
-
-	return 0, false
 }

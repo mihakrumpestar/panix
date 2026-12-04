@@ -23,7 +23,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
-	"github.com/mihakrumpestar/panix/internal/tui/statstable"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomictimeandstate"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
@@ -55,10 +54,12 @@ func lb(s string) *buffer.LinesBuf {
 }
 
 func testRootNode(s string) *tree.Node {
-	root := tree.NewTree(testTreeStyle, TreeStep, tree.DefaultGlyphs())
+	return testTreeChild(tree.NewTree(testTreeStyle, TreeStep, tree.DefaultGlyphs()), s, s)
+}
 
-	return root.Child(xpath.New(s), 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
-		return lb(s)
+func testTreeChild(parent *tree.Node, path, text string) *tree.Node {
+	return parent.Child(xpath.New(path), 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
+		return lb(text)
 	})
 }
 
@@ -101,88 +102,40 @@ func TestIsHideable(t *testing.T) {
 	}
 }
 
-func TestShouldHidePhase_HideableFinishedNoError(t *testing.T) {
+func TestShouldHidePhase(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
+	done, failed, running := newFinishedPhaseLog(nil), newFinishedPhaseLog(os.ErrNotExist), newRunningPhaseLog()
+	for _, tt := range []struct {
+		name                string
+		p                   phase.Phase
+		log                 *phaselogs.PhaseLog
+		showAll, activeOnly bool
+		wantHidden          bool
+	}{
+		{"HideableFinishedNoError", phase.Inspect, done, false, false, true},
+		{"HideableFinishedWithError", phase.Inspect, failed, false, false, false},
+		{"HideableRunning", phase.Inspect, running, false, false, false},
+		{"NonHideableFinishedNoError", phase.Build, done, false, false, false},
+		{"ShowAllBuildLogs", phase.Inspect, done, true, false, false},
+		{"ShowActiveOnlyRunning", phase.Build, running, false, true, false},
+		{"ShowActiveOnlyFinished", phase.Build, done, false, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	phaseLog := newFinishedPhaseLog(nil)
-
-	assert.True(t, buildLogs.shouldHidePhase(phase.Inspect, phaseLog),
-		"should hide finished hideable phase with no error")
-}
-
-func TestShouldHidePhase_HideableFinishedWithError(t *testing.T) {
-	t.Parallel()
-
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-
-	phaseLog := newFinishedPhaseLog(os.ErrNotExist)
-
-	assert.False(t, buildLogs.shouldHidePhase(phase.Inspect, phaseLog),
-		"should NOT hide finished hideable phase with error")
-}
-
-func TestShouldHidePhase_HideableRunning(t *testing.T) {
-	t.Parallel()
-
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-
-	phaseLog := newRunningPhaseLog()
-
-	assert.False(t, buildLogs.shouldHidePhase(phase.Inspect, phaseLog),
-		"should NOT hide running hideable phase")
-}
-
-func TestShouldHidePhase_NonHideableFinishedNoError(t *testing.T) {
-	t.Parallel()
-
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-
-	phaseLog := newFinishedPhaseLog(nil)
-
-	assert.False(t, buildLogs.shouldHidePhase(phase.Build, phaseLog),
-		"should NOT hide finished non-hideable phase (Build)")
-}
-
-func TestShouldHidePhase_ShowAllBuildLogs(t *testing.T) {
-	t.Parallel()
-
-	conf := makeTestConfig(0, 0, 0)
-	conf.Flags.Tui.ShowAllBuildLogs = true
-	buildLogs := New(conf, testTheme(), nil, nil)
-
-	phaseLog := newFinishedPhaseLog(nil)
-
-	assert.False(t, buildLogs.shouldHidePhase(phase.Inspect, phaseLog),
-		"ShowAllBuildLogs=true should NOT hide finished hideable phase")
-}
-
-func TestShouldHidePhase_ShowActiveOnly(t *testing.T) {
-	t.Parallel()
-
-	conf := makeTestConfig(0, 0, 0)
-	conf.Flags.Tui.ShowActiveOnly = true
-	buildLogs := New(conf, testTheme(), nil, nil)
-
-	runningPhaseLog := newRunningPhaseLog()
-	assert.False(t, buildLogs.shouldHidePhase(phase.Build, runningPhaseLog),
-		"ShowActiveOnly should NOT hide running phase")
-
-	finishedPhaseLog := newFinishedPhaseLog(nil)
-	assert.True(t, buildLogs.shouldHidePhase(phase.Build, finishedPhaseLog),
-		"ShowActiveOnly should hide finished phase even if non-hideable")
+			bl := newBuildLogsForTest()
+			bl.conf.Flags.Tui.ShowAllBuildLogs = tt.showAll
+			bl.conf.Flags.Tui.ShowActiveOnly = tt.activeOnly
+			assert.Equal(t, tt.wantHidden, bl.shouldHidePhase(tt.p, tt.log))
+		})
+	}
 }
 
 func TestLayoutLine(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
+	buildLogs := newBuildLogsForTest()
 	buildLogs.contentWidth = 80
 
 	line := buildLogs.layoutLineStyled(0, 0, style.NewStyle(), []byte("left"), []byte("right"), 4, 5, nil)
@@ -196,8 +149,7 @@ func TestLayoutLine(t *testing.T) {
 func TestLayoutLine_NarrowWidth(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
+	buildLogs := newBuildLogsForTest()
 	buildLogs.contentWidth = 20
 
 	line := buildLogs.layoutLineStyled(6, 2, style.NewStyle(), []byte("BUILD"), []byte("(1.23s)"), 5, 7, nil)
@@ -211,9 +163,7 @@ func TestLayoutLine_NarrowWidth(t *testing.T) {
 func TestLayoutLine_TimerLevelConsistency(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
+	buildLogs := newBuildLogsForTest()
 
 	left := []byte("PHASE")
 	right := []byte("(1.00s)")
@@ -246,9 +196,7 @@ func TestLayoutLine_TimerLevelConsistency(t *testing.T) {
 func TestSpinnerOrIcon_NotStarted(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
+	buildLogs := newBuildLogsForTest()
 
 	tas := &atomictimeandstate.TimeAndState{}
 
@@ -259,9 +207,7 @@ func TestSpinnerOrIcon_NotStarted(t *testing.T) {
 func TestSpinnerOrIcon_Finished(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
+	buildLogs := newBuildLogsForTest()
 
 	tas := atomictimeandstate.New()
 	tas.StartTimer()
@@ -275,9 +221,7 @@ func TestSpinnerOrIcon_Finished(t *testing.T) {
 func TestSpinnerOrIcon_Running(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
+	buildLogs := newBuildLogsForTest()
 
 	tas := atomictimeandstate.New()
 	tas.StartTimer()
@@ -288,128 +232,84 @@ func TestSpinnerOrIcon_Running(t *testing.T) {
 	assert.NotEqual(t, "OK ", string(result), "spinnerOrIcon for running should NOT return finished icon")
 }
 
-func TestAddPhases_NilLogNode(t *testing.T) {
+func TestAddPhaseFromLogs(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
+	populated := logs.New()
+	populated.PhaseLogs.Set(phase.Inspect, newFinishedPhaseLog(nil))
+	populated.PhaseLogs.Set(phase.Secrets, newFinishedPhaseLog(os.ErrNotExist))
+	populated.PhaseLogs.Set(phase.Build, newFinishedPhaseLog(nil))
 
-	parent := testRootNode("parent")
+	for _, tt := range []struct {
+		name     string
+		node     *logs.Logs
+		p        phase.Phase
+		hasError bool
+		children int
+	}{
+		{"NilLogNode", nil, phase.Build, false, 0},
+		{"NilPhaseLogs", &logs.Logs{}, phase.Build, false, 0},
+		{"NilPhaseMap", &logs.Logs{PhaseLogs: &phaselogs.PhaseLogs{}}, phase.Build, false, 0},
+		{"HideableFinishedFiltered", populated, phase.Inspect, false, 0},
+		{"HideableFinishedWithErrorNotFiltered", populated, phase.Secrets, true, 1},
+		{"BuildPhaseNotFiltered", populated, phase.Build, false, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	result := buildLogs.addPhases(parent, nil, testPhaseXpaths("test"), false, 0, phase.Build)
-	assert.False(t, result, "addPhases with nil logNode should return false")
-	assert.Equal(t, 0, parent.Len(), "addPhases with nil logNode should not add children")
-}
-
-func TestAddPhases_NilPhaseLogs(t *testing.T) {
-	t.Parallel()
-
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-
-	logNode := &logs.Logs{}
-
-	parent := testRootNode("parent")
-
-	result := buildLogs.addPhases(parent, logNode, testPhaseXpaths("test"), false, 0, phase.Build)
-	assert.False(t, result, "addPhases with nil PhaseLogs should return false")
+			parent := testRootNode("parent")
+			hasError := newBuildLogsForTest().addPhaseFromLogs(parent, tt.node, testPhaseXpaths("test"), tt.p, 0)
+			assert.Equal(t, tt.hasError, hasError)
+			assert.Equal(t, tt.children, parent.Len())
+		})
+	}
 }
 
 func newBuildLogsForTest() *BuildLogs {
-	conf := makeTestConfig(0, 0, 0)
-	bl := New(conf, testTheme(), nil, nil)
-	bl.contentWidth = 120
-	bl.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	bl.viewports = newTestViewports(conf)
-
-	return bl
+	return buildLogsFixture(makeTestConfig(0, 0, 0), testTheme(), 120)
 }
 
-func TestAddPhasesSingle_HideableFinishedFiltered(t *testing.T) {
+func buildLogsFixture(conf *config.Config, scheme *theme.Theme, width int) *BuildLogs {
+	buildLogs := New(conf, scheme, nil, nil)
+	buildLogs.contentWidth = width
+	buildLogs.spinners = spinners.New(scheme.Spinner.FrameBytes, scheme.Spinner.Interval.Duration())
+	buildLogs.viewports = viewports.New(
+		&viewports.Dimensions{Width: 200, Height: 80},
+		conf.Flags.Tui.CommandOutputMaxHeight,
+		scheme.Table.Border.Style,
+		scheme.Table.SelectionHighlightBackground.Style,
+		scheme.Table.SelectionHighlightBorder.Style,
+	)
+
+	return buildLogs
+}
+
+func TestAddMachinesWithPhases_Filtering(t *testing.T) {
 	t.Parallel()
 
+	conf := makeTestConfig(1, 1, 1)
 	buildLogs := newBuildLogsForTest()
-
-	logNode := logs.New()
-	phaseLog := newFinishedPhaseLog(nil)
-	logNode.PhaseLogs.Set(phase.Inspect, phaseLog)
-
-	parent := testRootNode("parent")
-
-	result := buildLogs.addPhases(parent, logNode, testPhaseXpaths("test"), false, 0, phase.Inspect)
-	assert.False(t, result, "addPhasesSingle should return false when phase is hidden")
-	assert.Equal(t, 0, parent.Len(), "addPhasesSingle should add 0 children when phase hidden, got %d", parent.Len())
-}
-
-func TestAddPhasesSingle_HideableFinishedWithErrorNotFiltered(t *testing.T) {
-	t.Parallel()
-
-	buildLogs := newBuildLogsForTest()
-
-	logNode := logs.New()
-	phaseLog := newFinishedPhaseLog(os.ErrNotExist)
-	logNode.PhaseLogs.Set(phase.Inspect, phaseLog)
+	inst := getFirstOutput(conf)
+	phaseLogs := inst.Machines[0].Value.Logs.PhaseLogs
+	phaseLogs.Set(phase.Inspect, newFinishedPhaseLog(nil))
+	phaseLogs.Set(phase.Transfer, newFinishedPhaseLog(nil))
+	phaseLogs.Set(phase.Activate, newFinishedPhaseLog(nil))
 
 	parent := testRootNode("parent")
-
-	buildLogs.addPhases(parent, logNode, testPhaseXpaths("test"), false, 0, phase.Inspect)
-
-	assert.Equal(t, 1, parent.Len(), "addPhasesSingle should add child when phase has error, got %d", parent.Len())
-
-	parent2 := testRootNode("parent")
-	result2 := buildLogs.addPhases(parent2, logNode, testPhaseXpaths("test"), true, 0, phase.Inspect)
-
-	assert.True(t, result2, "addPhasesSingle with stopAtError should return true when phase has error")
-}
-
-func TestAddPhasesSingle_BuildPhaseNotFiltered(t *testing.T) {
-	t.Parallel()
-
-	buildLogs := newBuildLogsForTest()
-
-	logNode := logs.New()
-	phaseLog := newFinishedPhaseLog(nil)
-	logNode.PhaseLogs.Set(phase.Build, phaseLog)
-
-	parent := testRootNode("parent")
-
-	result := buildLogs.addPhases(parent, logNode, testPhaseXpaths("test"), false, 0, phase.Build)
-	assert.False(t, result, "addPhasesSingle should return false when phase finishes with no error")
-	assert.Equal(t, 1, parent.Len(), "addPhasesSingle should add child for non-hideable phase, got %d", parent.Len())
-}
-
-func TestAddPhasesMulti_Filtering(t *testing.T) {
-	t.Parallel()
-
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
-
-	logNode := logs.New()
-
-	inspectLog := newFinishedPhaseLog(nil)
-	logNode.PhaseLogs.Set(phase.Inspect, inspectLog)
-
-	buildLog := newFinishedPhaseLog(nil)
-	logNode.PhaseLogs.Set(phase.Build, buildLog)
-
-	parent := testRootNode("parent")
-
-	buildLogs.addPhases(parent, logNode, testPhaseXpaths("test"), false, 0, phase.Inspect, phase.Build)
-
-	assert.Equal(t, 1, parent.Len(), "addPhasesMulti should add 1 child (Build only, Inspect hidden), got %d", parent.Len())
+	buildLogs.addMachinesWithPhases(parent, inst, nil)
+	assert.Zero(t, parent.Len(), "no machines should appear without allowed phases")
+	buildLogs.addMachinesWithPhases(parent, inst, []phase.Phase{phase.Inspect, phase.Transfer})
+	assert.Equal(t, 1, parent.Len())
+	got := buffer.LinesBufToStringForTests(parent.Render())
+	assert.Contains(t, got, "TRANSFER")
+	assert.NotContains(t, got, "INSPECT", "finished hideable phase is omitted")
+	assert.NotContains(t, got, "ACTIVATE", "unselected phase is omitted")
 }
 
 func TestAddCommands_NilCommandLogs(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
+	buildLogs := newBuildLogsForTest()
 
 	phaseLog := newFinishedPhaseLog(nil)
 	phaseLog.CommandLogs = nil
@@ -424,11 +324,7 @@ func TestAddCommands_NilCommandLogs(t *testing.T) {
 func TestAddCommands_WithCommandError(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
+	buildLogs := newBuildLogsForTest()
 
 	phaseLog := newFinishedPhaseLog(os.ErrNotExist)
 
@@ -448,26 +344,9 @@ func TestAddCommands_WithCommandError(t *testing.T) {
 func TestAddCommands_HideablePhaseOnlyLastCommandShown(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	conf.Flags.Tui.ShowAllBuildLogs = false
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
-
+	buildLogs := newBuildLogsForTest()
 	phaseLog := newFinishedPhaseLog(nil)
-
-	cmd1 := phaseLog.NewCommand(xpath.New("test"), "cmd1", "running", "failed", []string{"cmd1"}, 0)
-	cmd1.TimeAndState.StartTimer()
-	cmd1.TimeAndState.EndTimerWithError(nil)
-
-	cmd2 := phaseLog.NewCommand(xpath.New("test"), "cmd2", "running", "failed", []string{"cmd2"}, 0)
-	cmd2.TimeAndState.StartTimer()
-	cmd2.TimeAndState.EndTimerWithError(nil)
-
-	cmd3 := phaseLog.NewCommand(xpath.New("test"), "cmd3", "running", "failed", []string{"cmd3"}, 0)
-	cmd3.TimeAndState.StartTimer()
-	cmd3.TimeAndState.EndTimerWithError(nil)
+	addTestCommands(phaseLog, "cmd1", "cmd2", "cmd3")
 
 	phaseNode := testRootNode("phase")
 
@@ -495,22 +374,10 @@ func TestAddCommands_HideableVsNonHideablePhase(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			conf := makeTestConfig(0, 0, 0)
-			conf.Flags.Tui.ShowAllBuildLogs = testCase.showAll
-			buildLogs := New(conf, testTheme(), nil, nil)
-			buildLogs.contentWidth = 120
-			buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-			buildLogs.viewports = newTestViewports(conf)
-
+			buildLogs := newBuildLogsForTest()
+			buildLogs.conf.Flags.Tui.ShowAllBuildLogs = testCase.showAll
 			phaseLog := newFinishedPhaseLog(nil)
-
-			cmd1 := phaseLog.NewCommand(xpath.New("test"), "cmd1", "running", "failed", []string{"cmd1"}, 0)
-			cmd1.TimeAndState.StartTimer()
-			cmd1.TimeAndState.EndTimerWithError(nil)
-
-			cmd2 := phaseLog.NewCommand(xpath.New("test"), "cmd2", "running", "failed", []string{"cmd2"}, 0)
-			cmd2.TimeAndState.StartTimer()
-			cmd2.TimeAndState.EndTimerWithError(nil)
+			addTestCommands(phaseLog, "cmd1", "cmd2")
 
 			phaseNode := testRootNode("phase")
 
@@ -518,6 +385,14 @@ func TestAddCommands_HideableVsNonHideablePhase(t *testing.T) {
 
 			assert.Equal(t, testCase.wantCmds, phaseNode.Len(), "got %d children, want %d", phaseNode.Len(), testCase.wantCmds)
 		})
+	}
+}
+
+func addTestCommands(log *phaselogs.PhaseLog, descriptions ...string) {
+	for _, description := range descriptions {
+		cmd := log.NewCommand(xpath.New("test"), description, "running", "failed", []string{description}, 0)
+		cmd.TimeAndState.StartTimer()
+		cmd.TimeAndState.EndTimerWithError(nil)
 	}
 }
 
@@ -533,10 +408,7 @@ func TestAddCommand_UsesThemeTreeVerticalGlyph(t *testing.T) {
 	merged := testTheme().Merge(theme.Theme{Tree: theme.ThemeTree{Vertical: "║"}})
 	scheme := &merged
 
-	buildLogs := New(conf, scheme, nil, nil)
-	buildLogs.contentWidth = 24
-	buildLogs.spinners = spinners.New(scheme.Spinner.FrameBytes, scheme.Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
+	buildLogs := buildLogsFixture(conf, scheme, 24)
 
 	phaseLog := newFinishedPhaseLog(nil)
 
@@ -548,9 +420,7 @@ func TestAddCommand_UsesThemeTreeVerticalGlyph(t *testing.T) {
 	cmd.Output.Write([]byte("output line"))
 
 	root := tree.NewTree(testTreeStyle, TreeStep, tree.DefaultGlyphs())
-	phaseNode := root.Child(xpath.New("phase"), 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
-		return lb("phase")
-	})
+	phaseNode := testTreeChild(root, "phase", "phase")
 
 	buildLogs.addCommands(phaseNode, phaseLog, phase.Build, 0)
 
@@ -568,13 +438,7 @@ func TestAddCommand_UsesThemeTreeVerticalGlyph(t *testing.T) {
 func TestAddCommands_DuplicateDescriptionsKeepSeparateOutputViewports(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-
-	viewports_ := newTestViewports(conf)
-	buildLogs.viewports = viewports_
+	buildLogs := newBuildLogsForTest()
 
 	phaseLog := newFinishedPhaseLog(nil)
 	phaseXpath := xpath.New("flake0", "cfg0", "machine0", "activate")
@@ -594,8 +458,8 @@ func TestAddCommands_DuplicateDescriptionsKeepSeparateOutputViewports(t *testing
 	require.NotEqual(t, failed.OutputXpath, rollback.OutputXpath,
 		"duplicate command descriptions must not share an output xpath")
 
-	failedContent := viewports_.GetViewportContent(failed.OutputXpath)
-	rollbackContent := viewports_.GetViewportContent(rollback.OutputXpath)
+	failedContent := buildLogs.viewports.GetViewportContent(failed.OutputXpath)
+	rollbackContent := buildLogs.viewports.GetViewportContent(rollback.OutputXpath)
 
 	require.NotNil(t, failedContent, "failed activation output viewport must exist")
 	require.NotNil(t, rollbackContent, "rollback output viewport must exist")
@@ -607,10 +471,7 @@ func TestAddCommands_DuplicateDescriptionsKeepSeparateOutputViewports(t *testing
 func TestAddCommandChildren_WithOutputAndError(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.viewports = newTestViewports(conf)
+	buildLogs := newBuildLogsForTest()
 
 	cmd := newFinishedCommandLog("test cmd", os.ErrNotExist)
 	cmd.Output.Write([]byte("build output line 1"))
@@ -628,10 +489,7 @@ func TestAddCommandChildren_WithOutputAndError(t *testing.T) {
 func TestAddCommandChildren_NoOutputNoError(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.viewports = newTestViewports(conf)
+	buildLogs := newBuildLogsForTest()
 
 	cmd := newFinishedCommandLog("test cmd", nil)
 
@@ -647,10 +505,7 @@ func TestAddCommandChildren_NoOutputNoError(t *testing.T) {
 func TestAddCommandChildren_FinishedOutputShrinksImmediately(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.viewports = newTestViewports(conf)
+	buildLogs := newBuildLogsForTest()
 
 	cmd := command.NewCommandLog(xpath.New("test"), 0, "run", "running", "failed", []string{"echo"})
 	cmd.TimeAndState.StartTimer()
@@ -659,11 +514,8 @@ func TestAddCommandChildren_FinishedOutputShrinksImmediately(t *testing.T) {
 	cmd.Output.Write([]byte("three"))
 
 	root := tree.NewTree(testTreeStyle, TreeStep, tree.DefaultGlyphs())
-	cmdXpath := xpath.New("cmd")
 	addNode := func() *tree.Node {
-		return root.Child(cmdXpath, 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
-			return lb("run")
-		})
+		return testTreeChild(root, "cmd", "run")
 	}
 
 	cmdNode := addNode()
@@ -694,12 +546,10 @@ func TestAddCommandChildren_FinishedOutputShrinksImmediately(t *testing.T) {
 func TestEntityNode(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
+	buildLogs := newBuildLogsForTest()
 
 	logNode := logs.New()
-	content := buildLogs.entityNodeContent(0, testTheme().Flake, "my-flake", logNode, nil)
+	content := buildLogs.entityNodeContent(0, buildLogs.theme.Flake, "my-flake", logNode, nil)
 
 	root := tree.NewTree(testTreeStyle, TreeStep, tree.DefaultGlyphs())
 	root.Child(xpath.New("test"), 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
@@ -717,11 +567,9 @@ func TestEntityNode(t *testing.T) {
 func TestEntityNode_NilLogNode(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
+	buildLogs := newBuildLogsForTest()
 
-	content := buildLogs.entityNodeContent(0, testTheme().Flake, "my-flake", nil, nil)
+	content := buildLogs.entityNodeContent(0, buildLogs.theme.Flake, "my-flake", nil, nil)
 
 	root := tree.NewTree(testTreeStyle, TreeStep, tree.DefaultGlyphs())
 	root.Child(xpath.New("test"), 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
@@ -740,10 +588,7 @@ func TestBuildDefaultTree_ConfigScopedPhases(t *testing.T) {
 	t.Parallel()
 
 	conf := makeTestConfigWithSingleMachine()
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
+	buildLogs := buildLogsFixture(conf, testTheme(), 120)
 
 	out := getFirstOutput(conf)
 
@@ -758,10 +603,7 @@ func TestBuildDefaultTree_EmptyMachines(t *testing.T) {
 	t.Parallel()
 
 	conf := makeTestConfig(1, 1, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
+	buildLogs := buildLogsFixture(conf, testTheme(), 120)
 
 	out := getFirstOutput(conf)
 
@@ -779,18 +621,14 @@ func TestBuildPhaseSelectedTree_ConfigScopedPhase(t *testing.T) {
 	t.Parallel()
 
 	conf := makeTestConfigWithSingleMachine()
-	phaseFlow := phaseflow.New(conf.Fleet, testTheme(), conf.Phases)
-	buildLogs := New(conf, testTheme(), nil, phaseFlow)
+	buildLogs, _ := setupRender(conf)
 	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
 
 	out := getFirstOutput(conf)
 
 	out.Logs.PhaseLogs.Set(phase.Build, newFinishedPhaseLog(nil))
 
-	buildLogs.phaseStatus = phaseFlow
-	phaseFlow.Selected = phaseflow.Selected{Phase: phase.Build.String(), Index: 0}
+	buildLogs.phaseStatus.Selected = phaseflow.Selected{Phase: phase.Build.String(), Index: 0}
 
 	cfgNode := testRootNode("cfg")
 
@@ -803,44 +641,83 @@ func TestBuildPhaseSelectedTree_ConfigScopedPhase(t *testing.T) {
 func TestBuildPhaseSelectedTree_MachineScopedPhase(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfigWithSingleMachine()
-	phaseFlow := phaseflow.New(conf.Fleet, testTheme(), conf.Phases)
-	buildLogs := New(conf, testTheme(), nil, phaseFlow)
+	conf := makeTestConfig(1, 1, 1)
+	buildLogs, _ := setupRender(conf)
 	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
 
 	out := getFirstOutput(conf)
 
-	phaseFlow.Selected = phaseflow.Selected{Phase: phase.Inspect.String(), Index: 0}
+	buildLogs.phaseStatus.Selected = phaseflow.Selected{Phase: phase.Inspect.String(), Index: 0}
 
 	cfgNode := testRootNode("cfg")
 
 	buildLogs.buildPhaseSelectedTree(cfgNode, out)
+	assert.Equal(t, 1, cfgNode.Len())
+	text := buffer.LinesBufToStringForTests(cfgNode.Render())
+	assert.Contains(t, text, "INSPECT")
+	assert.NotContains(t, text, "BUILD")
 }
 
-func renderBuildLogsString(b *BuildLogs, ct *tree.Node, vp *viewports.Viewports, sp *spinners.Spinners) string {
+func TestBuildLogTraversalPhaseOrderAndStop(t *testing.T) {
+	t.Parallel()
+
+	conf := makeTestConfig(1, 1, 2)
+	inst := getFirstOutput(conf)
+	beforeBuild := inst.Machines[0].Value
+	afterBuild := inst.Machines[1].Value
+
+	beforeBuild.Logs.PhaseLogs.Clear()
+	afterBuild.Logs.PhaseLogs.Clear()
+
+	beforeBuild.Logs.PhaseLogs.Set(phase.Inspect, newFinishedPhaseLog(nil))
+	beforeBuild.Logs.PhaseLogs.Set(phase.Bootstrap, newFinishedPhaseLog(os.ErrNotExist))
+	// A machine-local Build must not render; Build is shared by the installable.
+	beforeBuild.Logs.PhaseLogs.Set(phase.Build, newFinishedPhaseLog(nil))
+	inst.Logs.PhaseLogs.Set(phase.Build, newFinishedPhaseLog(nil))
+	afterBuild.Logs.PhaseLogs.Set(phase.Transfer, newFinishedPhaseLog(os.ErrNotExist))
+	afterBuild.Logs.PhaseLogs.Set(phase.Activate, newFinishedPhaseLog(nil))
+
+	buildLogs, cachedTree := setupRender(conf)
+	text := renderBuildLogsString(buildLogs, cachedTree)
+	prev := -1
+
+	for _, name := range []string{"BOOTSTRAP", "BUILD", "TRANSFER", "ACTIVATE"} {
+		pos := strings.Index(text, name)
+		assert.Greater(t, pos, prev, "%s must occur in display order", name)
+		assert.Equal(t, 1, strings.Count(text, name), "%s must render once", name)
+
+		prev = pos
+	}
+
+	conf.Fleet.Recalculate(conf.Phases)
+	buildLogs.statsTable.Render(200)
+	require.True(t, buildLogs.statsTable.HandleNavigation("right", false))
+	require.Equal(t, beforeBuild.Xpath, buildLogs.statsTable.SelectedXpath())
+	text = renderBuildLogsString(buildLogs, cachedTree)
+	assert.Contains(t, text, "BOOTSTRAP")
+	assert.NotContains(t, text, "BUILD", "selected machine stops at its first error")
+	assert.NotContains(t, text, "TRANSFER", "other machines must not appear")
+}
+
+func renderBuildLogsString(b *BuildLogs, cachedTree *tree.Node) string {
 	target := buffer.NewLinesBuf()
-	b.RenderInto(target, ct, vp, sp)
+	b.RenderInto(target, cachedTree, b.viewports, b.spinners)
 	result := buffer.LinesBufToStringForTests(target)
 	target.Release()
 
 	return result
 }
 
+func renderTestConfig(conf *config.Config) string {
+	buildLogs, cachedTree := setupRender(conf)
+
+	return renderBuildLogsString(buildLogs, cachedTree)
+}
+
 func TestView_BasicOutput(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfigWithSingleMachine()
-	st := statstable.New(conf.Fleet, testTheme())
-	ps := phaseflow.New(conf.Fleet, testTheme(), conf.Phases)
-	buildLogs := New(conf, testTheme(), st, ps)
-
-	ct := tree.NewTree(testTheme().Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
-	vp := newTestViewports(conf)
-	sp := spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-
-	result := renderBuildLogsString(buildLogs, ct, vp, sp)
+	result := renderTestConfig(makeTestConfigWithSingleMachine())
 
 	stripped := string(style.StripANSI([]byte(result)))
 
@@ -853,16 +730,7 @@ func TestView_BasicOutput(t *testing.T) {
 func TestView_EmptyFleet(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	st := statstable.New(conf.Fleet, testTheme())
-	ps := phaseflow.New(conf.Fleet, testTheme(), conf.Phases)
-	buildLogs := New(conf, testTheme(), st, ps)
-
-	ct := tree.NewTree(testTheme().Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
-	vp := newTestViewports(conf)
-	sp := spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-
-	result := renderBuildLogsString(buildLogs, ct, vp, sp)
+	result := renderTestConfig(makeTestConfig(0, 0, 0))
 
 	assert.Contains(t, result, "Build Logs",
 		"View should contain 'Build Logs' header even with empty fleet")
@@ -872,17 +740,9 @@ func TestView_NilFlake(t *testing.T) {
 	t.Parallel()
 
 	conf := makeTestConfigWithSingleMachine()
-	st := statstable.New(conf.Fleet, testTheme())
-	ps := phaseflow.New(conf.Fleet, testTheme(), conf.Phases)
-	buildLogs := New(conf, testTheme(), st, ps)
-
 	conf.Fleet.Flakes = append(conf.Fleet.Flakes, configtree.Entry[*flake.Flake]{Key: "nil-flake"})
 
-	ct := tree.NewTree(testTheme().Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
-	vp := newTestViewports(conf)
-	sp := spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-
-	result := renderBuildLogsString(buildLogs, ct, vp, sp)
+	result := renderTestConfig(conf)
 
 	assert.Contains(t, string(style.StripANSI([]byte(result))), "Build Logs",
 		"View should contain 'Build Logs' header")
@@ -892,19 +752,10 @@ func TestView_NilMachine(t *testing.T) {
 	t.Parallel()
 
 	conf := makeTestConfigWithSingleMachine()
-	st := statstable.New(conf.Fleet, testTheme())
-	ps := phaseflow.New(conf.Fleet, testTheme(), conf.Phases)
-	buildLogs := New(conf, testTheme(), st, ps)
-
-	// A nil machine entry must be skipped by the tree traversal.
 	out := getFirstOutput(conf)
 	out.Machines = append(out.Machines, configtree.Entry[*machine.Machine]{Key: "nil-mach"})
 
-	ct := tree.NewTree(testTheme().Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
-	vp := newTestViewports(conf)
-	sp := spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-
-	result := renderBuildLogsString(buildLogs, ct, vp, sp)
+	result := renderTestConfig(conf)
 
 	assert.Contains(t, string(style.StripANSI([]byte(result))), "Build Logs",
 		"View should contain 'Build Logs' header")
@@ -921,8 +772,7 @@ func TestView_NilAndEmptyInstallableGroups(t *testing.T) {
 			Key: "empty-group", Value: configtree.Entries[*installable.Installable]{},
 		},
 	)
-	buildLogs, vp, sp, ct := setupRender(conf)
-	result := string(style.StripANSI([]byte(renderBuildLogsString(buildLogs, ct, vp, sp))))
+	result := string(style.StripANSI([]byte(renderTestConfig(conf))))
 
 	assert.NotContains(t, result, "nil-group")
 	assert.Contains(t, result, "empty-group")
@@ -931,16 +781,7 @@ func TestView_NilAndEmptyInstallableGroups(t *testing.T) {
 func TestView_MultipleFlakes(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(2, 2, 2)
-	st := statstable.New(conf.Fleet, testTheme())
-	ps := phaseflow.New(conf.Fleet, testTheme(), conf.Phases)
-	buildLogs := New(conf, testTheme(), st, ps)
-
-	ct := tree.NewTree(testTheme().Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
-	vp := newTestViewports(conf)
-	sp := spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-
-	result := renderBuildLogsString(buildLogs, ct, vp, sp)
+	result := renderTestConfig(makeTestConfig(2, 2, 2))
 
 	assert.Contains(t, result, "flake0",
 		"View should contain first flake name")
@@ -951,11 +792,7 @@ func TestView_MultipleFlakes(t *testing.T) {
 func TestAddPhase_NotStarted(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
+	buildLogs := newBuildLogsForTest()
 
 	phaseLog := newNotStartedPhaseLog()
 
@@ -970,18 +807,12 @@ func TestAddPhase_NotStarted(t *testing.T) {
 func TestAddPhase_RunningPhaseShowsSpinner(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.spinners = spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-	buildLogs.viewports = newTestViewports(conf)
+	buildLogs := newBuildLogsForTest()
 
 	phaseLog := newRunningPhaseLog()
 
 	root := tree.NewTree(testTreeStyle, TreeStep, tree.DefaultGlyphs())
-	parent := root.Child(xpath.New("parent"), 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
-		return lb("parent")
-	})
+	parent := testTreeChild(root, "parent", "parent")
 
 	buildLogs.addPhase(parent, xpath.New("test"), phase.Build, phaseLog, 0)
 
@@ -991,31 +822,6 @@ func TestAddPhase_RunningPhaseShowsSpinner(t *testing.T) {
 
 	assert.Contains(t, result, "BUILD",
 		"addPhase for Build should contain 'BUILD'")
-}
-
-func TestMakeAllowedSet(t *testing.T) {
-	t.Parallel()
-
-	set := makeAllowedSet([]phase.Phase{phase.Build, phase.Transfer})
-
-	assert.Len(t, set, 2, "makeAllowedSet should have 2 entries, got %d", len(set))
-
-	_, ok := set[phase.Build]
-	assert.True(t, ok, "makeAllowedSet should contain Build")
-
-	_, ok = set[phase.Transfer]
-	assert.True(t, ok, "makeAllowedSet should contain Transfer")
-
-	_, ok = set[phase.Inspect]
-	assert.False(t, ok, "makeAllowedSet should NOT contain Inspect")
-}
-
-func TestMakeAllowedSet_Empty(t *testing.T) {
-	t.Parallel()
-
-	set := makeAllowedSet(nil)
-
-	assert.Empty(t, set, "makeAllowedSet(nil) should be empty, got %d", len(set))
 }
 
 func TestStyleForEntity(t *testing.T) {
@@ -1128,18 +934,6 @@ func newFinishedCommandLog(description string, err error) *command.CommandLog {
 	return cmd
 }
 
-func newTestViewports(conf *config.Config) *viewports.Viewports {
-	scheme := testTheme()
-
-	return viewports.New(
-		&viewports.Dimensions{Width: 200, Height: 80},
-		conf.Flags.Tui.CommandOutputMaxHeight,
-		scheme.Table.Border.Style,
-		scheme.Table.SelectionHighlightBackground.Style,
-		scheme.Table.SelectionHighlightBorder.Style,
-	)
-}
-
 func makeTestConfigWithSingleMachine() *config.Config {
 	const (
 		flakeName  = "flake0"
@@ -1158,7 +952,7 @@ func makeTestConfigWithSingleMachine() *config.Config {
 	out.Xpath = xpath.New(flakeName, cfgName)
 	out.Logs = logs.New()
 
-	mach := newTestMachine(allPhases, true) // running machine
+	mach := newTestMachine(allPhases, machineRunning)
 	mach.Name = "m0"
 	mach.Xpath = xpath.New(flakeName, cfgName, "m0")
 	out.Machines = configtree.Entries[*machine.Machine]{{Key: "m0", Value: mach}}
@@ -1192,28 +986,14 @@ func getFirstOutput(conf *config.Config) *installable.Installable {
 func TestAddCommandChildren_RetryDoesNotReuseStaleOutput(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
-	buildLogs.contentWidth = 120
-	buildLogs.viewports = newTestViewports(conf)
-
+	buildLogs := newBuildLogsForTest()
 	root := tree.NewTree(testTreeStyle, TreeStep, tree.DefaultGlyphs())
-	cmdXpath := xpath.New("cmd")
 	addNode := func() *tree.Node {
-		return root.Child(cmdXpath, 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
-			return lb("run")
-		})
+		return testTreeChild(root, "cmd", "run")
 	}
 
 	newAttempt := func(line string) *command.CommandLog {
-		cmd := command.NewCommandLog(xpath.New("test"), 0, "run", "running", "failed", []string{"echo"})
-		cmd.TimeAndState.StartTimer()
-		cmd.Output.Write([]byte(line + " one"))
-		cmd.Output.Write([]byte(line + " two"))
-		cmd.Output.Write([]byte(line + " three"))
-		cmd.TimeAndState.EndTimerWithError(nil)
-
-		return cmd
+		return newRetryCommand([]string{"echo"}, nil, line+" one", line+" two", line+" three")
 	}
 
 	first := newAttempt("old")
@@ -1246,25 +1026,16 @@ func TestCommandVersionSeparatesEpochs(t *testing.T) {
 func TestAddCommandChildren_RetryReplacesErrorImmediately(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	buildLogs := New(conf, testTheme(), nil, nil)
+	buildLogs := newBuildLogsForTest()
 	buildLogs.contentWidth = 200
-	buildLogs.viewports = newTestViewports(conf)
 
 	root := tree.NewTree(testTreeStyle, TreeStep, tree.DefaultGlyphs())
-	cmdXpath := xpath.New("cmd")
 	addNode := func() *tree.Node {
-		return root.Child(cmdXpath, 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
-			return lb("run")
-		})
+		return testTreeChild(root, "cmd", "run")
 	}
 
 	newAttempt := func(errText string) *command.CommandLog {
-		cmd := command.NewCommandLog(xpath.New("test"), 0, "run", "running", "failed", []string{"echo"})
-		cmd.TimeAndState.StartTimer()
-		cmd.TimeAndState.EndTimerWithError(errors.New(errText)) //nolint:err113 // test needs a dynamic error message
-
-		return cmd
+		return newRetryCommand([]string{"echo"}, errors.New(errText)) //nolint:err113 // test needs a dynamic error message
 	}
 
 	longError := strings.Repeat("boom ", 120)
@@ -1290,29 +1061,16 @@ func TestAddCommandChildren_RetryReplacesErrorImmediately(t *testing.T) {
 func TestAddCommandChildren_RetryReplacesCommandLabel(t *testing.T) {
 	t.Parallel()
 
-	conf := makeTestConfig(0, 0, 0)
-	conf.Flags.Tui.ShowCommandsInLabels = true
-	buildLogs := New(conf, testTheme(), nil, nil)
+	buildLogs := newBuildLogsForTest()
+	buildLogs.conf.Flags.Tui.ShowCommandsInLabels = true
 	buildLogs.contentWidth = 200
-	buildLogs.viewports = newTestViewports(conf)
 
 	root := tree.NewTree(testTreeStyle, TreeStep, tree.DefaultGlyphs())
-	parentXpath := xpath.New("phase")
 	addParent := func() *tree.Node {
-		return root.Child(parentXpath, 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
-			return lb("phase")
-		})
+		return testTreeChild(root, "phase", "phase")
 	}
 
-	newAttempt := func(arg string) *command.CommandLog {
-		cmd := command.NewCommandLog(xpath.New("test"), 0, "run", "running", "failed", []string{"echo", arg})
-		cmd.TimeAndState.StartTimer()
-		cmd.TimeAndState.EndTimerWithError(nil)
-
-		return cmd
-	}
-
-	first := newAttempt("old")
+	first := newRetryCommand([]string{"echo", "old"}, nil)
 	parent := addParent()
 	buildLogs.addCommand(parent, first, 0, 0)
 	require.Contains(t, buffer.LinesBufToStringForTests(root.Render()), "echo old")
@@ -1320,10 +1078,23 @@ func TestAddCommandChildren_RetryReplacesCommandLabel(t *testing.T) {
 	root.BeginFrame()
 
 	parent = addParent()
-	second := newAttempt("new")
+	second := newRetryCommand([]string{"echo", "new"}, nil)
 	buildLogs.addCommand(parent, second, 0, 0)
 
 	rendered := buffer.LinesBufToStringForTests(root.Render())
 	assert.Contains(t, rendered, "echo new")
 	assert.NotContains(t, rendered, "echo old", "the retried command must replace the cached label")
+}
+
+func newRetryCommand(argv []string, err error, output ...string) *command.CommandLog {
+	cmd := command.NewCommandLog(xpath.New("test"), 0, "run", "running", "failed", argv)
+	cmd.TimeAndState.StartTimer()
+
+	for _, line := range output {
+		cmd.Output.WriteString(line)
+	}
+
+	cmd.TimeAndState.EndTimerWithError(err)
+
+	return cmd
 }

@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/mihakrumpestar/panix/pkg/buffer"
+	"github.com/mihakrumpestar/panix/pkg/tui/style"
 )
 
 // ZoneID identifies a clickable zone within rendered output.
@@ -121,23 +122,10 @@ func ZoneIDAtCol(line []byte, targetCol int) (ZoneID, bool) {
 	return ZoneID{}, false
 }
 
-func skipNonZoneCSI(line []byte, pos int) int {
-	for pos < len(line) && line[pos] >= 0x20 && line[pos] <= 0x3F {
-		pos++
-	}
-
-	if pos < len(line) && line[pos] >= 0x40 && line[pos] <= 0x7E {
-		pos++
-	}
-
-	return pos
-}
-
 // parseZoneBody parses a zone marker body directly after the '[' byte:
 // <digits>z (open) or <digits>/z (close; parameters precede the
 // intermediate byte per ECMA-48). Returns (end, digits, isClose, ok);
-// ok is false when the bytes do not form a marker, and end is then the
-// position where non-marker scanning should resume.
+// the other results are used only when ok is true.
 func parseZoneBody(line []byte, pos int) (int, []byte, bool, bool) {
 	digitEnd := scanDigits(line, pos)
 	if digitEnd == pos {
@@ -182,7 +170,7 @@ func parseZoneMarker(line []byte, pos int, zoneStack []ZoneID) (int, []ZoneID) {
 
 	end, digits, isClose, ok := parseZoneBody(line, pos+1)
 	if !ok {
-		return skipNonZoneCSI(line, end), zoneStack
+		return style.SkipANSI(line, pos-1), zoneStack
 	}
 
 	uid := zoneIDFromDigits(digits)

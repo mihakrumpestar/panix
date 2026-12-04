@@ -124,6 +124,11 @@ func TestSkipANSI(t *testing.T) {
 		{"\x1b[1;32m", 7},
 		{"\x1b[38;2;255;0;0m", 15},
 		{"\x1b[?25l", 6},
+		{"\x1b[31\nx", 4}, // stop before the malformed byte
+		{"\x1b]title\x07x", 8},
+		{"\x1b]title\x1b\\x", 9},
+		{"\x1b]title", 7},
+		{"\x1bPpayload\x1b\\", 2}, // width scanning does not consume DCS bodies
 		{"a", 0},
 		{"\x1b", 1},
 	}

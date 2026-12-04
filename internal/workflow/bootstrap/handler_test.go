@@ -2,12 +2,15 @@ package bootstrap
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
+	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
@@ -27,6 +30,9 @@ func TestRunPhase_KexecThenHardwareConfigThenDisko(t *testing.T) {
 	leaf := newDiskoLeaf(t, true)
 	leaf.Machine.HardwareConfig.Path = filepath.Join(t.TempDir(), "hardware-configuration.nix")
 	leaf.Machine.Bootstrap.Kexec.Image = "https://example.com/kexec.tar.gz"
+	leaf.Machine.Bootstrap.DiskEncryptionKeys = []attributes.TransferSource{
+		{LocalPath: "/tmp/fake-disk.key", RemotePath: "/staging/disk.key"},
+	}
 	leaf.Machine.MetaInspect.Store(&machine.MetaInspect{IsRoot: true, RequiresKexec: true})
 
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Bootstrap)
@@ -36,52 +42,42 @@ func TestRunPhase_KexecThenHardwareConfigThenDisko(t *testing.T) {
 	lines := nonEmptyCommandLines(t, phaseLog)
 
 	kexecIdx := indexOfCommandContaining(t, lines, "/kexec/run")
+	verifyIdx := indexOfCommandContaining(t, lines, "cat /etc/os-release")
+	rootProbeIdx := indexOfCommandContaining(t, lines, "id -u")
 	configIdx := indexOfCommandContaining(t, lines, "nixos-generate-config --show-hardware-config --no-filesystems")
+	buildIdx := indexOfCommandContaining(t, lines, "nix build")
+	transferIdx := indexOfCommandContaining(t, lines, "/tmp/fake-disk.key /staging/disk.key")
 	diskoIdx := indexOfCommandContaining(t, lines, "disko_BUILD_OUTPUT_PATH_PLACEHOLDER")
 
-	assert.Less(t, kexecIdx, configIdx, "hardware config must be generated after kexec boots the installer")
-	assert.Less(t, configIdx, diskoIdx, "hardware config must exist before the disko build evaluates the configuration")
+	assert.Less(t, kexecIdx, verifyIdx, "verify the installer only after kexec")
+	assert.Less(t, verifyIdx, rootProbeIdx, "refresh rootness on the verified installer")
+	assert.Less(t, rootProbeIdx, configIdx, "hardware config must be generated after kexec boots the installer")
+	assert.Less(t, configIdx, buildIdx, "hardware config must exist before the disko build evaluates the configuration")
+	assert.Less(t, transferIdx, diskoIdx, "the disk key goes to the live installer before disko runs")
+	assert.Equal(t, machine.SSHTypeKexec, leaf.Machine.State.Load().ActiveSSH)
 	assert.NotContains(t, strings.Join(lines, "\n"), "/tmp/kexec")
+	assert.NotContains(t, strings.Join(lines, "\n"), "rm -rf -- /tmp/panix-kexec-", "no cleanup after kexec takes over")
 }
 
 // nonEmptyCommandLines drops argv-less entries recorded by ExecFn wait loops.
 func nonEmptyCommandLines(t *testing.T, phaseLog *phaselogs.PhaseLog) []string {
 	t.Helper()
 
-	var lines []string
-
-	for _, line := range testutil.CommandLines(t, phaseLog) {
-		if line != "" {
-			lines = append(lines, line)
-		}
-	}
-
-	return lines
+	return slices.DeleteFunc(testutil.CommandLines(t, phaseLog), func(line string) bool { return line == "" })
 }
 
 func indexOfCommandContaining(t *testing.T, lines []string, substr string) int {
 	t.Helper()
 
-	for i, line := range lines {
-		if strings.Contains(line, substr) {
-			return i
-		}
-	}
+	index := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, substr) })
+	require.NotEqualf(t, -1, index, "no command containing %q in %v", substr, lines)
 
-	require.FailNowf(t, "command not recorded", "no command containing %q in %v", substr, lines)
-
-	return -1
+	return index
 }
 
 // hasCommandContaining reports whether any recorded line contains substr.
 func hasCommandContaining(lines []string, substr string) bool {
-	for _, line := range lines {
-		if strings.Contains(line, substr) {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, substr) })
 }
 
 // newMetaInspect returns the MetaInspect that atomicpointer.New creates and
@@ -91,19 +87,31 @@ func newMetaInspect() *machine.MetaInspect {
 	return atomicpointer.New[machine.MetaInspect]().Load()
 }
 
+var nixInstallSteps = []string{
+	"curl --fail",
+	"chmod +x /tmp/panix-installer-",
+	"/installer install --no-confirm",
+	"nix --version",
+}
+
+func dryNixInstall(t *testing.T) (*fleet.FleetLeaf, *executioner.Executioner, *phaselogs.PhaseLog) {
+	t.Helper()
+
+	leaf := newDiskoLeaf(t, true)
+	leaf.Installable.Preset.Bootstrap = installable.BootstrapNixInstall
+	exc, phaseLog := testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Bootstrap)
+
+	return leaf, exc, phaseLog
+}
+
 // Pins the bootstrap order for the nix-install mode: fetch installer, mark
 // it executable, run installer, verify. The verify probe must run after the
 // installer, it refreshes MetaInspect.NixAvailable for the later phases.
 func TestRunPhase_NixInstall_FetchInstallerThenRunInstallerThenVerify(t *testing.T) {
-	// Not parallel: t.Setenv forbids it. Sandbox XDG_CACHE_HOME so the
-	// dry-run build stays out of the real user cache.
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Parallel()
 
-	leaf := newDiskoLeaf(t, true)
-	leaf.Installable.Preset.Bootstrap = installable.BootstrapNixInstall
+	leaf, exc, phaseLog := dryNixInstall(t)
 	leaf.Machine.MetaInspect.Store(&machine.MetaInspect{IsRoot: true})
-
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Bootstrap)
 
 	require.NoError(t, Handler{}.RunPhase(exc, leaf))
 
@@ -172,6 +180,8 @@ func TestShouldSkip(t *testing.T) {
 // user-declared post_bootstrap_hooks always run. The skip when nix is already
 // available is pinned by the ShouldSkip matrix.
 func TestRunPhase_NixInstall_InstallCondition(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name              string
 		nixAvailable      bool
@@ -187,18 +197,13 @@ func TestRunPhase_NixInstall_InstallCondition(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Not parallel: t.Setenv forbids it. Sandbox XDG_CACHE_HOME
-			// so the dry-run build stays out of the real user cache.
-			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			t.Parallel()
 
-			leaf := newDiskoLeaf(t, true)
-			leaf.Installable.Preset.Bootstrap = installable.BootstrapNixInstall
+			leaf, exc, phaseLog := dryNixInstall(t)
 			leaf.Machine.Bootstrap.DisableNixInstall = tt.disableNixInstall
 			leaf.Machine.Bootstrap.ForceBootstrap = tt.force
 			leaf.Machine.Bootstrap.PostBootstrapHooks = []attributes.HookCommand{"echo hook-ran"}
 			leaf.Machine.MetaInspect.Store(&machine.MetaInspect{IsRoot: true, NixAvailable: tt.nixAvailable})
-
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Bootstrap)
 
 			require.NoError(t, Handler{}.RunPhase(exc, leaf))
 
@@ -208,13 +213,7 @@ func TestRunPhase_NixInstall_InstallCondition(t *testing.T) {
 			assert.True(t, hasCommandContaining(lines, "echo hook-ran"),
 				"post_bootstrap_hooks must run regardless of the install step")
 
-			installSteps := []string{
-				"curl --fail",
-				"chmod +x /tmp/panix-installer-",
-				"/installer install --no-confirm",
-				"nix --version",
-			}
-			for _, step := range installSteps {
+			for _, step := range nixInstallSteps {
 				assert.Equal(t, tt.wantInstall, hasCommandContaining(lines, step),
 					"install step %q presence must match wantInstall", step)
 			}
@@ -259,43 +258,28 @@ func TestRunPhase_UnsupportedBootstrapModeFailsClosed(t *testing.T) {
 // probe, which refreshes MetaInspect.NixAvailable on top of the unprobed
 // base.
 func TestRunNixInstallBootstrap_NilMetaInspectPerformsInstall(t *testing.T) {
-	tests := []struct {
-		name  string
-		setup func(*machine.Machine)
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		meta *machine.MetaInspect
 	}{
-		{
-			name: "MetaInspect nil (inspect skipped): full install chain",
-			setup: func(mach *machine.Machine) {
-				mach.MetaInspect.Store(nil)
-			},
-		},
-		{
-			name: "MetaInspect zero value from atomicpointer.New (nothing probed yet): full install chain",
-			setup: func(mach *machine.Machine) {
-				mach.MetaInspect.Store(newMetaInspect())
-			},
-		},
-	}
-
-	for _, tt := range tests {
+		{"nil metadata after inspect was skipped", nil},
+		{"atomicpointer.New zero value", newMetaInspect()},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			// Not parallel: t.Setenv forbids it. Sandbox XDG_CACHE_HOME so
-			// the dry-run build stays out of the real user cache.
-			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			t.Parallel()
 
-			leaf := newDiskoLeaf(t, true)
-			leaf.Installable.Preset.Bootstrap = installable.BootstrapNixInstall
-			tt.setup(leaf.Machine)
-
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Bootstrap)
+			leaf, exc, phaseLog := dryNixInstall(t)
+			leaf.Machine.MetaInspect.Store(tt.meta)
 
 			require.NoError(t, runNixInstallBootstrap(exc, leaf.Machine))
 
 			lines := nonEmptyCommandLines(t, phaseLog)
-			assert.True(t, hasCommandContaining(lines, "curl --fail"), "the installer must be fetched")
-			assert.True(t, hasCommandContaining(lines, "chmod +x /tmp/panix-installer-"), "the staged installer must be marked executable")
-			assert.True(t, hasCommandContaining(lines, "/installer install --no-confirm"), "the installer must be run")
-			assert.True(t, hasCommandContaining(lines, "nix --version"), "the verification probe must run")
+			for _, step := range nixInstallSteps {
+				assert.True(t, hasCommandContaining(lines, step), "install step %q must be recorded", step)
+			}
+
 			assert.NotContains(t, strings.Join(lines, "\n"), "/tmp/panix-nix-installer")
 
 			assert.True(t, leaf.Machine.MetaInspect.Load().NixAvailable,

@@ -46,7 +46,11 @@ func withPanixConfig(inputs panixFixtureInputs, run func(panixConfig) error) err
 
 	defer func() { _ = os.RemoveAll(dir) }()
 
-	data, err := json.Marshal(inputs)
+	data, err := json.Marshal(struct {
+		panixFixtureInputs
+
+		Ports map[string]int `json:"ports"`
+	}{panixFixtureInputs: inputs, Ports: fixturePorts()})
 	if err != nil {
 		return errors.Wrap(err, "encode e2e fixture inputs")
 	}
