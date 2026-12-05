@@ -76,56 +76,65 @@ var hardwareConfigWriteCases = []hardwareConfigWriteCase{
 	},
 }
 
-// stubNixosGenerateConfig writes a fake nixos-generate-config into a fresh temp
-// dir and returns the dir to prepend to PATH, so no NixOS machine is needed.
-func stubNixosGenerateConfig(t *testing.T, output string) string {
-	t.Helper()
-
-	dir := t.TempDir()
-	outputPath := filepath.Join(dir, "output.txt")
-	require.NoError(t, os.WriteFile(outputPath, []byte(output), 0o600))
-
-	script := "#!/bin/sh\ncat " + outputPath + "\n"
-	stubPath := filepath.Join(dir, "nixos-generate-config")
-	//nolint:gosec // the stub must be executable to be found on PATH
-	require.NoError(t, os.WriteFile(stubPath, []byte(script), 0o700))
-
-	return dir
-}
-
-// TestGenerateHardwareConfig_Argv pins the argv: the show-hardware-config flags
-// elevated via MaybeSudo; the output path is local and never part of the command.
+// Check the actual generator argv and sudo prefix; the local output path must
+// never be an argument.
 func TestGenerateHardwareConfig_Argv(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		isRoot bool
-		want   string
+	for _, tt := range []struct {
+		name       string
+		root       bool
+		executable string
+		prefix     []string
+		args       []string
+		want       []string
 	}{
 		{
-			name:   "non-root: elevated",
-			isRoot: false,
-			want:   "sudo nixos-generate-config --show-hardware-config --no-filesystems",
+			name: "non-root with stock generator", executable: "nixos-generate-config",
+			want: []string{"--show-hardware-config", "--no-filesystems"},
 		},
 		{
-			name:   "root: bare",
-			isRoot: true,
-			want:   "nixos-generate-config --show-hardware-config --no-filesystems",
+			name: "root with stock defaults", root: true, executable: "nixos-generate-config",
+			want: []string{"--show-hardware-config", "--no-filesystems"},
 		},
-	}
-
-	for _, tt := range tests {
+		{
+			name: "configured prefix keeps default flags", root: true, executable: "nixos-generate-config",
+			prefix: []string{"--impure"}, want: []string{"--impure", "--show-hardware-config", "--no-filesystems"},
+		},
+		{
+			name: "a custom generator receives no built-in flags", root: true, executable: "nixos-facter",
+			args: []string{}, want: []string{},
+		},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			generator := recordPhaseTestCommand(t, bin, tt.executable, "printf '%s' '{\"version\":1}'\n")
+			sudo := recordPhaseTestCommand(t, bin, "sudo", `exec "$@"`+"\n")
 
-			mach := newLocalTransferMachine(t, tt.isRoot)
-			mach.HardwareConfig.Path = "/tmp/hardware-configuration.nix"
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
+			mach := newLocalTransferMachine(t, tt.root)
+
+			mach.HardwareConfig.Path = filepath.Join(t.TempDir(), "hardware-configuration.nix")
+			if tt.prefix != nil {
+				mach.HardwareConfig.Generate.Command = append([]string{filepath.Join(bin, tt.executable)}, tt.prefix...)
+			} else if tt.args != nil {
+				mach.HardwareConfig.Generate.Command = []string{tt.executable}
+			}
+
+			if tt.args != nil {
+				mach.HardwareConfig.Generate.Args = tt.args
+			}
+
+			exc, _ := realExecutionerFor(t, mach)
 
 			require.NoError(t, GenerateHardwareConfig(exc, mach))
 
-			assert.Equal(t, tt.want, testutil.LastCommandLine(t, phaseLog))
+			assert.Equal(t, tt.want, readStubArgv(t, generator))
+
+			if tt.root {
+				assert.NoFileExists(t, sudo)
+			} else {
+				assert.Equal(t, []string{"nixos-generate-config", "--show-hardware-config", "--no-filesystems"},
+					readStubArgv(t, sudo))
+			}
 		})
 	}
 }
@@ -133,10 +142,10 @@ func TestGenerateHardwareConfig_Argv(t *testing.T) {
 // TestGenerateHardwareConfig_LocalWrite pins that captured stdout lands at the
 // configured LOCAL path, including a nested directory whose name has spaces, and
 // that the written file is staged so a git-backed flake sees it.
+//
+//nolint:paralleltest // stubbing the generator requires changing PATH
 func TestGenerateHardwareConfig_LocalWrite(t *testing.T) {
-	stubDir := stubNixosGenerateConfig(t, validHardwareConfigOutput)
-	// Not parallel: t.Setenv forbids parallel tests.
-	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stubCommandArgv(t, "nixos-generate-config", "printf '%s' '"+validHardwareConfigOutput+"'\n")
 
 	repo := initTestRepo(t)
 	path := filepath.Join(repo, "my hardware", "nix", "hardware-configuration.nix")
@@ -147,9 +156,7 @@ func TestGenerateHardwareConfig_LocalWrite(t *testing.T) {
 
 	require.NoError(t, GenerateHardwareConfig(exc, mach))
 
-	content, err := os.ReadFile(path) //nolint:gosec // test-controlled temp path
-	require.NoError(t, err)
-	assert.Equal(t, validHardwareConfigOutput, string(content))
+	assert.Equal(t, validHardwareConfigOutput, readPhaseTestFile(t, path))
 
 	gitInTestRepo(t, repo, "ls-files", "--error-unmatch", "my hardware/nix/hardware-configuration.nix")
 }
@@ -271,9 +278,7 @@ func runHardwareConfigWriteCase(t *testing.T, tt hardwareConfigWriteCase) {
 
 	require.NoError(t, err)
 
-	content, err := os.ReadFile(path) //nolint:gosec // test-controlled temp path
-	require.NoError(t, err)
-	assert.Equal(t, tt.wantContent, string(content))
+	assert.Equal(t, tt.wantContent, readPhaseTestFile(t, path))
 }
 
 // initTestRepo creates a git repository in a fresh temp dir.
@@ -422,23 +427,6 @@ func TestStageHardwareConfig_FailureWarns(t *testing.T) {
 	assert.Error(t, err, "nothing may be staged when both add attempts fail")
 }
 
-// A configured prefix replaces the generator binary while panix's own flags
-// stay appended.
-func TestGenerateHardwareConfig_CommandOverride(t *testing.T) {
-	t.Parallel()
-
-	mach := newLocalTransferMachine(t, true)
-	mach.HardwareConfig.Path = "/tmp/hardware-configuration.nix"
-	mach.HardwareConfig.Generate.Command = []string{"/run/wrappers/bin/nixos-generate-config", "--impure"}
-
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
-	require.NoError(t, GenerateHardwareConfig(exc, mach))
-
-	assert.Equal(t,
-		"/run/wrappers/bin/nixos-generate-config --impure --show-hardware-config --no-filesystems",
-		testutil.LastCommandLine(t, phaseLog))
-}
-
 // A report generator such as nixos-facter (JSON, no flags) is a supported
 // hardware_config.generate.command: its report is written as-is, while a truncated or
 // stderr-polluted capture is still rejected.
@@ -494,88 +482,42 @@ func TestHardwareConfigFromOutput_JSONReport(t *testing.T) {
 	}
 }
 
-// A flag-less generator runs with exactly the configured args: no
-// nixos-generate-config flags leak in.
-func TestGenerateHardwareConfig_CustomArgs(t *testing.T) {
-	t.Parallel()
-
-	mach := newLocalTransferMachine(t, true)
-	mach.HardwareConfig.Path = "/tmp/facter.json"
-	mach.HardwareConfig.Generate.Command = []string{"nixos-facter"}
-	mach.HardwareConfig.Generate.Args = []string{}
-
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
-	require.NoError(t, GenerateHardwareConfig(exc, mach))
-
-	assert.Equal(t, "nixos-facter", testutil.LastCommandLine(t, phaseLog))
-}
-
-// Defaults are unchanged: without a configured args list the generator still
-// receives the stdout-mode flags.
-func TestGenerateHardwareConfig_DefaultArgs(t *testing.T) {
-	t.Parallel()
-
-	mach := newLocalTransferMachine(t, true)
-	mach.HardwareConfig.Path = "/tmp/hardware-configuration.nix"
-
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
-	require.NoError(t, GenerateHardwareConfig(exc, mach))
-
-	assert.Equal(t,
-		"nixos-generate-config --show-hardware-config --no-filesystems",
-		testutil.LastCommandLine(t, phaseLog))
-}
-
 // End-to-end through a real executable: a JSON-emitting generator (as
 // nixos-facter is) writes its report to the configured local path, with no
 // nixos-generate-config flags appended.
-func TestGenerateHardwareConfig_JSONGeneratorEndToEnd(t *testing.T) {
+func TestGenerateHardwareConfig_JSONGenerator(t *testing.T) {
 	t.Parallel()
 
-	binDir := t.TempDir()
-	binPath := filepath.Join(binDir, "facter-stub")
+	const report = `{"version":1,"hardware":{"cpu":["fake"]}}`
+	for _, tt := range []struct {
+		name, body, want string
+	}{
+		{"report written locally", "echo '" + report + "'\n", report},
+		{"stderr noise must not be written", "echo 'warning: something looked off' >&2\necho '{\"version\":1}'\n", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	script := "#!/bin/sh\necho '{\"version\":1,\"hardware\":{\"cpu\":[\"fake\"]}}'\n"
-	//nolint:gosec // the stub must be executable for the PTY transport to run it
-	require.NoError(t, os.WriteFile(binPath, []byte(script), 0o755))
+			binPath := filepath.Join(t.TempDir(), "facter-stub")
+			writePhaseTestCommand(t, binPath, tt.body)
+			mach := newLocalTransferMachine(t, true)
+			mach.HardwareConfig.Path = filepath.Join(t.TempDir(), "out", "facter.json")
+			mach.HardwareConfig.Generate.Command = []string{binPath}
+			mach.HardwareConfig.Generate.Args = []string{}
+			exc, _ := realExecutionerFor(t, mach)
 
-	mach := newLocalTransferMachine(t, true)
-	mach.HardwareConfig.Path = filepath.Join(t.TempDir(), "out", "facter.json")
-	mach.HardwareConfig.Generate.Command = []string{binPath}
-	mach.HardwareConfig.Generate.Args = []string{}
+			err := GenerateHardwareConfig(exc, mach)
+			if tt.want == "" {
+				require.Error(t, err, "stderr merged into the PTY stream must not be written as the config")
+				assert.NoFileExists(t, mach.HardwareConfig.Path)
 
-	exc, _ := realExecutionerFor(t, mach)
-	require.NoError(t, GenerateHardwareConfig(exc, mach))
+				return
+			}
 
-	written, err := os.ReadFile(mach.HardwareConfig.Path)
-	require.NoError(t, err)
-	assert.JSONEq(t, "{\"version\":1,\"hardware\":{\"cpu\":[\"fake\"]}}\n", string(written))
-}
-
-// The noise guard still bites for a JSON generator: a tool that prints a warning
-// before its report must fail rather than write the warning into the flake.
-func TestGenerateHardwareConfig_JSONGeneratorRejectsNoise(t *testing.T) {
-	t.Parallel()
-
-	binDir := t.TempDir()
-	binPath := filepath.Join(binDir, "noisy-stub")
-
-	script := "#!/bin/sh\necho 'warning: something looked off' >&2\necho '{\"version\":1}'\n"
-	//nolint:gosec // the stub must be executable for the PTY transport to run it
-	require.NoError(t, os.WriteFile(binPath, []byte(script), 0o755))
-
-	mach := newLocalTransferMachine(t, true)
-	mach.HardwareConfig.Path = filepath.Join(t.TempDir(), "facter.json")
-	mach.HardwareConfig.Generate.Command = []string{binPath}
-	mach.HardwareConfig.Generate.Args = []string{}
-
-	exc, _ := realExecutionerFor(t, mach)
-
-	err := GenerateHardwareConfig(exc, mach)
-	require.Error(t, err, "stderr merged into the PTY stream must not be written as the config")
-
-	_, statErr := os.Stat(mach.HardwareConfig.Path)
-	assert.True(t, os.IsNotExist(statErr), "nothing may be written on a rejected capture")
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.want, readPhaseTestFile(t, mach.HardwareConfig.Path))
+		})
+	}
 }
 
 // A nixos-generate-config module can start with `{` when it carries no

@@ -18,6 +18,7 @@ import sys
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import matplotlib
 
@@ -108,7 +109,6 @@ def parse_labels(labels_str: str, head_commit: str | None) -> dict[str, str]:
 
 def scan_bench_dir(
     bench_dir: Path,
-    head_commit: str | None,
     labels: dict[str, str],
 ) -> tuple[list[dict], list[str]]:
     """Scan bench-results directory and extract metrics for all runs/commits.
@@ -167,6 +167,37 @@ def scan_bench_dir(
 # ── output generation ─────────────────────────────────────────────────────────
 
 
+# (key, summary label, graph title, is_integer)
+METRICS = (
+    ("duration_s", "Duration (s)", "Wall Duration (s)", False),
+    ("cpu_util_pct", "CPU Util (%)", "CPU Utilization (%)", False),
+    ("total_alloc_mb", "Total Alloc (MB)", "Total Alloc (MB)", False),
+    ("total_alloc_objects", "Total Alloc (objects)", "Total Alloc (objects)", True),
+)
+
+
+class MetricStats(NamedTuple):
+    values: list[float]
+    mean: float | None
+    std: float
+
+
+def _summarize_metrics(
+    by_commit: dict[str, list[dict]], commits: list[str]
+) -> dict[str, list[MetricStats]]:
+    """Summarize nonmissing samples for each metric in commit order."""
+    summaries = {}
+    for key, _, _, _ in METRICS:
+        per_commit = []
+        for commit in commits:
+            vals = [r[key] for r in by_commit.get(commit, []) if r[key] is not None]
+            mean = float(np.mean(vals)) if vals else None
+            std = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
+            per_commit.append(MetricStats(vals, mean, std))
+        summaries[key] = per_commit
+    return summaries
+
+
 def _commit_labels(
     commits: list[str], head_commit: str | None, labels: dict[str, str]
 ) -> list[str]:
@@ -198,49 +229,26 @@ def generate_csv(results: list[dict], output_path: Path) -> None:
         writer.writerows(results)
 
 
-def _fmt_improvement(
-    baseline: float, current: float, lower_is_better: bool = True
-) -> str:
-    """Format improvement of current vs baseline.
-
-    For lower-is-better metrics (duration, cpu, alloc): negative % = improvement.
-    For higher-is-better: positive % = improvement.
-    Returns string like "-12.3%" or "+5.0%" or "1.23×" for multipliers.
-    """
-    if baseline == 0 or baseline is None or current is None:
+def _fmt_improvement(baseline: float | None, current: float | None) -> str:
+    """Format the percentage change for a lower-is-better metric."""
+    if baseline is None or baseline == 0 or current is None:
         return "N/A"
     pct = ((current - baseline) / baseline) * 100
     sign = "+" if pct >= 0 else ""
-    improved = (pct < 0) if lower_is_better else (pct > 0)
-    marker = " ↓" if improved else " ↑"
+    marker = " ↓" if pct < 0 else " ↑"
     return f"{sign}{pct:.1f}%{marker}"
 
 
 def generate_summary(
-    results: list[dict],
+    summaries: dict[str, list[MetricStats]],
     commits: list[str],
     head_commit: str | None,
-    labels: dict[str, str],
+    display_labels: list[str],
     runs_per_commit: int,
     output_path: Path,
 ) -> None:
-    by_commit: dict[str, list[dict]] = defaultdict(list)
-    for r in results:
-        by_commit[r["commit"]].append(r)
-
     multi = runs_per_commit > 1
-    display_labels = _commit_labels(commits, head_commit, labels)
-
-    # Lower is better for all four metrics
-    # (key, display_name, is_integer)
-    metrics = [
-        ("duration_s", "Duration (s)", False),
-        ("cpu_util_pct", "CPU Util (%)", False),
-        ("total_alloc_mb", "Total Alloc (MB)", False),
-        ("total_alloc_objects", "Total Alloc (objects)", True),
-    ]
-
-    metric_w = max(len(m[1]) for m in metrics) + 2
+    metric_w = max(len(label) for _, label, _, _ in METRICS) + 2
     col_w = max(22, max(len(l) for l in display_labels) + 4)
     improvement_w = (
         max(16, max(len("Δ " + l) for l in display_labels[1:]) + 4)
@@ -307,42 +315,23 @@ def generate_summary(
     lines.append(header)
     lines.append("-" * len(header))
 
-    baseline_commit = commits[0]
-
-    for key, name, is_int in metrics:
+    for key, name, _, is_int in METRICS:
         row = f"{name:<{metric_w}}"
-        baseline_vals = [
-            r[key] for r in by_commit[baseline_commit] if r[key] is not None
-        ]
-        baseline_mean = float(np.mean(baseline_vals)) if baseline_vals else None
+        precision = ",.0f" if is_int else ".2f"
+        per_commit = summaries[key]
 
-        for commit in commits:
-            vals = [r[key] for r in by_commit[commit] if r[key] is not None]
-            if not vals:
+        for stats in per_commit:
+            if stats.mean is None:
                 cell = "N/A"
             elif multi:
-                mean = float(np.mean(vals))
-                std = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
-                if is_int:
-                    cell = f"{mean:,.0f} ± {std:,.0f}"
-                else:
-                    cell = f"{mean:.2f} ± {std:.2f}"
+                cell = f"{stats.mean:{precision}} ± {stats.std:{precision}}"
             else:
-                if is_int:
-                    cell = f"{vals[0]:,.0f}"
-                else:
-                    cell = f"{vals[0]:.2f}"
+                cell = f"{stats.values[0]:{precision}}"
             row += f"{cell:>{col_w}}"
 
-        for commit in commits[1:]:
-            vals = [r[key] for r in by_commit[commit] if r[key] is not None]
-            if not vals or baseline_mean is None:
-                imp = "N/A"
-            else:
-                current_mean = float(np.mean(vals))
-                imp = _fmt_improvement(
-                    baseline_mean, current_mean, lower_is_better=True
-                )
+        baseline_mean = per_commit[0].mean
+        for stats in per_commit[1:]:
+            imp = _fmt_improvement(baseline_mean, stats.mean)
             row += f"{imp:>{improvement_w}}"
 
         lines.append(row)
@@ -352,16 +341,15 @@ def generate_summary(
         lines.append("")
         lines.append("[min, max] per commit:")
         lines.append("-" * len(header))
-        for key, name, is_int in metrics:
+        for key, name, _, is_int in METRICS:
             row = f"{name:<{metric_w}}"
-            for commit in commits:
-                vals = [r[key] for r in by_commit[commit] if r[key] is not None]
-                if not vals:
-                    cell = "N/A"
-                elif is_int:
-                    cell = f"[{min(vals):,.0f}, {max(vals):,.0f}]"
+            precision = ",.0f" if is_int else ".2f"
+            for stats in summaries[key]:
+                vals = stats.values
+                if vals:
+                    cell = f"[{min(vals):{precision}}, {max(vals):{precision}}]"
                 else:
-                    cell = f"[{min(vals):.2f}, {max(vals):.2f}]"
+                    cell = "N/A"
                 row += f"{cell:>{col_w}}"
             lines.append(row)
 
@@ -373,62 +361,35 @@ def generate_summary(
 
 
 def generate_graphs(
-    results: list[dict],
-    commits: list[str],
-    head_commit: str | None,
-    labels: dict[str, str],
+    summaries: dict[str, list[MetricStats]],
+    display_labels: list[str],
     runs_per_commit: int,
     output_path: Path,
 ) -> None:
-    by_commit: dict[str, list[dict]] = defaultdict(list)
-    for r in results:
-        by_commit[r["commit"]].append(r)
-
     multi = runs_per_commit > 1
-    display_labels = _commit_labels(commits, head_commit, labels)
-
-    # (key, title, is_integer)
-    metrics = [
-        ("duration_s", "Wall Duration (s)", False),
-        ("cpu_util_pct", "CPU Utilization (%)", False),
-        ("total_alloc_mb", "Total Alloc (MB)", False),
-        ("total_alloc_objects", "Total Alloc (objects)", True),
-    ]
 
     # Colorblind-friendly palette (Paul Tol / Okabe-Ito)
     colors = ["#4477AA", "#EE6677", "#228833", "#CCBB44", "#66CCEE", "#AA3377"]
 
-    n_metrics = len(metrics)
+    n_metrics = len(METRICS)
     n_cols = 2
     n_rows = (n_metrics + n_cols - 1) // n_cols
     fig, axes = plt.subplots(n_rows, n_cols, figsize=(12, 5 * n_rows))
     axes_flat = axes.flatten()
 
-    x = np.arange(len(commits))
-    rng = np.random.default_rng(seed=42)
+    x = np.arange(len(display_labels))
+    bar_colors = [colors[i % len(colors)] for i in range(len(display_labels))]
 
     # Determine if labels need rotation based on max label length
     max_label_len = max(len(l) for l in display_labels) if display_labels else 0
     rotate_labels = max_label_len > 12
 
-    for idx, (key, title, is_int) in enumerate(metrics):
+    for idx, (key, _, title, is_int) in enumerate(METRICS):
         ax = axes_flat[idx]
 
-        means: list[float] = []
-        stds: list[float] = []
-        all_vals: list[list[float]] = []
-
-        for commit in commits:
-            vals = [r[key] for r in by_commit[commit] if r[key] is not None]
-            all_vals.append(vals)
-            if vals:
-                means.append(float(np.mean(vals)))
-                stds.append(float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0)
-            else:
-                means.append(0.0)
-                stds.append(0.0)
-
-        bar_colors = [colors[i % len(colors)] for i in range(len(commits))]
+        per_commit = summaries[key]
+        means = [s.mean if s.mean is not None else 0.0 for s in per_commit]
+        stds = [s.std for s in per_commit]
 
         if multi:
             ax.bar(
@@ -530,7 +491,7 @@ def main() -> None:
         print(f"ERROR: bench dir not found: {bench_dir}", file=sys.stderr)
         sys.exit(1)
 
-    results, commits = scan_bench_dir(bench_dir, head_commit, labels)
+    results, commits = scan_bench_dir(bench_dir, labels)
     if not results:
         print(
             f"ERROR: no benchmark results found in {bench_dir}",
@@ -542,7 +503,8 @@ def main() -> None:
     by_commit: dict[str, list[dict]] = defaultdict(list)
     for r in results:
         by_commit[r["commit"]].append(r)
-    runs_per_commit = max(len(v) for v in by_commit.values()) if by_commit else 0
+    runs_per_commit = max(len(rows) for rows in by_commit.values())
+    display_labels = _commit_labels(commits, head_commit, labels)
 
     print(f"  Found {len(results)} data points across {len(commits)} commits")
     print("  Extracting metrics...")
@@ -554,12 +516,13 @@ def main() -> None:
     generate_csv(results, csv_path)
     print(f"  ✓ {csv_path}")
 
+    summaries = _summarize_metrics(by_commit, commits)
     generate_summary(
-        results, commits, head_commit, labels, runs_per_commit, summary_path
+        summaries, commits, head_commit, display_labels, runs_per_commit, summary_path
     )
     print(f"  ✓ {summary_path}")
 
-    generate_graphs(results, commits, head_commit, labels, runs_per_commit, graph_path)
+    generate_graphs(summaries, display_labels, runs_per_commit, graph_path)
     print(f"  ✓ {graph_path}")
     print(f"  ✓ {graph_path.with_suffix('.pdf')}")
 

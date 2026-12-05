@@ -208,36 +208,3 @@ func TestPackagesPresetOmitsType(t *testing.T) {
 		"packages preset must set OmitTypeFromAttrPath to avoid doubled 'packages' in attrpath")
 	assert.Empty(t, preset.BuildPath, "packages preset should have empty build path")
 }
-
-// TestCompositeKey verifies that CompositeKey produces the "type/name" format
-// for all known output types. The composite key is used as the flat map key
-// in the AtomicOrderedMap so that installables with the same attribute name
-// but different types (e.g. nixosConfigurations/server1 vs
-// homeConfigurations/server1) don't collide.
-func TestCompositeKey(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		outputType FlakeOutputType
-		attrName   AttributeName
-		want       string
-	}{
-		{"nixosConfigurations", FlakeOutputType("nixosConfigurations"), AttributeName("server1"), "nixosConfigurations/server1"},
-		{"darwinConfigurations", FlakeOutputType("darwinConfigurations"), AttributeName("mymac"), "darwinConfigurations/mymac"},
-		{"systemConfigs", FlakeOutputType("systemConfigs"), AttributeName("myhost"), "systemConfigs/myhost"},
-		{"homeConfigurations", FlakeOutputType("homeConfigurations"), AttributeName("alice"), "homeConfigurations/alice"},
-		{"nixOnDroidConfigurations", FlakeOutputType("nixOnDroidConfigurations"), AttributeName("myphone"), "nixOnDroidConfigurations/myphone"},
-		{"packages", FlakeOutputType("packages"), AttributeName("nixvim"), "packages/nixvim"},
-		{"maidConfigurations", FlakeOutputType("maidConfigurations"), AttributeName("my-maid"), "maidConfigurations/my-maid"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := CompositeKey(tt.outputType, tt.attrName)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}

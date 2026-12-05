@@ -67,9 +67,3 @@ func ResolveFlakeInstallable(outputType FlakeOutputType, attrName AttributeName,
 
 	return base + "." + preset.BuildPath
 }
-
-// CompositeKey creates a flat map key from output type and attribute name.
-// Used for the flattened AtomicOrderedMap: "nixosConfigurations/server1".
-func CompositeKey(outputType FlakeOutputType, attrName AttributeName) string {
-	return outputType.String() + "/" + attrName.String()
-}

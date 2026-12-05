@@ -2,10 +2,13 @@ package executioner
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
@@ -14,6 +17,11 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+)
+
+var (
+	errTestInvalidResult = errors.New("invalid result")
+	errTestTaskFailed    = errors.New("task failed")
 )
 
 // newLocalExecMachine builds an ssh-free local machine; commands run through
@@ -97,4 +105,70 @@ func TestExec_LocalTransportHooksSemantics(t *testing.T) {
 	last, ok := phaseLog.CommandLogs.Last()
 	require.True(t, ok)
 	assert.Contains(t, last.Output.String(), "hook-ok")
+}
+
+func TestExec_PTYStartFailureBypassesResultHooks(t *testing.T) {
+	t.Parallel()
+
+	exc, phaseLog := newLocalExecutioner(t, nil)
+	err := exc.Exec("start", "starting", "process failed", []string{filepath.Join(t.TempDir(), "missing")},
+		OnFailure(func(*command.CommandLog, error) error {
+			t.Error("failure hook ran after PTY startup failed")
+
+			return nil
+		}),
+	)
+	require.ErrorContains(t, err, "failed to start pty")
+	assert.NotContains(t, err.Error(), "process failed")
+
+	last, ok := phaseLog.CommandLogs.Last()
+	require.True(t, ok)
+	assert.True(t, last.TimeAndState.Load().IsFinished())
+	assert.Nil(t, last.TimeAndState.Load().EndError)
+}
+
+func TestExec_SuccessParserDeterminesLoggedResult(t *testing.T) {
+	t.Parallel()
+
+	exc, phaseLog := newLocalExecutioner(t, nil)
+	err := exc.Exec("parse", "running", "process failed", []string{"sh", "-c", "printf result"},
+		OnSuccess(func(log *command.CommandLog) error {
+			assert.Equal(t, "result", log.Output.String())
+			assert.False(t, log.TimeAndState.Load().IsFinished())
+
+			return errTestInvalidResult
+		}),
+		OnDryRun(func() {}),
+		OnFailure(func(*command.CommandLog, error) error {
+			t.Error("failure hook ran for a success parser error")
+
+			return nil
+		}),
+	)
+	require.ErrorIs(t, err, errTestInvalidResult)
+	require.EqualError(t, err, "process failed: invalid result")
+
+	last, ok := phaseLog.CommandLogs.Last()
+	require.True(t, ok)
+	assert.True(t, last.TimeAndState.Load().IsFinished())
+	assert.Same(t, errTestInvalidResult, last.TimeAndState.Load().EndError.Err())
+}
+
+func TestExecFn_ReturnsUnwrappedTaskError(t *testing.T) {
+	t.Parallel()
+
+	exc, phaseLog := newLocalExecutioner(t, nil)
+	err := exc.ExecFn("task", "running", "status failed", func(log *command.CommandLog) error {
+		assert.True(t, log.TimeAndState.Load().HasStarted())
+		assert.False(t, log.TimeAndState.Load().IsFinished())
+
+		return errTestTaskFailed
+	})
+	require.Same(t, errTestTaskFailed, err)
+
+	last, ok := phaseLog.CommandLogs.Last()
+	require.True(t, ok)
+	assert.Empty(t, last.Command.String())
+	assert.True(t, last.TimeAndState.Load().IsFinished())
+	assert.Same(t, errTestTaskFailed, last.TimeAndState.Load().EndError.Err())
 }

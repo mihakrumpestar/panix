@@ -14,26 +14,20 @@ Every name in the configuration is automatically registered as a tag:
 - Installable attribute names (e.g. `webserver`)
 - Machine names (e.g. `web-01`)
 
-## Tag Inheritance
+## Custom Machine Tags
 
-Set `tags` at fleet, flake, installable, or machine level. Tags accumulate through inheritance, never override: a machine's resolved tags are the union of the `tags` fields of all levels above it plus the automatic tags.
+Set `tags` on each machine that needs them. A machine matches its own custom tags and the automatic tags from its position in the tree; there is no custom tag inheritance.
 
-```yaml
-fleet:
-  tags: [production]
-  flakes:
-    infrastructure:
-      tags: [critical]
-      installables:
-        nixosConfigurations:
-          webserver:
-            tags: [web]
-            machines:
-              web-01:
-              web-02:
+```nix
+{
+  fleet.flakes.infrastructure.installables.nixosConfigurations.webserver.machines = {
+    web-01.tags = [ "production" "web" ];
+    web-02.tags = [ "web" ];
+  };
+}
 ```
 
-The resolved tags for `web-01` are `production`, `critical`, `web`, `infrastructure`, `webserver`, `nixosConfigurations`, and `web-01`. Tags are matched by membership, so the order of the resolved tags does not matter.
+`web-01` matches `production`, `web`, `infrastructure`, `nixosConfigurations`, `webserver`, and `web-01`. `web-02` does not match `production`.
 
 ## Filtering
 
@@ -44,4 +38,4 @@ panix deploy --tags production               # all production-tagged machines
 panix deploy --tags web,nixosConfigurations  # machines matching either tag
 ```
 
-See the [`panix deploy` reference](/cli/deploy/) for details.
+Save a filter as `flags.tags = [ "production" ];`. Use `--tags=` to clear it for a run. When filtering an installable with [a remote builder](/configuration/build-modes/), keep the builder selected as well.

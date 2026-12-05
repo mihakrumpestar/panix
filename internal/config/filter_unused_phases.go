@@ -24,7 +24,7 @@ func (c *Config) FilterOutUnusedPhases() {
 func hasRequiredPhases(f *fleet.Fleet) optionalPhases {
 	var has optionalPhases
 
-	for _, fleetLeaf := range f.AllMachines() {
+	for fleetLeaf := range f.AllMachines() {
 		mach := fleetLeaf.Machine
 		if len(mach.Secrets) > 0 {
 			has.Secrets = true

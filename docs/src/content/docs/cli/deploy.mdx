@@ -7,7 +7,7 @@ sidebar:
 
 `panix deploy` runs the full workflow: inspect, bootstrap, build, transfer, secrets, and activate.
 
-All flags can also be set via environment variables (shown in parentheses) or in the `flags` section of `panix.yml`, except per-invocation flags like `--config` (and the standalone commands' `-o`), which cannot be set in `panix.yml` (the universal `--help` and `--version` flags are excluded).
+`--config` (`-c`) or `PANIX_CONFIG` selects a project file (default: `panix.nix`). Save workflow options under `flags` in that file. Explicit CLI values override explicitly set `PANIX_*` environment variables, which override saved values. See [Saved Workflow Flags](/configuration/reference/#saved-workflow-flags).
 
 {/* DEPLOY_FLAGS_START */}
 ```sh
@@ -21,7 +21,7 @@ Flags:
   -h, --help                       Show context-sensitive help.
       --version                    Show version ($PANIX_VERSION)
 
-  -c, --config="panix.yml"         Config file ($PANIX_CONFIG)
+  -c, --config="panix.nix"         Config file ($PANIX_CONFIG)
       --validate.flakes            Validate flake URLs and configuration keys
                                    ($PANIX_VALIDATE_FLAKES)
       --validate.bootstrap-secrets
@@ -32,28 +32,29 @@ Flags:
                                    (output type and attribute name) and machine
                                    names are already registered as tags)
                                    ($PANIX_TAGS)
+      --timeout=2h                 Timeout per command (eg. '1h', '1m15s')
+                                   ($PANIX_TIMEOUT)
   -s, --skip-phases=SKIP-PHASES,...
                                    Declare phases to skip (not all phases can be
                                    skipped) ($PANIX_SKIP_PHASES)
-      --timeout=2h                 Timeout per command (eg. '1h', '1m15s')
-                                   ($PANIX_TIMEOUT)
       --activation-mode=ACTIVATION-MODE
                                    Activation mode override. Bare value (e.g.
                                    'test') applies to all types. Per-type:
                                    'nixosConfigurations=test;homeConfigurations=switch'
                                    ($PANIX_ACTIVATION_MODE)
-      --output-mode=OUTPUT-MODE    Output mode: tui, console, json
+      --local-machine-hostname=STRING
+                                   Hostname of the machine that is local
+                                   (won't use ssh to connect to it) (default:
+                                   your deployment machine hostname)
+                                   ($PANIX_LOCAL_MACHINE_HOSTNAME)
+      --output-mode=OUTPUT-MODE    Output mode: tui, console, json (default: tui
+                                   when stdout is a terminal, console otherwise)
                                    ($PANIX_OUTPUT_MODE)
       --require-all-success        Abort if any task fails, primarily for CI/CD
                                    ('retry' and 'restart' keybinds are disabled
                                    in this mode) ($PANIX_REQUIRE_ALL_SUCCESS)
       --exit-on-complete           Exit TUI on completion
                                    ($PANIX_EXIT_ON_COMPLETE)
-      --local-machine-hostname=STRING
-                                   Hostname of the machine that is local
-                                   (won't use ssh to connect to it) (default:
-                                   your deployment machine hostname)
-                                   ($PANIX_LOCAL_MACHINE_HOSTNAME)
       --dry-run                    Show what would be done without executing
                                    ($PANIX_DRY_RUN)
       --dry-run-with-inspect       Show what would be done without
@@ -100,8 +101,8 @@ Flags:
                                    trimmed from the front in batches)
                                    ($PANIX_TUI_COMMAND_OUTPUT_MAX_LINES)
       --tui.theme="panix"          TUI color theme name ($PANIX_TUI_THEME)
-      --tui.themes-file=STRING     Path to the themes file (default:
-                                   ./panix-themes.yml) ($PANIX_TUI_THEMES_FILE)
+      --tui.themes-file=STRING     Path to the Nix themes file (default:
+                                   ./panix-themes.nix) ($PANIX_TUI_THEMES_FILE)
       --profile.cpu=STRING         Path for CPU profile output (enables CPU
                                    profiling) ($PANIX_PROFILE_CPU)
       --profile.mem=STRING         Path for memory profile output (enables
@@ -136,9 +137,13 @@ Flags:
 ```
 {/* DEPLOY_FLAGS_END */}
 
+## Skipping Phases
+
+`--skip-phases` removes phases from the workflow. Before starting, Panix rejects any plan that keeps Transfer or Activate without Build.
+
 ## Runtime Tunables
 
-The `--runtime.*` flags configure operational timeouts and concurrency. They can be set via CLI flag, environment variable, or the `runtime:` block under `flags` in `panix.yml`.
+Set operational timeouts and concurrency with the `--runtime.*` flags, environment variables, or `flags.runtime` in `panix.nix`. Write durations in Nix as quoted strings, e.g. `"10m"`.
 
 | Flag | Env var | Default | Description |
 |------|---------|---------|-------------|
@@ -159,12 +164,12 @@ panix deploy --dry-run-with-inspect   # Preview with real Inspect queries
 
 | Flag | Description |
 |------|-------------|
-| `--dry-run` | Shows what Panix would do based on the configuration alone, without connecting to any machines. Useful for verifying configuration structure, tag filtering, and inheritance. |
+| `--dry-run` | Shows what Panix would do without connecting to any machines. Useful for checking configuration, tag filtering, and builder selection. |
 | `--dry-run-with-inspect` | Same as dry run, but executes the Inspect phase to query real machine states (reachability, OS, architecture, generations). The preview is more accurate because it knows which machines are NixOS and which need bootstrapping. |
 
 ## Related
 
 - [Build Modes](/configuration/build-modes/): local vs remote builds, remote builder selection
 - [Output Types](/configuration/output-types/): `--activation-mode` values and per-type activation overrides
-- [Tag Filtering](/configuration/tag-filtering/): `-t, --tags` filtering and tag inheritance
+- [Tag Filtering](/configuration/tag-filtering/): implicit selectors and custom machine tags
 - [Output Modes](/cli/output-modes/): `--output-mode`, file logging, and CI flags

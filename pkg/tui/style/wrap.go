@@ -7,6 +7,8 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 )
 
+const wrapTabWidth = 4
+
 // WrapBuf wraps lines from a LinesBuf to the given cell width, preserving ANSI
 // escape sequences and inserting newlines at word boundaries. Output is
 // written into dst. Uses Line(i) for zero-alloc access on the input.
@@ -34,25 +36,11 @@ func WrapBuf(dst *buffer.LinesBuf, content *buffer.LinesBuf, limit int, breakpoi
 
 	hasBreakpoints := breakpoints != ""
 
-	wrappedState, ok := wrapStatePool.Get().(*wrapState)
-	if !ok {
-		wrappedState = &wrapState{
-			lineBuf:   make([]byte, 0, 128), //nolint:mnd
-			carryBuf:  make([]byte, 0, 32),  //nolint:mnd
-			lineStyle: make([]byte, 0, 64),  //nolint:mnd
-		}
-	}
+	wrappedState := wrapStatePool.Get().(*wrapState) //nolint:forcetypeassert // pool only contains wrapState pointers
 
 	wrappedState.limit = limit
 	wrappedState.breakpoints = breakpoints
 	wrappedState.outBuf = dst
-	wrappedState.curWidth = 0
-	wrappedState.hasWord = false
-	wrappedState.hasSpace = false
-	wrappedState.wordWidth = 0
-	wrappedState.spaceWidth = 0
-	wrappedState.lineBuf = wrappedState.lineBuf[:0]
-	wrappedState.lineStyle = wrappedState.lineStyle[:0]
 
 	for i := range contentLen {
 		wrappedState.wrapBufLine(content.Line(i), hasBreakpoints)
@@ -85,7 +73,6 @@ var wrapStatePool = sync.Pool{
 	New: func() any {
 		return &wrapState{
 			lineBuf:   make([]byte, 0, 128), //nolint:mnd
-			carryBuf:  make([]byte, 0, 32),  //nolint:mnd
 			lineStyle: make([]byte, 0, 64),  //nolint:mnd
 		}
 	},
@@ -97,15 +84,8 @@ type wrapState struct {
 	breakpoints string
 	curWidth    int
 
-	wordStart int
-	wordEnd   int
-	wordWidth int
-	hasWord   bool
-
-	spaceStart int
-	spaceEnd   int
-	spaceWidth int
-	hasSpace   bool
+	word  wrapSpan
+	space wrapSpan
 
 	lineBuf []byte
 	outBuf  *buffer.LinesBuf
@@ -114,87 +94,85 @@ type wrapState struct {
 	// Updated only when content is flushed into lineBuf (not when scanned).
 	// Empty means no active style (either plain text or reset was the last SGR).
 	lineStyle []byte
+}
 
-	// carryBuf is a scratch buffer for building the style prefix to
-	// carry over to the next wrapped line.
-	carryBuf []byte
+// wrapSpan tracks pending bytes and their cell width. A zero end marks an
+// empty span; zero-width content can still have pending bytes.
+type wrapSpan struct {
+	start int
+	end   int
+	width int
+}
+
+func (span *wrapSpan) empty() bool {
+	return span.end == 0
+}
+
+func (span *wrapSpan) add(start, end, width int) {
+	if span.empty() {
+		span.start = start
+	}
+
+	span.end = end
+	span.width += width
 }
 
 //nolint:cyclop,funlen
 func (s *wrapState) wrapOneLine(data []byte, hasBreakpoints bool) {
 	s.curWidth = 0
-	s.hasWord = false
-	s.hasSpace = false
-	s.wordWidth = 0
-	s.spaceWidth = 0
+	s.word = wrapSpan{}
+	s.space = wrapSpan{}
 	s.lineBuf = s.lineBuf[:0]
 	s.lineStyle = s.lineStyle[:0]
 
-	pos := 0
-	n := len(data)
-
-	for pos < n {
+	for pos := 0; pos < len(data); {
+		start := pos
 		byteI := data[pos]
 
 		if byteI == '\x1b' {
-			end := SkipANSI(data, pos)
-
-			if !s.hasWord {
-				s.wordStart = pos
-				s.hasWord = true
-			}
-
-			s.wordEnd = end
-			pos = end
+			pos = SkipANSI(data, pos)
+			s.word.add(start, pos, 0)
 
 			continue
 		}
 
-		size, charWidth, measured := scanGlyph(data, pos)
-		start := pos
-		pos += size
-		end := pos
-
-		if !measured && size == 1 && byteI < 0x80 { //nolint:mnd
-			switch {
-			case byteI == '\n':
-				s.handleNewline()
-			case byteI == '\t':
-				s.handleTab(start, end)
-			case byteI == ' ' || byteI == '\v' || byteI == '\f' || byteI == '\r':
-				s.handleSpace(start, end, 1)
-			case byteI == '-':
-				s.handleBreakpoint(start, end, 1)
-			case hasBreakpoints && s.isBreakpointRune(rune(byteI)):
-				s.handleBreakpoint(start, end, 1)
-			default:
-				s.handleWordRune(start, end, 1)
-			}
-
-			continue
-		}
-
-		if measured {
+		if charWidth, size, measured := matchMeasuredSequence(data, pos); measured {
 			// A measured sequence is one glyph: never split or classify it by
 			// its first byte (an ASCII-start keycap is still a word glyph).
-			s.handleWordRune(start, end, charWidth)
+			pos += size
+			s.handleWordGlyph(start, pos, charWidth)
 
 			continue
 		}
 
-		runeI, _ := utf8.DecodeRune(data[start:end])
+		// In the wrapping pass, ASCII controls (including DEL) also occupy one cell.
+		runeI, size, charWidth := rune(byteI), 1, 1
+		if byteI >= 0x80 { //nolint:mnd
+			runeI, size = utf8.DecodeRune(data[pos:])
+			charWidth = runeWidth(runeI)
+		}
 
-		switch {
-		case runeI == '\t':
-			s.handleTab(start, end)
-		case unicodeIsSpace(runeI):
-			s.handleSpace(start, end, charWidth)
-		case runeI == '-':
-			s.handleBreakpoint(start, end, charWidth)
-		case hasBreakpoints && s.isBreakpointRune(runeI):
-			s.handleBreakpoint(start, end, charWidth)
+		pos += size
+
+		switch runeI {
+		case '\n':
+			s.handleNewline()
+		case '\t':
+			s.handleSpace(start, pos, wrapTabWidth)
+		// Unicode whitespace other than U+00A0 (NBSP).
+		case ' ', '\v', '\f', '\r', '\u0085', '\u1680',
+			'\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005',
+			'\u2006', '\u2007', '\u2008', '\u2009', '\u200a',
+			'\u2028', '\u2029', '\u202f', '\u205f', '\u3000':
+			s.handleSpace(start, pos, charWidth)
+		case '-':
+			s.handleBreakpoint(start, pos, charWidth)
 		default:
-			s.handleWordRune(start, end, charWidth)
+			if hasBreakpoints && s.isBreakpointRune(runeI) {
+				s.handleBreakpoint(start, pos, charWidth)
+			} else {
+				s.handleWordGlyph(start, pos, charWidth)
+			}
 		}
 	}
 
@@ -238,42 +216,16 @@ func (s *wrapState) updateLineStyleAfterFlush(start, end int) {
 }
 
 func (s *wrapState) handleNewline() {
-	if s.wordWidth == 0 && s.curWidth+s.spaceWidth > s.limit {
-		s.hasSpace = false
-		s.spaceWidth = 0
-		s.curWidth = 0
-	} else {
+	if s.word.width != 0 || s.curWidth+s.space.width <= s.limit {
 		s.flushWord()
 	}
 
-	s.emitLine()
-	s.curWidth = 0
-	s.hasSpace = false
-	s.spaceWidth = 0
-}
-
-func (s *wrapState) handleTab(start, end int) {
-	s.flushWord()
-
-	if !s.hasSpace {
-		s.spaceStart = start
-		s.hasSpace = true
-	}
-
-	s.spaceEnd = end
-	s.spaceWidth += 4
+	s.newline()
 }
 
 func (s *wrapState) handleSpace(start, end int, runeW int) {
 	s.flushWord()
-
-	if !s.hasSpace {
-		s.spaceStart = start
-		s.hasSpace = true
-	}
-
-	s.spaceEnd = end
-	s.spaceWidth += runeW
+	s.space.add(start, end, runeW)
 }
 
 func (s *wrapState) handleBreakpoint(start, end int, runeW int) {
@@ -281,119 +233,94 @@ func (s *wrapState) handleBreakpoint(start, end int, runeW int) {
 
 	// Breakpoint doesn't fit on the current line: accumulate it with the
 	// pending word so both move to the next line together.
-	if s.curWidth+s.wordWidth+runeW > s.limit {
-		s.accumulateBreakpoint(start, end, runeW)
+	if s.curWidth+s.word.width+runeW > s.limit {
+		if s.accumulateWord(start, end, runeW) {
+			s.newline()
+		}
 
 		return
 	}
 
 	// Breakpoint fits: flush it with the pending word (if any).
-	if s.hasWord {
-		wordS, wordE := s.wordStart, s.wordEnd
-		s.curWidth += s.wordWidth + runeW
-		s.lineBuf = append(s.lineBuf, s.data[s.wordStart:end]...)
-		s.hasWord = false
-		s.wordWidth = 0
-		s.updateLineStyleAfterFlush(wordS, wordE)
-
-		// The breakpoint character itself is also in the flush.
-		s.updateLineStyleAfterFlush(wordE-1, end)
+	if s.word.empty() {
+		s.appendRange(start, end, runeW)
+		s.updateLineStyleAfterFlush(start, end)
 
 		return
 	}
 
-	s.lineBuf = append(s.lineBuf, s.data[start:end]...)
-	s.curWidth += runeW
-	s.updateLineStyleAfterFlush(start, end)
+	word := s.word
+	s.appendRange(word.start, end, word.width+runeW)
+	s.word = wrapSpan{}
+	s.updateLineStyleAfterFlush(word.start, word.end)
+
+	// Preserve the one-byte lookback when scanning the breakpoint.
+	s.updateLineStyleAfterFlush(word.end-1, end)
 }
 
-// accumulateBreakpoint adds a breakpoint rune to the pending word and
-// triggers a newline if the accumulated word would overflow the current
-// line. This mirrors handleWordRune's overflow check — without it, a
-// breakpoint (e.g. '-') that doesn't fit is silently accumulated without
-// triggering a newline, and the eventual flush produces a line wider
-// than limit.
-func (s *wrapState) accumulateBreakpoint(start, end, runeW int) {
-	if !s.hasWord {
-		s.wordStart = start
-		s.hasWord = true
-	}
+// accumulateWord adds a glyph and reports overflow after counting pending space.
+func (s *wrapState) accumulateWord(start, end int, runeW int) bool {
+	s.word.add(start, end, runeW)
 
-	s.wordEnd = end
-	s.wordWidth += runeW
-
-	if s.curWidth+s.wordWidth+s.spaceWidth > s.limit {
-		s.newline()
-	}
+	return s.curWidth+s.word.width+s.space.width > s.limit
 }
 
-func (s *wrapState) handleWordRune(start, end int, runeW int) {
-	if s.wordWidth+runeW > s.limit {
+func (s *wrapState) handleWordGlyph(start, end int, runeW int) {
+	if s.word.width+runeW > s.limit {
 		s.flushWord()
 	}
 
-	if !s.hasWord {
-		s.wordStart = start
-		s.hasWord = true
-	}
-
-	s.wordEnd = end
-	s.wordWidth += runeW
-
-	if s.curWidth+s.wordWidth+s.spaceWidth > s.limit {
+	if s.accumulateWord(start, end, runeW) {
 		s.newline()
 	}
 
-	if s.wordWidth == s.limit {
+	if s.word.width == s.limit {
 		s.flushWord()
 	}
 }
 
 func (s *wrapState) flushSpace() {
-	if !s.hasSpace {
+	if s.space.empty() {
 		return
 	}
 
 	// Drop trailing spaces that would overflow the current line rather
-	// than flushing them into lineBuf. This mirrors the guard in
-	// handleNewline and flushRemaining, but at the source: without it,
-	// any caller of flushSpace (handleBreakpoint, flushWord) can push
-	// curWidth past limit, producing a line wider than the viewport.
-	if s.wordWidth == 0 && s.curWidth+s.spaceWidth > s.limit {
-		s.hasSpace = false
-		s.spaceWidth = 0
+	// than flushing them into lineBuf and making the line too wide.
+	if s.word.width == 0 && s.curWidth+s.space.width > s.limit {
+		s.space = wrapSpan{}
 
 		return
 	}
 
-	ss, se := s.spaceStart, s.spaceEnd
-	s.curWidth += s.spaceWidth
-	s.lineBuf = append(s.lineBuf, s.data[s.spaceStart:s.spaceEnd]...)
-	s.hasSpace = false
-	s.spaceWidth = 0
-	s.updateLineStyleAfterFlush(ss, se)
+	s.flushSpan(&s.space)
 }
 
 func (s *wrapState) flushWord() {
-	if !s.hasWord {
+	if s.word.empty() {
 		return
 	}
 
 	s.flushSpace()
+	s.flushSpan(&s.word)
+}
 
-	ws, we := s.wordStart, s.wordEnd
-	s.curWidth += s.wordWidth
-	s.lineBuf = append(s.lineBuf, s.data[s.wordStart:s.wordEnd]...)
-	s.hasWord = false
-	s.wordWidth = 0
-	s.updateLineStyleAfterFlush(ws, we)
+func (s *wrapState) flushSpan(span *wrapSpan) {
+	start, end := span.start, span.end
+	s.appendRange(start, end, span.width)
+	*span = wrapSpan{}
+
+	s.updateLineStyleAfterFlush(start, end)
+}
+
+func (s *wrapState) appendRange(start, end, width int) {
+	s.curWidth += width
+	s.lineBuf = append(s.lineBuf, s.data[start:end]...)
 }
 
 func (s *wrapState) newline() {
 	s.emitLine()
 	s.curWidth = 0
-	s.hasSpace = false
-	s.spaceWidth = 0
+	s.space = wrapSpan{}
 }
 
 // emitLine writes the current lineBuf content into the LinesBuf.
@@ -407,16 +334,13 @@ func (s *wrapState) emitLine() {
 			s.outBuf.EmptyLine()
 		}
 
-		s.lineBuf = s.lineBuf[:0]
-
 		return
 	}
 
 	if len(s.lineStyle) > 0 {
 		// Active style at end of line: append reset, emit, then carry style to next line.
 		s.outBuf.WriteLine(s.lineBuf, ansiReset)
-		s.carryBuf = append(s.carryBuf[:0], s.lineStyle...)
-		s.lineBuf = append(s.lineBuf[:0], s.carryBuf...)
+		s.lineBuf = append(s.lineBuf[:0], s.lineStyle...)
 	} else {
 		s.outBuf.WriteLine(s.lineBuf)
 		s.lineBuf = s.lineBuf[:0]
@@ -424,13 +348,7 @@ func (s *wrapState) emitLine() {
 }
 
 func (s *wrapState) flushRemaining() {
-	if s.wordWidth == 0 && s.curWidth+s.spaceWidth > s.limit {
-		s.hasSpace = false
-		s.spaceWidth = 0
-	} else {
-		s.flushSpace()
-	}
-
+	s.flushSpace()
 	s.flushWord()
 
 	if len(s.lineBuf) > 0 {
@@ -464,17 +382,17 @@ func lineExceedsLimitBytes(data []byte, limit int) bool {
 		case byteI == '\n':
 			return true
 		case byteI == '\t':
-			width += 4 //nolint:mnd
+			width += wrapTabWidth
 			pos++
 		case byteI == '\x1b':
-			pos = skipANSIPos(data, pos)
+			pos = SkipANSI(data, pos)
 
 			continue
 		case byteI < 0x20 || byteI == 0x7F:
 			width++
 			pos++
 		default:
-			size, glyphWidth, _ := scanGlyph(data, pos)
+			size, glyphWidth := scanGlyph(data, pos)
 			width += glyphWidth
 			pos += size
 		}
@@ -482,36 +400,6 @@ func lineExceedsLimitBytes(data []byte, limit int) bool {
 		if width > limit {
 			return true
 		}
-	}
-
-	return false
-}
-
-func skipANSIPos(data []byte, pos int) int {
-	end := SkipANSI(data, pos)
-	if end == pos {
-		return pos + 1
-	}
-
-	return end
-}
-
-// unicodeIsSpace reports whether the rune is a Unicode whitespace character
-// (excluding non-breaking spaces), matching lipgloss.Wrap behavior.
-func unicodeIsSpace(r rune) bool {
-	return r <= 0x3000 && isSpaceTable(r)
-}
-
-// isSpaceTable covers ASCII + common Unicode whitespace up to U+3000.
-// Mirrors unicode.IsSpace but excludes NBSP (U+00A0) and is inlined.
-//
-//nolint:mnd
-func isSpaceTable(r rune) bool {
-	switch r {
-	case '\t', '\n', '\v', '\f', '\r', ' ', 0x85, 0xA0, 0x1680, 0x2000, 0x2001,
-		0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A,
-		0x2028, 0x2029, 0x202F, 0x205F, 0x3000:
-		return r != 0xA0
 	}
 
 	return false

@@ -2,11 +2,19 @@ package buffer
 
 import "testing"
 
-func Benchmark__Lines(b *testing.B) {
+func filledBenchmarkLines(prefix string, count int) *LinesBuf {
 	buf := NewLinesBuf()
-	for i := range 100 {
-		buf.WriteLine([]byte("line of text with some content that is reasonably long for testing purposes " + string(rune('A'+i%26))))
+	for i := range count {
+		buf.WriteLine([]byte(prefix + string(rune('A'+i%26))))
 	}
+
+	return buf
+}
+
+const longBenchmarkLine = "line of text with some content that is reasonably long for testing purposes "
+
+func Benchmark__Lines(b *testing.B) {
+	buf := filledBenchmarkLines(longBenchmarkLine, 100)
 
 	b.ResetTimer()
 
@@ -17,10 +25,7 @@ func Benchmark__Lines(b *testing.B) {
 }
 
 func Benchmark__Line(b *testing.B) {
-	buf := NewLinesBuf()
-	for i := range 100 {
-		buf.WriteLine([]byte("line of text with some content that is reasonably long for testing purposes " + string(rune('A'+i%26))))
-	}
+	buf := filledBenchmarkLines(longBenchmarkLine, 100)
 
 	b.ResetTimer()
 
@@ -33,10 +38,7 @@ func Benchmark__Line(b *testing.B) {
 }
 
 func Benchmark__LineSmall(b *testing.B) {
-	buf := NewLinesBuf()
-	for i := range 10 {
-		buf.WriteLine([]byte("short line " + string(rune('A'+i%26))))
-	}
+	buf := filledBenchmarkLines("short line ", 10)
 
 	b.ResetTimer()
 

@@ -1,183 +1,64 @@
 package style
 
 import (
-	"bytes"
-	"strings"
 	"testing"
 
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func bytesJoinLines(lines [][]byte) string {
-	parts := make([]string, len(lines))
-	for i, l := range lines {
-		parts[i] = string(l)
-	}
+const testSGRReset = "\x1b[m"
 
-	return strings.Join(parts, "\n")
-}
-
-func TestNewStyle_ZeroValue(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle()
-
-	assert.False(t, sty.bold || sty.hasBorder || sty.width != 0 || sty.maxWidth != 0, "NewStyle() should produce zero-value style")
-	assert.Empty(t, sty.fgPrefix, "NewStyle() should have no color prefixes")
-	assert.Empty(t, sty.bgPrefix, "NewStyle() should have no color prefixes")
-}
-
-func TestStyle_ChainMethodsReturnCopy(t *testing.T) {
+func TestStyleAttributes(t *testing.T) {
 	t.Parallel()
 
 	original := NewStyle()
-	modified := original.Bold(true)
+	bold := original.Bold(true)
+	faint := original.Faint(true)
 
-	assert.False(t, original.bold, "Bold(true) mutated original style; methods must return copies")
-	assert.True(t, modified.bold, "Bold(true) did not set bold on returned copy")
+	assert.Equal(t, Style{}, original, "NewStyle produces a zero value that setters don't mutate")
+	assert.True(t, bold.bold)
+	assert.True(t, faint.faint)
+	assert.Empty(t, original.Bytes())
+	assert.Equal(t, "\x1b[1m\x1b[m", string(bold.Bytes()))
+	assert.Equal(t, "\x1b[2m\x1b[m", string(faint.Bytes()))
 }
 
-func TestStyle_ForegroundAndBackground(t *testing.T) {
+func TestStyleColors(t *testing.T) {
 	t.Parallel()
 
-	sty := NewStyle().Foreground(Color("#FF0000")).Background(Color("#00FF00"))
+	const (
+		red     = Color("#FF0000")
+		green   = Color("#00FF00")
+		redFG   = "\x1b[38;2;255;0;0m"
+		greenBG = "\x1b[48;2;0;255;0m"
+	)
 
-	assert.Equal(t, []byte("\x1b[38;2;255;0;0m"), sty.fgPrefix, "Foreground prefix")
-	assert.Equal(t, []byte("\x1b[48;2;0;255;0m"), sty.bgPrefix, "Background prefix")
+	foreground := NewStyle().Foreground(red)
+	assert.Equal(t, redFG+testSGRReset, string(foreground.Bytes()))
+
+	sty := foreground.Background(green)
+	assert.Equal(t, red, sty.GetForeground())
+	assert.Equal(t, green, sty.GetBackground())
+	assert.Equal(t, redFG, string(sty.fgPrefix))
+	assert.Equal(t, greenBG, string(sty.bgPrefix))
+	assert.Equal(t, redFG+greenBG+testSGRReset, string(sty.Bytes()))
 }
 
-func TestStyle_Width(t *testing.T) {
+func TestStyleRenderFaint(t *testing.T) {
 	t.Parallel()
 
-	sty := NewStyle().Width(20)
-
-	assert.Equal(t, 20, sty.width)
-}
-
-func TestStyle_MaxWidth(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().MaxWidth(40)
-
-	assert.Equal(t, 40, sty.maxWidth)
-}
-
-func TestStyle_Align(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Align(Center)
-
-	assert.InDelta(t, float64(Center), float64(sty.align), 0.01)
-}
-
-func TestStyle_Padding(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Padding(2, 3)
-
-	assert.Equal(t, 2, sty.padTop)
-	assert.Equal(t, 2, sty.padBottom)
-	assert.Equal(t, 3, sty.padLeft)
-	assert.Equal(t, 3, sty.padRight)
-}
-
-func TestStyle_PaddingIndividual(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().PaddingTop(1).PaddingRight(2).PaddingBottom(3).PaddingLeft(4)
-
-	assert.Equal(t, 1, sty.padTop)
-	assert.Equal(t, 2, sty.padRight)
-	assert.Equal(t, 3, sty.padBottom)
-	assert.Equal(t, 4, sty.padLeft)
-}
-
-func TestStyle_Border_AllSides(t *testing.T) {
-	t.Parallel()
-
-	b := NormalBorder()
-	sty := NewStyle().Border(b)
-
-	assert.True(t, sty.hasBorder && sty.borderTop && sty.borderRight && sty.borderBottom && sty.borderLeft,
-		"Border(b) with no sides should enable all four sides")
-}
-
-func TestStyle_Border_SelectiveSides(t *testing.T) {
-	t.Parallel()
-
-	b := NormalBorder()
-	sty := NewStyle().Border(b, true, false, true, false)
-
-	assert.True(t, sty.borderTop && !sty.borderRight && sty.borderBottom && !sty.borderLeft,
-		"Border(b, true, false, true, false) should set top+bottom only")
-}
-
-func TestStyle_GetForegroundGetBackground(t *testing.T) {
-	t.Parallel()
-
-	c := Color("#FF0000")
-	sty := NewStyle().Foreground(c).Background(c)
-
-	assert.NotEmpty(t, sty.GetForeground())
-	assert.NotEmpty(t, sty.GetBackground())
-}
-
-func TestStyle_Bytes(t *testing.T) {
-	t.Parallel()
-
-	assert.Empty(t, NewStyle().Bytes(), "NewStyle().Bytes() should be empty")
-
-	got := NewStyle().Foreground(Color("#FF0000")).Bytes()
-	assert.True(t, bytes.Contains(got, []byte("\x1b[38;2;255;0;0m")), "missing fg prefix")
-	assert.True(t, bytes.Contains(got, ansiReset), "missing reset")
-
-	got = NewStyle().Bold(true).Bytes()
-	assert.True(t, bytes.Contains(got, ansiBold), "missing bold")
-	assert.True(t, bytes.Contains(got, ansiReset), "missing reset")
-
-	got = NewStyle().Faint(true).Bytes()
-	assert.True(t, bytes.Contains(got, ansiFaint), "missing faint")
-	assert.True(t, bytes.Contains(got, ansiReset), "missing reset")
-}
-
-func TestStyle_Faint(t *testing.T) {
-	t.Parallel()
-
-	original := NewStyle()
-	modified := original.Faint(true)
-
-	assert.False(t, original.faint, "Faint(true) mutated original style")
-	assert.True(t, modified.faint, "Faint(true) did not set faint on returned copy")
-}
-
-func TestStyle_Render_Faint(t *testing.T) {
-	t.Parallel()
-
+	faint := NewStyle().Faint(true)
 	tests := []struct {
 		name string
 		sty  Style
 		line string
 		want string
 	}{
-		{
-			name: "faint wraps the line",
-			sty:  NewStyle().Faint(true),
-			line: "dim me",
-			want: "\x1b[2mdim me\x1b[m",
-		},
-		{
-			name: "faint re-emits after an embedded reset",
-			sty:  NewStyle().Faint(true),
-			line: "a\x1b[mb",
-			want: "\x1b[2ma\x1b[m\x1b[2mb\x1b[m",
-		},
-		{
-			name: "faint combines with foreground",
-			sty:  NewStyle().Faint(true).Foreground(Color("#FF0000")),
-			line: "x",
-			want: "\x1b[38;2;255;0;0m\x1b[2mx\x1b[m",
-		},
+		{"wraps the line", faint, "dim me", "\x1b[2mdim me\x1b[m"},
+		{"replays after a reset", faint, "a\x1b[mb", "\x1b[2ma\x1b[m\x1b[2mb\x1b[m"},
+		{"combines with foreground", faint.Foreground(Color("#FF0000")), "x", "\x1b[38;2;255;0;0m\x1b[2mx\x1b[m"},
 	}
 
 	for _, tt := range tests {
@@ -193,333 +74,245 @@ func TestStyle_Render_Faint(t *testing.T) {
 	}
 }
 
-func TestStyle_Render_Empty(t *testing.T) {
+func TestStyleRenderRows(t *testing.T) {
 	t.Parallel()
 
-	assert.Nil(t, renderForTest(NewStyle(), nil))
-}
+	const cyan = "\x1b[38;2;139;233;253m"
 
-func TestStyle_Render_NoFormatting(t *testing.T) {
-	t.Parallel()
+	plain := NewStyle()
+	colored := plain.Foreground(Color("#8BE9FD"))
+	assert.Nil(t, renderForTest(t, plain).Lines())
 
-	got := renderForTest(NewStyle(), [][]byte{[]byte("hello")})
-	assert.Len(t, got, 1)
-	assert.Equal(t, "hello", string(got[0]))
-}
+	for _, tt := range []struct {
+		name string
+		sty  Style
+		rows []string
+		want []string
+	}{
+		{"plain", plain, []string{"hello"}, []string{"hello"}},
+		{"foreground", colored, []string{"hello"}, []string{cyan + "hello" + testSGRReset}},
+		{"multiple rows", colored, []string{"line1", "line2"}, []string{cyan + "line1" + testSGRReset, cyan + "line2" + testSGRReset}},
+		{"embedded newline", colored, []string{"line1\nline2"}, []string{cyan + "line1\nline2" + testSGRReset}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-func TestStyle_Render_ForegroundOnly(t *testing.T) {
-	t.Parallel()
-
-	got := renderForTest(NewStyle().Foreground(Color("#8BE9FD")), [][]byte{[]byte("hello")})
-	visible := StripANSI(got[0])
-
-	assert.Equal(t, "hello", string(visible))
-	assert.True(t, bytes.Contains(got[0], []byte("\x1b[")))
-}
-
-func TestStyle_Render_MultiLineColor(t *testing.T) {
-	t.Parallel()
-
-	got := renderForTest(NewStyle().Foreground(Color("#8BE9FD")), [][]byte{[]byte("line1\nline2")})
-	for lineIdx, line := range got {
-		assert.True(t, bytes.Contains(line, []byte("\x1b[38;2;")), "Line %d missing fg prefix", lineIdx)
+			assertRows(t, renderForTest(t, tt.sty, tt.rows...), tt.want...)
+		})
 	}
 }
 
-func TestStyle_Render_WithBorder(t *testing.T) {
+func TestStylePadding(t *testing.T) {
 	t.Parallel()
 
-	sty := NewStyle().Width(5).Border(NormalBorder())
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
+	uniform := NewStyle().Padding(2, 3)
+	assert.Equal(t, [4]int{2, 3, 2, 3}, [4]int{uniform.padTop, uniform.padRight, uniform.padBottom, uniform.padLeft})
 
-	gotStr := bytesJoinLines(got)
-	assert.Contains(t, gotStr, "┌")
-	assert.Contains(t, gotStr, "└")
+	individual := NewStyle().PaddingTop(1).PaddingRight(2).PaddingBottom(3).PaddingLeft(4)
+	assert.Equal(t, [4]int{1, 2, 3, 4}, [4]int{individual.padTop, individual.padRight, individual.padBottom, individual.padLeft})
 
-	visible := StripANSI([]byte(gotStr))
-	assert.True(t, bytes.Contains(visible, []byte("│")))
+	horizontal := NewStyle().Width(10).Padding(0, 2)
+	assertRows(t, renderForTest(t, horizontal, "hi"), "  hi      \x1b[m")
+
+	vertical := NewStyle().Width(5).PaddingTop(1).PaddingBottom(1)
+	assertRows(t, renderForTest(t, vertical, "hi"), "     \x1b[m", "hi   \x1b[m", "     \x1b[m")
 }
 
-func TestStyle_Render_BorderTopOnly(t *testing.T) {
+func TestStyleAlign(t *testing.T) {
 	t.Parallel()
 
-	sty := NewStyle().Width(5).Border(NormalBorder(), true, false, false, false)
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
-	gotStr := bytesJoinLines(got)
+	for _, tt := range []struct {
+		name string
+		pos  Position
+		want string
+	}{
+		{"left", Left, "hi        \x1b[m"},
+		{"center", Center, "    hi    \x1b[m"},
+		{"right", Right, "        hi\x1b[m"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.Contains(t, gotStr, "┌", "Missing top-left corner")
-	assert.NotContains(t, gotStr, "└", "Should not contain bottom-left corner")
+			sty := NewStyle().Width(10).Align(tt.pos)
+			assert.InDelta(t, float64(tt.pos), float64(sty.GetAlign()), 0)
+			assertRows(t, renderForTest(t, sty, "hi"), tt.want)
+		})
+	}
 }
 
-func TestStyle_Render_PaddingHorizontal(t *testing.T) {
+func TestStyleRenderBorders(t *testing.T) {
 	t.Parallel()
 
-	sty := NewStyle().Width(10).Padding(0, 2)
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
-	visible := StripANSI(got[0])
+	brd := NormalBorder()
+	base := NewStyle().Width(5)
 
-	assert.Equal(t, "hi", strings.TrimSpace(string(visible)))
+	for _, tt := range []struct {
+		name  string
+		flags []bool
+		sides BorderSides
+		want  []string
+	}{
+		{
+			name:  "all sides",
+			sides: BorderSides{Top: true, Right: true, Bottom: true, Left: true},
+			want:  []string{"┌───┐\x1b[m", "│hi │\x1b[m", "└───┘\x1b[m"},
+		},
+		{
+			name:  "top only",
+			flags: []bool{true, false, false, false},
+			sides: BorderSides{Top: true},
+			want:  []string{"┌─────┐\x1b[m", "hi   \x1b[m"},
+		},
+		{
+			name:  "top and bottom",
+			flags: []bool{true, false, true, false},
+			sides: BorderSides{Top: true, Bottom: true},
+			want:  []string{"┌─────┐\x1b[m", "hi   \x1b[m", "└─────┘\x1b[m"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			sty := base.Border(brd, tt.flags...)
+			got, sides := sty.GetBorder()
+			assert.True(t, sty.hasBorder)
+			assert.Equal(t, brd, got)
+			assert.Equal(t, tt.sides, sides)
+			assertRows(t, renderForTest(t, sty, "hi"), tt.want...)
+		})
+	}
 }
 
-func TestStyle_Render_PaddingVertical(t *testing.T) {
+func TestStyleRenderBorderColors(t *testing.T) {
 	t.Parallel()
 
-	sty := NewStyle().Width(5).PaddingTop(1).PaddingBottom(1)
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
+	const (
+		red    = "\x1b[38;2;255;0;0m"
+		green  = "\x1b[38;2;0;255;0m"
+		blue   = "\x1b[38;2;0;0;255m"
+		yellow = "\x1b[38;2;255;255;0m"
+		closed = testSGRReset + testSGRReset
+	)
 
-	assert.GreaterOrEqual(t, len(got), 3, "Expected 3+ lines")
-}
-
-func TestStyle_Render_AlignLeft(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(10).Align(Left)
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
-	visible := StripANSI(got[0])
-
-	assert.Equal(t, "hi        ", string(visible))
-}
-
-func TestStyle_Render_AlignCenter(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(10).Align(Center)
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
-	visible := StripANSI(got[0])
-
-	assert.Equal(t, "    hi    ", string(visible))
-}
-
-func TestStyle_Render_AlignRight(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(10).Align(Right)
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
-	visible := StripANSI(got[0])
-
-	assert.Equal(t, "        hi", string(visible))
-}
-
-func TestStyle_Render_MaxWidth_Truncate(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().MaxWidth(5)
-	got := renderForTest(sty, [][]byte{[]byte("hello world")})
-	visible := StripANSI(got[0])
-
-	assert.LessOrEqual(t, CellWidth(visible), 5)
-}
-
-func TestStyle_BorderForeground(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(5).Border(NormalBorder()).BorderForeground(Color("#FF0000"))
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
-	gotStr := bytesJoinLines(got)
-
-	assert.Contains(t, gotStr, "\x1b[38;2;255;0;0m")
-}
-
-func TestStyle_BorderSideForeground(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(5).Border(NormalBorder()).
-		BorderTopForeground(Color("#FF0000")).
+	base := NewStyle().Width(5).Border(NormalBorder())
+	all := base.BorderForeground(Color("#FF0000"))
+	edges := base.BorderTopForeground(Color("#FF0000")).
 		BorderRightForeground(Color("#00FF00")).
 		BorderBottomForeground(Color("#0000FF")).
 		BorderLeftForeground(Color("#FFFF00"))
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
-	gotStr := bytesJoinLines(got)
 
-	for _, prefix := range []string{
-		"\x1b[38;2;255;0;0m",
-		"\x1b[38;2;0;255;0m",
-		"\x1b[38;2;0;0;255m",
-		"\x1b[38;2;255;255;0m",
+	assertRows(t, renderForTest(t, all, "hi"),
+		red+"┌───┐"+closed, red+"│"+testSGRReset+"hi "+red+"│"+closed, red+"└───┘"+closed)
+	assertRows(t, renderForTest(t, edges, "hi"),
+		red+"┌───┐"+closed, yellow+"│"+testSGRReset+"hi "+green+"│"+closed, blue+"└───┘"+closed)
+}
+
+func TestStyleWidth(t *testing.T) {
+	t.Parallel()
+
+	const longText = "hello world and more"
+
+	uncapped := NewStyle().Width(20).MaxWidth(40)
+	assert.Equal(t, 20, uncapped.GetWidth())
+	assert.Equal(t, 40, uncapped.maxWidth)
+
+	capped := uncapped.MaxWidth(10)
+
+	for _, tt := range []struct {
+		name  string
+		sty   Style
+		line  string
+		width int
+		want  []string
+	}{
+		{"max width alone", NewStyle().MaxWidth(5), "hello world", 5, []string{"hello\x1b[m"}},
+		{"long content clips", capped, longText, 10, []string{"hello worl\x1b[m"}},
+		{"short content pads to the cap", capped.Width(30), "hi", 10, []string{"hi        \x1b[m"}},
+		{"border counts toward width", capped.Border(RoundedBorder()), longText, 10,
+			[]string{"╭────────╮\x1b[m", "│hello wo│\x1b[m", "╰────────╯\x1b[m"}},
+		{"padding counts toward width", capped.Padding(0, 1), longText, 10, []string{" hello wor\x1b[m"}},
+		{"equal width and max width", NewStyle().Width(10).MaxWidth(10), "hi", 10, []string{"hi        \x1b[m"}},
+		{"style ellipsis", NewStyle().Width(5).MaxWidth(5).TruncateEllipsis(true), "hello world", 5, []string{"hel..\x1b[m"}},
 	} {
-		assert.Contains(t, gotStr, prefix, "Border side color %q not found", prefix)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := renderForTest(t, tt.sty, tt.line)
+			assertRows(t, got, tt.want...)
+			assert.Equal(t, tt.width, MaxLineWidth(got))
+		})
 	}
 }
 
 func TestTruncateToWidth(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		input string
-		maxW  int
-		want  string
-	}{
-		{"hello", 10, "hello"},
-		{"hello", 3, "hel"},
-		{"hello world", 5, "hello"},
-		{"", 5, ""},
-		{"  spaced  ", 4, "  sp"},
-	}
-
-	for _, testCase := range cases {
-		got := truncateToWidth([]byte(testCase.input), testCase.maxW, false)
-		assert.Equal(t, testCase.want, string(got), "truncateToWidth(%q, %d)", testCase.input, testCase.maxW)
-	}
-}
-
-func TestTruncateToWidth_WithANSI(t *testing.T) {
-	t.Parallel()
-
-	colored := []byte("\x1b[38;2;255;0;0mhello\x1b[m")
-	got := truncateToWidth(colored, 3, false)
-	visible := StripANSI(got)
-
-	assert.Equal(t, "hel", string(visible))
-}
-
-func TestTruncateToWidth_Emoji(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name  string
-		input string
-		maxW  int
-		want  string
-	}{
+	runTruncationCases(t, false, []truncationCase{
+		{"ascii overflow", "hello world", 5, "hello"},
+		{"empty", "", 5, ""},
+		{"spaces", "  spaced  ", 4, "  sp"},
+		{"ANSI prefix survives without a synthetic reset", "\x1b[38;2;255;0;0mhello\x1b[m", 3, "\x1b[38;2;255;0;0mhel"},
 		{"emoji fits", "📁test", 6, "📁test"},
 		{"truncate after emoji", "📁test", 5, "📁tes"},
 		{"truncate inside emoji", "📁test", 1, ""},
-		{"emoji at end", "hi📁", 4, "hi📁"},
-		{"emoji at end truncate", "hi📁", 3, "hi"},
-		{"multiple emoji", "📁📦💻", 6, "📁📦💻"},
-		{"multiple emoji truncate", "📁📦💻", 4, "📁📦"},
-	}
-
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := truncateToWidth([]byte(testCase.input), testCase.maxW, false)
-			assert.Equal(t, testCase.want, string(got))
-		})
-	}
+		{"emoji at end fits", "hi📁", 4, "hi📁"},
+		{"emoji at end is clipped", "hi📁", 3, "hi"},
+		{"multiple emoji fit", "📁📦💻", 6, "📁📦💻"},
+		{"multiple emoji clip by whole glyph", "📁📦💻", 4, "📁📦"},
+	})
 }
 
-func TestTruncateToWidth_EmojiEllipsis(t *testing.T) {
+func TestTruncateToWidthEllipsis(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name  string
-		input string
-		maxW  int
-		want  string
-	}{
+	runTruncationCases(t, true, []truncationCase{
+		{"ascii overflow", "hello world", 8, "hello .."},
+		{"ascii fits exactly", "hello", 5, "hello"},
+		{"two cells reserved", "abcdef", 4, "ab.."},
+		{"short input fits", "hi", 4, "hi"},
+		{"empty", "", 5, ""},
+		{"ellipsis keeps the ANSI prefix", "\x1b[38;2;255;0;0mhello world\x1b[m", 8, "\x1b[38;2;255;0;0mhello .."},
 		{"emoji fits", "📁 FLAKE", 8, "📁 FLAKE"},
 		{"emoji truncate with ellipsis", "📁 CONFIGURATION", 8, "📁 CON.."},
 		{"emoji too wide for ellipsis", "📁 CONFIGURATION", 2, "📁"},
-	}
+	})
+}
 
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
+type truncationCase struct {
+	name  string
+	input string
+	width int
+	want  string
+}
+
+func runTruncationCases(t *testing.T, ellipsis bool, cases []truncationCase) {
+	t.Helper()
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := truncateToWidth([]byte(testCase.input), testCase.maxW, true)
-			assert.Equal(t, testCase.want, string(got))
+			got := TruncateToWidth([]byte(tt.input), tt.width, ellipsis)
+			assert.Equal(t, tt.want, string(got))
 		})
 	}
 }
 
-func TestTruncateToWidth_Ellipsis(t *testing.T) {
+func TestTruncateToWidthOwnership(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		input string
-		maxW  int
-		want  string
-	}{
-		{"hello world", 8, "hello .."},
-		{"hello", 5, "hello"},
-		{"hello", 3, "h.."},
-		{"abcdef", 4, "ab.."},
-		{"hi", 4, "hi"},
-		{"", 5, ""},
-	}
+	line := []byte("hello")
+	fits := TruncateToWidth(line, 10, false)
+	clipped := TruncateToWidth(line, 3, false)
+	ellipsis := TruncateToWidth(line, 3, true)
 
-	for _, testCase := range cases {
-		got := truncateToWidth([]byte(testCase.input), testCase.maxW, true)
-		assert.Equal(t, testCase.want, string(got))
-	}
-}
-
-func TestTruncateToWidth_EllipsisWithANSI(t *testing.T) {
-	t.Parallel()
-
-	colored := []byte("\x1b[38;2;255;0;0mhello world\x1b[m")
-	got := truncateToWidth(colored, 8, true)
-	visible := StripANSI(got)
-
-	assert.Equal(t, "hello ..", string(visible))
-}
-
-func TestStyle_TruncateEllipsis(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(5).MaxWidth(5).TruncateEllipsis(true)
-	got := renderForTest(sty, [][]byte{[]byte("hello world")})
-	visible := StripANSI(got[0])
-
-	assert.Equal(t, "hel..", string(visible))
-}
-
-func maxLineWidthBytes(lines [][]byte) int {
-	maxW := 0
-	for _, line := range lines {
-		if w := CellWidth(line); w > maxW {
-			maxW = w
-		}
-	}
-
-	return maxW
-}
-
-func TestWidthWithMaxWidth_ContentClipped(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(20).MaxWidth(10)
-	got := renderForTest(sty, [][]byte{[]byte("hello world and more")})
-
-	assert.LessOrEqual(t, maxLineWidthBytes(got), 10)
-}
-
-func TestWidthWithMaxWidth_ShortContentNotOverPadded(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(30).MaxWidth(10)
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
-
-	assert.LessOrEqual(t, maxLineWidthBytes(got), 10)
-}
-
-func TestWidthWithMaxWidth_WithBorder(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(20).MaxWidth(10).Border(RoundedBorder())
-	got := renderForTest(sty, [][]byte{[]byte("hello world and more")})
-
-	assert.LessOrEqual(t, maxLineWidthBytes(got), 10)
-}
-
-func TestWidthWithMaxWidth_WithPadding(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(20).MaxWidth(10).Padding(0, 1)
-	got := renderForTest(sty, [][]byte{[]byte("hello world and more")})
-
-	assert.LessOrEqual(t, maxLineWidthBytes(got), 10)
-}
-
-func TestWidthWithMaxWidth_EqualValues(t *testing.T) {
-	t.Parallel()
-
-	sty := NewStyle().Width(10).MaxWidth(10)
-	got := renderForTest(sty, [][]byte{[]byte("hi")})
-
-	assert.Equal(t, 10, maxLineWidthBytes(got))
+	require.Equal(t, "hello", string(fits))
+	require.Equal(t, "hel", string(clipped))
+	require.Equal(t, "h..", string(ellipsis))
+	assert.Same(t, &line[0], &fits[0], "a fitting line is borrowed")
+	assert.Same(t, &line[0], &clipped[0], "a plain cut borrows the prefix")
+	assert.NotSame(t, &line[0], &ellipsis[0], "ellipsis owns its output")
+	assert.Equal(t, "hello", string(line))
 }
 
 // TestStylePaddingClampsInsteadOfPanicking proves the renderer is defensive at
@@ -553,30 +346,85 @@ func TestStylePaddingClampsInsteadOfPanicking(t *testing.T) {
 	assert.Empty(t, PaddingBytes(-5), "negative padding is clamped to zero")
 }
 
-// Helpers
+func TestStyleResetReplay(t *testing.T) {
+	t.Parallel()
 
-func renderForTest(sty Style, content [][]byte) [][]byte {
-	if content == nil && !sty.hasBorder && sty.padTop == 0 && sty.padBottom == 0 && sty.width == 0 {
-		return nil
+	const (
+		input    = "a\x1b[m\x1b[mb\x1b[0mc\x1b[m"
+		replayed = "\x1b[1ma\x1b[m\x1b[1m\x1b[m\x1b[1mb\x1b[0mc\x1b[m\x1b[1m"
+		closed   = replayed + "\x1b[m"
+	)
+
+	sty := NewStyle().Bold(true)
+	line := []byte(input)
+	assert.Equal(t, closed, string(sty.RenderLine(line)))
+	assert.Equal(t, closed, string(sty.Width(3).RenderLine(line)))
+
+	box := sty.Padding(1, 1).Border(NormalBorder())
+	assert.Equal(t, "\x1b[1m┌───┐\x1b[m", string(box.RenderLine([]byte("x\x1b[m"))))
+
+	single := buffer.NewLineBuf()
+	sty.AppendStyledLine(single, line)
+	assert.Equal(t, closed, single.String())
+
+	out := newTestLines(t)
+	sty.RenderLineInto(out, line)
+	assertRows(t, out, closed)
+	sty.RenderAppend(out, line)
+	assertRows(t, out, closed+closed)
+
+	assertRows(t, renderForTest(t, sty, input), replayed)
+	assertRows(t, renderForTest(t, sty.Width(3), input), replayed)
+}
+
+func TestStyleRenderLineOwnership(t *testing.T) {
+	t.Parallel()
+
+	const bold = "\x1b[1m"
+
+	line := []byte("plain")
+	plain := NewStyle()
+	borrowed := plain.RenderLine(line)
+	styled := plain.Bold(true).RenderLine(line)
+	padded := plain.Width(6).RenderLine(line)
+
+	require.Equal(t, "plain", string(borrowed))
+	require.Equal(t, bold+"plain"+testSGRReset, string(styled))
+	require.Equal(t, "plain ", string(padded))
+	assert.Same(t, &line[0], &borrowed[0])
+	assert.NotSame(t, &line[0], &styled[len(bold)])
+	assert.NotSame(t, &line[0], &padded[0])
+	assert.Equal(t, "plain", string(line))
+}
+
+func renderForTest(t *testing.T, sty Style, rows ...string) *buffer.LinesBuf {
+	t.Helper()
+
+	out := newTestLines(t)
+	sty.RenderIntoBuf(out, newTestLines(t, rows...))
+
+	return out
+}
+
+func newTestLines(t *testing.T, rows ...string) *buffer.LinesBuf {
+	t.Helper()
+
+	lines := buffer.NewLinesBuf()
+	t.Cleanup(lines.Release)
+
+	for _, row := range rows {
+		lines.WriteString(row)
 	}
 
-	contentBuf := buffer.NewLinesBuf()
-	for _, line := range content {
-		contentBuf.WriteLine(line)
+	return lines
+}
+
+func assertRows(t *testing.T, got *buffer.LinesBuf, want ...string) {
+	t.Helper()
+
+	require.Equal(t, len(want), got.Len(), "row count")
+
+	for i, row := range want {
+		assert.Equal(t, row, string(got.Line(i)), "row %d", i)
 	}
-
-	resultBuf := buffer.NewLinesBuf()
-	sty.RenderIntoBuf(resultBuf, contentBuf)
-
-	result := resultBuf.Lines()
-
-	resultCopy := make([][]byte, len(result))
-	for i, line := range result {
-		resultCopy[i] = bytes.Clone(line)
-	}
-
-	contentBuf.Release()
-	resultBuf.Release()
-
-	return resultCopy
 }

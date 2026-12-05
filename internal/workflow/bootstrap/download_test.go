@@ -4,10 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mihakrumpestar/panix/internal/config/attributes"
-	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/mihakrumpestar/panix/pkg/urlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,8 +78,7 @@ func TestDownloadOrTransfer_SourceDispatch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newKexecMachine(t, true)
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
+			mach, exc, phaseLog := dryBootstrap(t, true)
 
 			err := downloadOrTransfer(exc, mach, tt.source, "/tmp/remote/installer.sh", "installer", mach.Bootstrap.Kexec.CurlCommand, tt.curlFlags)
 
@@ -149,53 +145,41 @@ func TestWithoutResumeFlags(t *testing.T) {
 	}
 }
 
-// A configured curl prefix replaces the downloader on a real call path: the
-// Nix installer download must use bootstrap.nix.curl_command and the kexec
-// download bootstrap.kexec.curl_command, and each must leave the other alone.
-// The enforcing protocol flags stay appended last so an override cannot relax
-// them.
+// Both consumers execute their own curl prefix, followed by the enforcing
+// protocol flags. All filesystem and download commands are fake.
+//
+//nolint:paralleltest // stubbing commands requires changing PATH
 func TestBootstrap_PerConsumerCurlCommand(t *testing.T) {
-	t.Parallel()
-
+	stubBootstrapCommands(t, map[string]string{
+		"install":            "",
+		"chmod":              "",
+		"nix-installer-curl": "echo nix-installer-curl\n" + dumpBootstrapArgv,
+		"kexec-curl":         "echo kexec-curl\n" + dumpBootstrapArgv,
+	})
 	mach := newKexecMachine(t, true)
-	mach.Bootstrap.Nix = attributes.NixConfig{
-		URL:         "https://example.com/installer.sh",
-		CurlCommand: []string{"nix-installer-curl"},
-	}
-	structdefault.Apply(&mach.Bootstrap.Nix)
-	mach.Bootstrap.Kexec.CurlCommand = []string{"kexec-curl"}
+	mach.Bootstrap.Nix.CurlCommand = []string{"nix-installer-curl", "--installer"}
+	mach.Bootstrap.Kexec.CurlCommand = []string{"kexec-curl", "--kexec"}
+	exc, phaseLog := realBootstrap(t, mach)
 
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
-
-	// The Nix installer path.
-	_, err := fetchNixInstaller(exc, mach, "https://example.com/installer.sh")
+	installer, err := fetchNixInstaller(exc, mach, "https://example.com/installer.sh")
 	require.NoError(t, err)
+	require.Regexp(t, `^/tmp/panix-installer-[0-9a-f]{32}/installer$`, installer)
 
-	installerDownloads := downloadLines(testutil.CommandLines(t, phaseLog))
-	require.Len(t, installerDownloads, 1)
-	assert.Contains(t, installerDownloads[0], "nix-installer-curl")
-	assert.NotContains(t, installerDownloads[0], "kexec-curl")
+	tarball, err := stageKexecTarball(exc, mach, "https://example.com/kexec.tar.gz")
+	require.NoError(t, err)
+	require.Regexp(t, `^/tmp/panix-kexec-[0-9a-f]{32}/kexec\.tar$`, tarball)
 
-	// The kexec tarball path.
-	lineCount := len(testutil.CommandLines(t, phaseLog))
-	require.NoError(t, downloadOrTransferKexec(exc, mach, "https://example.com/kexec.tar.gz", "/tmp/panix-kexec-x"))
+	installerDownload, ok := phaseLog.CommandLogs.Get(1)
+	require.True(t, ok)
+	assert.Equal(t, []string{
+		"nix-installer-curl", "--installer", "--fail", "-#", "-L", "--proto", "=https", "--proto-redir", "=https",
+		"https://example.com/installer.sh", "-o", installer,
+	}, strings.Split(strings.TrimSpace(installerDownload.Output.String()), "\n"))
 
-	kexecDownloads := downloadLines(testutil.CommandLines(t, phaseLog)[lineCount:])
-	require.Len(t, kexecDownloads, 1)
-	assert.Contains(t, kexecDownloads[0], "kexec-curl")
-	assert.NotContains(t, kexecDownloads[0], "nix-installer-curl")
-}
-
-// downloadLines filters recorded commands down to the curl invocations, so an
-// assertion cannot accidentally inspect a neighbouring step's command.
-func downloadLines(lines []string) []string {
-	var downloads []string
-
-	for _, line := range lines {
-		if strings.Contains(line, "--proto =https") {
-			downloads = append(downloads, line)
-		}
-	}
-
-	return downloads
+	kexecDownload, ok := phaseLog.CommandLogs.Get(4)
+	require.True(t, ok)
+	assert.Equal(t, []string{
+		"kexec-curl", "--kexec", "--fail", "-#", "-L", "--proto", "=https", "--proto-redir", "=https",
+		"https://example.com/kexec.tar.gz", "-o", tarball,
+	}, strings.Split(strings.TrimSpace(kexecDownload.Output.String()), "\n"))
 }

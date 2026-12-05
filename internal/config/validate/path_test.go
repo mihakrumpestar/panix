@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config/logs"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	installablepkg "github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 )
@@ -17,9 +17,9 @@ import (
 // hardwarePathTestFleet builds a fleet holding one installable with the given
 // machines, each named by its position and bootstrapping NixOS when asked.
 func hardwarePathTestFleet(bootstraps bool, machines ...*machine.Machine) *fleet.Fleet {
-	machinesMap := atomicorderedmap.New[string, *machine.Machine]()
+	selected := make(tree.Entries[*machine.Machine], 0, len(machines))
 	for index, machineI := range machines {
-		machinesMap.Set("machine-"+string(rune('0'+index)), machineI)
+		selected = append(selected, tree.Entry[*machine.Machine]{Key: "machine-" + string(rune('0'+index)), Value: machineI})
 	}
 
 	inst := &installablepkg.Installable{}
@@ -28,20 +28,15 @@ func hardwarePathTestFleet(bootstraps bool, machines ...*machine.Machine) *fleet
 	}
 
 	inst.Logs = logs.New()
-	inst.Machines = machinesMap
-
-	attrMap := atomicorderedmap.New[string, *installablepkg.Installable]()
-	attrMap.Set("cfg0", inst)
+	inst.Machines = selected
 
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]]()
-	flakeObj.Installables.Set("nixosConfigurations", attrMap)
+	flakeObj.Installables = tree.Entries[tree.Entries[*installablepkg.Installable]]{
+		{Key: "nixosConfigurations", Value: tree.Entries[*installablepkg.Installable]{{Key: "cfg0", Value: inst}}},
+	}
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
-	flakesMap.Set("flake0", flakeObj)
-
-	return &fleet.Fleet{Flakes: flakesMap}
+	return &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
 }
 
 func newHardwarePathMachine(name, path string) *machine.Machine {

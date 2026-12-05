@@ -40,86 +40,50 @@ func hardwareConfigSuccessLog() string {
 	}, "\n")
 }
 
-func hardwareConfigKexecFailedStatusLog() string {
-	return strings.Join([]string{
-		isoGenerateSuccessLine,
-		strings.Replace(kexecGenerateSuccessLine, `"status":"success"`, `"status":"failed"`, 1),
-	}, "\n")
-}
-
-func hardwareConfigKexecMissingArgLog() string {
-	return strings.Join([]string{
-		isoGenerateSuccessLine,
-		strings.Replace(kexecGenerateSuccessLine, " '--no-filesystems'", "", 1),
-	}, "\n")
-}
-
-type hardwareConfigLogTestCase struct {
-	name        string
-	log         string
-	wantErr     bool
-	errContains []string
-}
-
-func hardwareConfigLogTestCases() []hardwareConfigLogTestCase {
-	return []hardwareConfigLogTestCase{
-		{
-			name:        "both xpaths successful with quoted commands",
-			log:         hardwareConfigSuccessLog(),
-			wantErr:     false,
-			errContains: nil,
-		},
-		{
-			name: "kexec xpath missing",
-			log: strings.Join([]string{
-				notJSONLine,
-				isoGenerateStartLine,
-				isoGenerateSuccessLine,
-			}, "\n"),
-			wantErr:     true,
-			errContains: []string{kexecXPathLiteral},
-		},
-		{
-			name:        "kexec entry present but status failed",
-			log:         hardwareConfigKexecFailedStatusLog(),
-			wantErr:     true,
-			errContains: []string{kexecXPathLiteral},
-		},
-		{
-			name:        "kexec command missing --no-filesystems",
-			log:         hardwareConfigKexecMissingArgLog(),
-			wantErr:     true,
-			errContains: []string{kexecXPathLiteral, nixosNoFilesystemsArg},
-		},
-	}
+func hardwareConfigLogWithKexecEntry(entry string) string {
+	return isoGenerateSuccessLine + "\n" + entry
 }
 
 func TestVerifyHardwareConfigGenerationLogContent(t *testing.T) {
 	t.Parallel()
 
-	for _, testCase := range hardwareConfigLogTestCases() {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := verifyHardwareConfigGenerationLogContent(testCase.log)
-
-			if !testCase.wantErr {
-				if err != nil {
-					t.Fatalf("expected no error, got %v", err)
-				}
-
-				return
-			}
-
-			if err == nil {
-				t.Fatal("expected an error, got nil")
-			}
-
-			for _, want := range testCase.errContains {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("error %q does not contain %q", err.Error(), want)
-				}
-			}
-		})
-	}
+	runVerifierCases(t, verifyHardwareConfigGenerationLogContent, []verifierCase{
+		{
+			name:   "both xpaths successful with quoted commands",
+			output: hardwareConfigSuccessLog(),
+		},
+		{
+			name: "kexec xpath missing",
+			output: strings.Join([]string{
+				notJSONLine,
+				isoGenerateStartLine,
+				isoGenerateSuccessLine,
+			}, "\n"),
+			errContains: []string{kexecXPathLiteral},
+		},
+		{
+			name: "kexec entry present but status failed",
+			output: hardwareConfigLogWithKexecEntry(
+				strings.Replace(kexecGenerateSuccessLine, `"status":"success"`, `"status":"failed"`, 1)),
+			errContains: []string{kexecXPathLiteral},
+		},
+		{
+			name: "kexec command missing --no-filesystems",
+			output: hardwareConfigLogWithKexecEntry(
+				strings.Replace(kexecGenerateSuccessLine, " '--no-filesystems'", "", 1)),
+			errContains: []string{kexecXPathLiteral, nixosNoFilesystemsArg},
+		},
+		{
+			name: "kexec command has a suffixed flag instead of --no-filesystems",
+			output: hardwareConfigLogWithKexecEntry(
+				strings.Replace(kexecGenerateSuccessLine, "'--no-filesystems'", "'--no-filesystems-extra'", 1)),
+			errContains: []string{kexecXPathLiteral, nixosNoFilesystemsArg},
+		},
+		{
+			name: "kexec command start with success status is not a completion",
+			output: hardwareConfigLogWithKexecEntry(
+				strings.Replace(kexecGenerateSuccessLine, `"event":"command_end"`, `"event":"command_start"`, 1)),
+			errContains: []string{kexecXPathLiteral},
+		},
+	})
 }

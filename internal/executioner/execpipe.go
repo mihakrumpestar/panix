@@ -65,12 +65,9 @@ func (ex *Executioner) ExecPipe(
 	spec PipeSpec,
 	opts ...ExecOption,
 ) error {
-	excOpt := &ExecOptions{}
-	for _, opt := range opts {
-		opt(excOpt)
-	}
+	options := collectExecOptions(opts)
 
-	err := validatePipeCall(spec, excOpt)
+	err := validatePipeCall(spec, options)
 	if err != nil {
 		return err
 	}
@@ -80,83 +77,38 @@ func (ex *Executioner) ExecPipe(
 		loggedSource = spec.DisplaySource
 	}
 
-	commandLog := ex.conf.PhaseLog.NewCommand(
-		ex.phaseXpath, description, statusIfRunning, statusIfFailed,
-		loggedSource, 0,
-	)
-	endLog := ex.startCommandLog(commandLog, description, statusIfRunning, commandLog.Command)
+	run, endLog := ex.startLoggedExecution(description, statusIfRunning, statusIfFailed, loggedSource, options)
 
 	cmdCtx, cancel := context.WithTimeout(ex.conf.Ctx, ex.conf.Timeout)
 	defer cancel()
+	defer endLog()
 
-	var execErr error
+	return ex.runProcess(run, func() error {
+		pipe := &pipeRun{ex: ex, ctx: cmdCtx, spec: spec}
+		run.result = pipe.execute()
 
-	defer func() {
-		endLog(execErr, commandLog)
-	}()
-
-	ex.conf.OnUpdateHook()
-
-	if ex.conf.DryRun {
-		return ex.handleDryRun(excOpt)
-	}
-
-	run := &pipeRun{ex: ex, ctx: cmdCtx, spec: spec}
-
-	execErr = run.execute()
-
-	execErr = finalizeExecError(execErr, commandLog, excOpt)
-	if execErr != nil {
-		return errors.Wrap(execErr, statusIfFailed)
-	}
-
-	return nil
+		return run.finishProcess(run.result, statusIfFailed)
+	})
 }
 
 // validatePipeCall rejects everything ExecPipe cannot honour before any process
 // starts: an incomplete spec and an unsupported option.
-func validatePipeCall(spec PipeSpec, excOpt *ExecOptions) error {
-	err := validatePipeSpec(spec)
-	if err != nil {
-		return err
-	}
-
-	err = validatePipeOptions(excOpt)
-	if err != nil {
-		return err
-	}
-
-	return validateExecOptions(excOpt)
-}
-
-// validatePipeSpec rejects empty argv before prepareCommand can index them.
-func validatePipeSpec(spec PipeSpec) error {
-	if len(spec.Source) == 0 {
-		return errors.New("exec pipe: source argv is empty")
-	}
-
-	if len(spec.Probe) == 0 {
-		return errors.New("exec pipe: probe argv is empty")
-	}
-
-	if len(spec.Write) == 0 {
-		return errors.New("exec pipe: write argv is empty")
-	}
-
-	return nil
-}
-
-// validatePipeOptions rejects options ExecPipe does not honor.
-func validatePipeOptions(excOpt *ExecOptions) error {
+func validatePipeCall(spec PipeSpec, opts *ExecOptions) error {
 	switch {
-	case excOpt.skipIfLocal:
+	case len(spec.Source) == 0:
+		return errors.New("exec pipe: source argv is empty")
+	case len(spec.Probe) == 0:
+		return errors.New("exec pipe: probe argv is empty")
+	case len(spec.Write) == 0:
+		return errors.New("exec pipe: write argv is empty")
+	case opts.skipIfLocal:
 		return errors.New("exec pipe: SkipIfLocal is not supported")
-	case excOpt.disableAutoSSHCommand:
+	case opts.disableAutoSSHCommand:
 		return errors.New("exec pipe: DisableAutoSSHCommand is not supported")
-	case excOpt.trim:
+	case opts.trim:
 		return errors.New("exec pipe: Trim is not supported")
 	default:
-		return nil
+		return validateExecOptions(opts)
 	}
 }
 
@@ -189,20 +141,10 @@ func (run *pipeRun) execute() error {
 
 	// The destination argv is routed exactly once; the probe routes itself.
 	run.writeArgv = run.ex.routeDestination(run.spec.Write)
+	run.commitArgv = run.ex.routeDestination(run.spec.Commit)
+	run.cleanupArgv = run.ex.routeDestination(run.spec.Cleanup)
 
-	if len(run.spec.Commit) > 0 {
-		run.commitArgv = run.ex.routeDestination(run.spec.Commit)
-	}
-
-	if len(run.spec.Cleanup) > 0 {
-		run.cleanupArgv = run.ex.routeDestination(run.spec.Cleanup)
-	}
-
-	if len(buf) > pipeBufferLimit {
-		return run.stream(buf)
-	}
-
-	return run.commit(buf)
+	return run.deliver(buf)
 }
 
 // startSource starts the source with bounded stderr capture.
@@ -234,10 +176,8 @@ func (run *pipeRun) abort() {
 	terminatePipeProcess(run.source)
 }
 
-// startDestination starts one destination argv. A nil stdout means the write:
-// stdout goes to the null device and stderr is captured for failure text. A
-// set stdout means the probe: stdout is captured and stderr stays nil, so no
-// unused capture is allocated.
+// startDestination discards stdout and captures bounded stderr, except when
+// the probe supplies a stdout sink and discards stderr.
 func (run *pipeRun) startDestination(argv []string, stdin io.Reader, stdout io.Writer) (*exec.Cmd, *boundedCapture, error) {
 	cmd := run.ex.prepareCommand(run.ctx, argv)
 	cmd.Stdin = stdin
@@ -257,87 +197,78 @@ func (run *pipeRun) startDestination(argv []string, stdin io.Reader, stdout io.W
 	return cmd, stderr, nil
 }
 
-// commit hashes buffered content only after a successful source Wait, then skips or writes it.
-func (run *pipeRun) commit(buf []byte) error {
-	err := run.source.Wait()
+// deliver probes only a complete payload from a successful source. Overflow
+// bypasses the probe and sends the buffered prefix followed by the live source.
+func (run *pipeRun) deliver(buf []byte) error {
+	streaming := len(buf) > pipeBufferLimit
+
+	var input io.Reader = bytes.NewReader(buf)
+	if streaming {
+		input = io.MultiReader(input, run.sourceOut)
+	} else {
+		err := run.source.Wait()
+		if err != nil {
+			return run.failure(err, nil, "")
+		}
+
+		sum := sha256.Sum256(buf)
+		if run.probeMatches(hex.EncodeToString(sum[:])) {
+			return nil
+		}
+	}
+
+	writeCmd, writeStderr, err := run.startDestination(run.writeArgv, input, nil)
 	if err != nil {
-		// Write never started: there is no staged content to clean up.
-		return run.failure(err, nil, "")
-	}
-
-	sum := sha256.Sum256(buf)
-
-	if run.probeMatches(hex.EncodeToString(sum[:])) {
-		// Write never started, so nothing was staged for this run.
-		return nil
-	}
-
-	writeCmd, writeStderr, err := run.startDestination(run.writeArgv, bytes.NewReader(buf), nil)
-	if err != nil {
-		return err
-	}
-
-	writeErr := writeCmd.Wait()
-	if writeErr != nil {
-		run.cleanup()
-
-		return run.failure(nil, writeErr, writeStderr.String())
-	}
-
-	return run.commitStaged()
-}
-
-// stream pipes content larger than the buffer straight through. The write is
-// waited first because its stdin copier must drain the source, and only then is
-// the read end closed, so an early write failure cannot stall the source until
-// the context timeout. The write only stages the payload; commitStaged runs
-// after the source exit status proves the stream was complete.
-func (run *pipeRun) stream(buf []byte) error {
-	writeCmd, writeStderr, err := run.startDestination(run.writeArgv, io.MultiReader(bytes.NewReader(buf), run.sourceOut), nil)
-	if err != nil {
-		run.abort()
+		if streaming {
+			run.abort()
+		}
 
 		return err
 	}
 
 	writeErr := writeCmd.Wait()
 
-	_ = run.sourceOut.Close()
+	var sourceErr error
 
-	sourceErr := run.source.Wait()
+	if streaming {
+		// Wait for the write's stdin copier first. Close the read end
+		// before waiting on a source that an early write failure left blocked.
+		_ = run.sourceOut.Close()
 
-	if sourceErr != nil || writeErr != nil {
-		run.cleanup()
-
-		return run.failure(sourceErr, writeErr, writeStderr.String())
+		sourceErr = run.source.Wait()
 	}
 
-	return run.commitStaged()
+	return run.finishStaged(sourceErr, writeErr, writeStderr)
 }
 
-// commitStaged runs the optional Commit argv after Write and Source both
-// succeeded. A commit failure removes staged content and reports as a
-// destination failure.
-func (run *pipeRun) commitStaged() error {
-	if len(run.commitArgv) == 0 {
-		return nil
+// finishStaged is called only after Write starts. Commit requires both
+// processes to succeed; any failure from this point needs cleanup.
+func (run *pipeRun) finishStaged(sourceErr, destinationErr error, stderr *boundedCapture) error {
+	var startErr error
+
+	if sourceErr == nil && destinationErr == nil {
+		if len(run.commitArgv) == 0 {
+			return nil
+		}
+
+		var commitCmd *exec.Cmd
+
+		commitCmd, stderr, startErr = run.startDestination(run.commitArgv, nil, nil)
+		if startErr == nil {
+			destinationErr = commitCmd.Wait()
+			if destinationErr == nil {
+				return nil
+			}
+		}
 	}
 
-	commitCmd, commitStderr, err := run.startDestination(run.commitArgv, nil, nil)
-	if err != nil {
-		run.cleanup()
+	run.cleanup()
 
-		return err
+	if startErr != nil {
+		return startErr
 	}
 
-	commitErr := commitCmd.Wait()
-	if commitErr != nil {
-		run.cleanup()
-
-		return run.failure(nil, commitErr, commitStderr.String())
-	}
-
-	return nil
+	return run.failure(sourceErr, destinationErr, stderr.String())
 }
 
 // cleanup removes staged content when Write may already have created it. It is
@@ -412,7 +343,7 @@ func failureLine(process string, err error, stderr string) string {
 
 // routeDestination routes destination-side argv exactly once; never pass already-routed argv.
 func (ex *Executioner) routeDestination(commandWithArgs []string) []string {
-	if ex.conf.Machine == nil {
+	if len(commandWithArgs) == 0 || ex.conf.Machine == nil {
 		return commandWithArgs
 	}
 

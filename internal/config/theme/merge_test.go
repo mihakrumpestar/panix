@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -113,12 +112,12 @@ func TestThemeMergeSemantics(t *testing.T) {
 		},
 		{
 			name:     "spinner frames and interval win when set",
-			override: Theme{Spinner: ThemeSpinner{Frames: []string{"|", "/"}, Interval: yamlx.Duration(50 * time.Millisecond)}},
+			override: Theme{Spinner: ThemeSpinner{Frames: []string{"|", "/"}, Interval: SpinnerInterval(50 * time.Millisecond)}},
 			check: func(t *testing.T, merged Theme) {
 				t.Helper()
 
 				assert.Equal(t, []string{"|", "/"}, merged.Spinner.Frames)
-				assert.Equal(t, yamlx.Duration(50*time.Millisecond), merged.Spinner.Interval)
+				assert.Equal(t, 50*time.Millisecond, merged.Spinner.Interval.Duration())
 			},
 		},
 		{
@@ -218,9 +217,7 @@ func TestThemeMergeAliasesOverride(t *testing.T) {
 func TestThemeMergeRejectsHalfPair(t *testing.T) {
 	t.Parallel()
 
-	path := writeThemesFile(t, "themes:\n  custom:\n    phase_status:\n      running: [\"#c4a7e7\"]\n")
-
-	themes, err := ParseThemesFile(path)
+	themes, err := decodeNixThemes(ThemesFileName, []byte(`{"themes":{"custom":{"phase_status":{"running":["#c4a7e7",""]}}}}`))
 
 	require.Error(t, err, "a half pair must fail validation")
 	assert.Contains(t, err.Error(), "phase_status.running[1]")

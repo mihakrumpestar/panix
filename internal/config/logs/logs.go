@@ -10,8 +10,8 @@ import (
 
 // Logs holds the log state embedded in Fleet, Flake, Configuration, Machine.
 type Logs struct {
-	PhaseLogs *phaselogs.PhaseLogs             `yaml:"-" json:"phase_logs"`
-	TAS       *atomictimeandstate.TimeAndState `yaml:"-" json:"tas,omitempty"`
+	PhaseLogs *phaselogs.PhaseLogs             `json:"phase_logs"`
+	TAS       *atomictimeandstate.TimeAndState `json:"tas,omitempty"`
 }
 
 func New() *Logs {
@@ -50,27 +50,28 @@ func (l *Logs) PostUnmarshalInit() {
 	}
 }
 
-// MergePhaseLogsInto merges phase logs from multiple inputs into dst in-place.
-// dst.PhaseLogs is cleared and repopulated (reuses map capacity, zero allocation
-// when entry count is stable). The merge result is written to dst.TAS as a
-// temporary snapshot; the caller should sync it into a persisted TAS via SyncFrom.
-func MergePhaseLogsInto(dst *Logs, phasesInOrder []phase.Phase, input ...*phaselogs.PhaseLogs) {
-	dst.PhaseLogs.Clear()
+type ReachedPhase struct {
+	Phase  phase.Phase
+	Log    *phaselogs.PhaseLog
+	Timing *atomictimeandstate.TimeAndState
+}
 
-	// Reset TAS to a fresh state for this merge snapshot.
-	dst.TAS.Reset()
+// FoldPhaseLogs syncs the machine's timer and returns the last reached phase
+// and its timing sample. Inputs are in lookup precedence, from local to shared.
+func FoldPhaseLogs(target *atomictimeandstate.TimeAndState, phases []phase.Phase, inputs ...*phaselogs.PhaseLogs) ReachedPhase {
+	var last ReachedPhase
 
-	anyStarted := false
-	acc := newIntervalAccumulator()
+	var timing atomictimeandstate.TimeAndState
 
-	// Add phases in order (stopping after the first errored or still-running phase).
+	var intervals intervalAccumulator
+
+	// Stop after the first errored or still-running phase.
 	// Phases from higher scopes (e.g. configuration-level "build") may already be
 	// finished by another machine's goroutine via OnceAsync, but if the previous
 	// machine-level phase hasn't completed yet the machine hasn't actually reached
-	// this phase, so we must not include it in the merged view.
-	for _, phaseI := range phasesInOrder {
-		// Look up phase directly in inputs; avoids building an intermediate map.
-		phaseLog := findPhaseLog(phaseI, input...)
+	// this phase.
+	for _, phaseI := range phases {
+		phaseLog := findPhaseLog(phaseI, inputs...)
 		if phaseLog == nil {
 			// A planned Inspect phase cannot be skipped per machine. If it
 			// has not started, this machine cannot have reached shared Build.
@@ -81,41 +82,35 @@ func MergePhaseLogsInto(dst *Logs, phasesInOrder []phase.Phase, input ...*phasel
 			continue
 		}
 
-		dst.PhaseLogs.Set(phaseI, phaseLog)
-
 		tas := phaseLog.TimeAndState
-		// Call DurationOrElapsedTime so running phases get their DurationCache updated.
+		// Refresh the phase's cached elapsed duration for live display and capture.
 		_, _ = tas.DurationOrElapsedTime()
-		tasLoaded := tas.Load()
+		sample := tas.Load()
+		last = ReachedPhase{Phase: phaseI, Log: phaseLog, Timing: sample}
+		timing.EndError = sample.EndError
 
-		dst.TAS.EndError = tasLoaded.EndError
-
-		if tasLoaded.HasStarted() {
-			anyStarted = true
-
-			acc.add(tasLoaded.StartTime, tasLoaded.EndTime)
+		if sample.HasStarted() {
+			timing.StartTime = sample.StartTime
+			intervals.add(sample.StartTime, sample.EndTime)
 		}
 
-		if tasLoaded.EndError != nil {
-			break
-		}
-
-		if !tasLoaded.IsFinished() {
+		if sample.EndError != nil || !sample.IsFinished() {
 			break
 		}
 	}
 
-	dst.TAS.DurationCache = acc.total()
+	timing.DurationCache = intervals.total()
 
-	// Set state markers on TAS so HasStarted/IsFinished return correct values.
-	// These are approximate timestamps; the real times live on per-phase TAS.
-	if anyStarted {
-		dst.TAS.StartTime = time.Now()
-
-		if dst.TAS.EndError != nil || dst.allPhasesFinished() {
-			dst.TAS.EndTime = time.Now()
+	if timing.HasStarted() {
+		timing.EndTime = last.Timing.EndTime
+		if timing.EndError != nil && !timing.IsFinished() {
+			timing.EndTime = timing.StartTime
 		}
 	}
+
+	target.SyncFrom(&timing)
+
+	return last
 }
 
 // findPhaseLog looks up a phase in the given PhaseLogs inputs, returning the
@@ -135,14 +130,6 @@ func findPhaseLog(phase phase.Phase, inputs ...*phaselogs.PhaseLogs) *phaselogs.
 	return nil
 }
 
-// allPhasesFinished returns true if every phase in PhaseLogs is finished.
-// Uses ForEach (zero-allocation) since this is called every frame per machine.
-func (l *Logs) allPhasesFinished() bool {
-	return l.PhaseLogs.ForEach(func(_ phase.Phase, phaseLog *phaselogs.PhaseLog) bool {
-		return phaseLog.TimeAndState.Load().IsFinished()
-	})
-}
-
 // intervalAccumulator merges overlapping time intervals on the fly, producing
 // the union duration. Phases must be added in chronological order.
 //
@@ -156,10 +143,6 @@ type intervalAccumulator struct {
 	duration time.Duration
 	curStart time.Time
 	curEnd   time.Time
-}
-
-func newIntervalAccumulator() *intervalAccumulator {
-	return &intervalAccumulator{}
 }
 
 func (a *intervalAccumulator) add(start, end time.Time) {

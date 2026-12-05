@@ -35,10 +35,6 @@ func TestRuneWidth(t *testing.T) {
 		{"latin e acute", 'é', 1},
 		{"nul", '\x00', 0},
 		{"ideographic space", '　', 2},
-		// U+1F5A5 is the machine icon in 11 built-in themes. It has
-		// Emoji_Presentation=No, so it is one cell like the rest of the
-		// ecosystem (go-runewidth, x/ansi, uniseg, lipgloss).
-		{"desktop computer", '🖥', 1},
 	}
 
 	for _, tc := range tests {
@@ -46,6 +42,7 @@ func TestRuneWidth(t *testing.T) {
 			t.Parallel()
 
 			assert.Equal(t, tc.want, runeWidth(tc.r), "runeWidth(%U)", tc.r)
+			assert.Equal(t, tc.want, CellWidth([]byte(string(tc.r))), "CellWidth(%U)", tc.r)
 		})
 	}
 }
@@ -62,7 +59,7 @@ func TestRuneWidth_TextPresentationPictographs(t *testing.T) {
 		{0x1F336, 0x1F336},
 		{0x1F37D, 0x1F37D},
 		{0x1F396, 0x1F397},
-		{0x1F399, 0x1F39B},
+		{0x1F399, 0x1F39B}, // includes the control knobs
 		{0x1F39E, 0x1F39F},
 		{0x1F3CB, 0x1F3CE},
 		{0x1F3D4, 0x1F3DF},
@@ -77,11 +74,11 @@ func TestRuneWidth_TextPresentationPictographs(t *testing.T) {
 		{0x1F587, 0x1F587},
 		{0x1F58A, 0x1F58D},
 		{0x1F590, 0x1F590},
-		{0x1F5A5, 0x1F5A5},
+		{0x1F5A5, 0x1F5A5}, // desktop computer, used as the machine icon
 		{0x1F5A8, 0x1F5A8},
 		{0x1F5B1, 0x1F5B2},
 		{0x1F5BC, 0x1F5BC},
-		{0x1F5C2, 0x1F5C4},
+		{0x1F5C2, 0x1F5C4}, // includes the file cabinet
 		{0x1F5D1, 0x1F5D3},
 		{0x1F5DC, 0x1F5DE},
 		{0x1F5E1, 0x1F5E1},
@@ -95,6 +92,7 @@ func TestRuneWidth_TextPresentationPictographs(t *testing.T) {
 	for _, ex := range exceptions {
 		for r := ex.lo; r <= ex.hi; r++ {
 			assert.Equal(t, 1, runeWidth(r), "text-presentation pictograph %U must be width 1", r)
+			assert.Equal(t, 1, CellWidth([]byte(string(r))), "CellWidth(%U)", r)
 		}
 	}
 }

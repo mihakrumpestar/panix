@@ -1,12 +1,15 @@
 package phaseops
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config/nix"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/internal/executioner"
+	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
@@ -14,13 +17,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newActivateCompositionMachine builds a LOCAL machine for composition tests;
-// the local transport records bare command lines.
-func newActivateCompositionMachine(t *testing.T, isRoot bool) *machine.Machine {
+func dryActivation(t *testing.T, isRoot bool) (*machine.Machine, *executioner.Executioner, *phaselogs.PhaseLog, *nix.NixConfig) {
 	t.Helper()
 
-	return newLocalTransferMachine(t, isRoot)
+	mach := newLocalTransferMachine(t, isRoot)
+	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
+
+	return mach, exc, phaseLog, testutil.NewNixConfig()
 }
+
+const compositionClosure = "/nix/store/abc-closure"
 
 // TestActivate_Composition pins that the deploy commands (profile set,
 // activation script) ride inside WrapAsTargetUser, each argv shaped by preset
@@ -36,20 +42,10 @@ func TestActivate_Composition(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newActivateCompositionMachine(t, tt.isRoot)
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
+			mach, exc, phaseLog, nixCfg := dryActivation(t, tt.isRoot)
 
-			nixCfg := &nix.NixConfig{}
-			require.NoError(t, nixCfg.Init(nil))
-
-			require.NoError(t, Activate(exc, mach, tt.preset, "/nix/store/abc-closure", "switch", tt.targetUser, nixCfg, nixver.FlavorNix))
-
-			lines := testutil.CommandLines(t, phaseLog)
-			require.Len(t, lines, len(tt.wantLines))
-
-			for i, want := range tt.wantLines {
-				assert.Equal(t, want, lines[i])
-			}
+			require.NoError(t, Activate(exc, mach, tt.preset, compositionClosure, "switch", tt.targetUser, nixCfg, nixver.FlavorNix))
+			assert.Equal(t, tt.wantLines, testutil.CommandLines(t, phaseLog))
 		})
 	}
 }
@@ -60,21 +56,14 @@ func TestActivate_Composition(t *testing.T) {
 func TestActivate_SuEnvRedactedInCommandLog(t *testing.T) {
 	t.Parallel()
 
-	mach := newActivateCompositionMachine(t, true)
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
-
-	nixCfg := &nix.NixConfig{Env: map[string]string{"NIX_CONFIG": "access-tokens=SUPERSECRET"}}
-	require.NoError(t, nixCfg.Init(nil))
+	mach, exc, phaseLog, nixCfg := dryActivation(t, true)
+	nixCfg.Env = map[string]string{"NIX_CONFIG": "access-tokens=SUPERSECRET"}
 
 	// A package activation (no ActivationPath) is the real activatePackage
 	// shape: it injects the nix env pair before asUser joins the argv.
-	preset := installable.Preset{
-		ProfilePath:   "/nix/var/nix/profiles/system",
-		SetProfile:    new(true),
-		IsSystemLevel: new(true),
-	}
+	preset := systemPackageCompositionPreset()
 
-	require.NoError(t, Activate(exc, mach, preset, "/nix/store/abc-closure", "switch", "bob", nixCfg, nixver.FlavorNix))
+	require.NoError(t, Activate(exc, mach, preset, compositionClosure, "switch", "bob", nixCfg, nixver.FlavorNix))
 
 	lines := testutil.CommandLines(t, phaseLog)
 	require.NotEmpty(t, lines)
@@ -91,23 +80,12 @@ func TestActivate_SuEnvRedactedInCommandLog(t *testing.T) {
 func TestActivate_ProfileSkipModes(t *testing.T) {
 	t.Parallel()
 
-	mach := newActivateCompositionMachine(t, true)
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
+	mach, exc, phaseLog, nixCfg := dryActivation(t, true)
+	preset := nixosCompositionPreset()
+	preset.ProfileSkipModes = []string{"test", "dry-activate"}
+	preset.NonMutatingModes = []string{"dry-activate"}
 
-	preset := installable.Preset{
-		ProfilePath:      "/nix/var/nix/profiles/system",
-		SetProfile:       new(true),
-		IsSystemLevel:    new(true),
-		ActivationPath:   "bin/switch-to-configuration",
-		ActivationModes:  []string{"switch", "test"},
-		ProfileSkipModes: []string{"test", "dry-activate"},
-		NonMutatingModes: []string{"dry-activate"},
-	}
-
-	nixCfg := &nix.NixConfig{}
-	require.NoError(t, nixCfg.Init(nil))
-
-	require.NoError(t, Activate(exc, mach, preset, "/nix/store/abc-closure", "test", "", nixCfg, nixver.FlavorNix))
+	require.NoError(t, Activate(exc, mach, preset, compositionClosure, "test", "", nixCfg, nixver.FlavorNix))
 
 	lines := testutil.CommandLines(t, phaseLog)
 	require.Len(t, lines, 1, "profile set must be skipped for test mode")
@@ -174,33 +152,81 @@ func homeCompositionPreset() installable.Preset {
 	}
 }
 
+func systemPackageCompositionPreset() installable.Preset {
+	return installable.Preset{
+		ProfilePath:   "/nix/var/nix/profiles/system",
+		SetProfile:    new(true),
+		IsSystemLevel: new(true),
+	}
+}
+
 // TestActivate_CommandOverrides verifies the activation-side nix invocations
 // honor their command prefixes: profile set (nix-env) and package install
 // (nix profile add).
 func TestActivate_CommandOverrides(t *testing.T) {
 	t.Parallel()
 
-	preset := installable.Preset{
-		ProfilePath:   "/nix/var/nix/profiles/system",
-		SetProfile:    new(true),
-		IsSystemLevel: new(true),
-	}
+	mach, exc, phaseLog, nixCfg := dryActivation(t, true)
+	nixCfg.NixEnvCommand = []string{"/run/wrappers/bin/nix-env"}
+	nixCfg.ProfileAddCommand = []string{"/run/wrappers/bin/nix", "profile", "add"}
 
-	mach := newLocalTransferMachine(t, true)
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
-
-	nixCfg := &nix.NixConfig{
-		NixEnvCommand:     []string{"/run/wrappers/bin/nix-env"},
-		ProfileAddCommand: []string{"/run/wrappers/bin/nix", "profile", "add"},
-	}
-	require.NoError(t, nixCfg.Init(nil))
-
-	require.NoError(t, Activate(exc, mach, preset, "/nix/store/abc-closure", "switch", "", nixCfg, nixver.FlavorNix))
+	require.NoError(t, Activate(exc, mach, systemPackageCompositionPreset(), compositionClosure, "switch", "", nixCfg, nixver.FlavorNix))
 
 	assert.Equal(t, []string{
 		"/run/wrappers/bin/nix-env --profile /nix/var/nix/profiles/system --set /nix/store/abc-closure",
 		"/run/wrappers/bin/nix profile add --extra-experimental-features nix-command flakes /nix/store/abc-closure",
 	}, testutil.CommandLines(t, phaseLog))
+}
+
+// Invoke a stub executable so the check observes the actual argv for each
+// flavor, including the space inside the one features argument.
+//
+//nolint:paralleltest // stubCommandArgv uses t.Setenv to isolate PATH.
+func TestActivate_StockProfileCommandByFlavor(t *testing.T) {
+	recorded := stubCommandArgv(t, "nix", "")
+	mach := newLocalTransferMachine(t, true)
+	nixCfg := testutil.NewNixConfig()
+
+	for _, tt := range []struct {
+		flavor     nixver.Flavor
+		subcommand string
+	}{
+		{nixver.FlavorNix, "add"},
+		{nixver.FlavorLix, "install"},
+	} {
+		exc, _ := realExecutionerFor(t, mach)
+		require.NoError(t, Activate(exc, mach, installable.Preset{}, compositionClosure, "", "", nixCfg, tt.flavor))
+		assert.Equal(t, []string{
+			"profile", tt.subcommand, "--extra-experimental-features", "nix-command flakes", compositionClosure,
+		}, readStubArgv(t, recorded))
+	}
+}
+
+func TestActivate_PackageEnvIsPassedInsideUserWrap(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	suArgv := recordPhaseTestCommand(t, bin, "su", `exec /bin/sh -c "$4"`+"\n")
+	writePhaseTestCommand(t, filepath.Join(bin, "sudo"), "unset PANIX_TEST\nexec \"$@\"\n")
+	writePhaseTestCommand(t, filepath.Join(bin, "env"), "export \"$1\"\nshift\nexec \"$@\"\n")
+	writePhaseTestCommand(t, filepath.Join(bin, "id"), "echo 1234\n")
+	nixArgv := recordPhaseTestCommand(t, bin, "nix", `printf '%s' "$PANIX_TEST" > "$0.env"`+"\n")
+
+	mach := newLocalTransferMachine(t, true)
+	exc, _ := realExecutionerFor(t, mach)
+	nixCfg := testutil.NewNixConfig()
+	nixCfg.Env = map[string]string{"PANIX_TEST": "global"}
+	nixCfg.ProfileAddEnv = map[string]string{"PANIX_TEST": "profile value"}
+	preset := installable.Preset{IsSystemLevel: new(true)}
+
+	require.NoError(t, Activate(exc, mach, preset, compositionClosure, "", "bob", nixCfg, nixver.FlavorNix))
+
+	assert.Equal(t, []string{"-l", "bob", "-c",
+		`XDG_RUNTIME_DIR=/run/user/$(id -u) 'sudo' 'env' 'PANIX_TEST=profile value' 'nix' 'profile' 'add' ` +
+			`'--extra-experimental-features' 'nix-command flakes' '/nix/store/abc-closure'`,
+	}, readStubArgv(t, suArgv))
+	assert.Equal(t, []string{"profile", "add", "--extra-experimental-features", "nix-command flakes", compositionClosure},
+		readStubArgv(t, nixArgv))
+	assert.Equal(t, "profile value", readPhaseTestFile(t, filepath.Join(bin, "nix.env")))
 }
 
 // TestActivate_DefaultFlagOverrides pins that the operands panix would otherwise
@@ -213,14 +239,14 @@ func TestActivate_DefaultFlagOverrides(t *testing.T) {
 	tests := []struct {
 		name      string
 		preset    installable.Preset
-		nix       nix.NixConfig
+		configure func(*nix.NixConfig)
 		wantLines []string
 	}{
 		{
 			name:   "profile set reordered with an extra flag",
 			preset: nixosCompositionPreset(),
-			nix: nix.NixConfig{
-				NixEnvSetDefaultFlags: []string{"--set", "$PANIX_CLOSURE", "--profile", "$PANIX_PROFILE_PATH", "--keep-going"},
+			configure: func(cfg *nix.NixConfig) {
+				cfg.NixEnvSetDefaultFlags = []string{"--set", "$PANIX_CLOSURE", "--profile", "$PANIX_PROFILE_PATH", "--keep-going"}
 			},
 			wantLines: []string{
 				"nix-env --set /nix/store/abc-closure --profile /nix/var/nix/profiles/system --keep-going",
@@ -232,8 +258,8 @@ func TestActivate_DefaultFlagOverrides(t *testing.T) {
 			preset: installable.Preset{
 				IsSystemLevel: new(true),
 			},
-			nix: nix.NixConfig{
-				ProfileAddDefaultFlags: []string{"--priority", "10", "${PANIX_CLOSURE}"},
+			configure: func(cfg *nix.NixConfig) {
+				cfg.ProfileAddDefaultFlags = []string{"--priority", "10", "${PANIX_CLOSURE}"}
 			},
 			wantLines: []string{
 				"nix profile add --extra-experimental-features nix-command flakes --priority 10 /nix/store/abc-closure",
@@ -245,14 +271,11 @@ func TestActivate_DefaultFlagOverrides(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newLocalTransferMachine(t, true)
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
-
-			nixCfg := tt.nix
-			require.NoError(t, nixCfg.Init(nil))
+			mach, exc, phaseLog, nixCfg := dryActivation(t, true)
+			tt.configure(nixCfg)
 
 			require.NoError(t, Activate(
-				exc, mach, tt.preset, "/nix/store/abc-closure", "switch", "", &nixCfg, nixver.FlavorNix))
+				exc, mach, tt.preset, compositionClosure, "switch", "", nixCfg, nixver.FlavorNix))
 
 			assert.Equal(t, tt.wantLines, testutil.CommandLines(t, phaseLog))
 		})
@@ -266,10 +289,10 @@ func TestActivate_DroppedOperandsFail(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		preset  installable.Preset
-		nix     nix.NixConfig
-		wantErr string
+		name      string
+		preset    installable.Preset
+		configure func(*nix.NixConfig)
+		wantErr   string
 	}{
 		{
 			name: "nix-env set without the profile",
@@ -277,7 +300,9 @@ func TestActivate_DroppedOperandsFail(t *testing.T) {
 				ProfilePath: "/nix/var/nix/profiles/system",
 				SetProfile:  new(true),
 			},
-			nix:     nix.NixConfig{NixEnvSetDefaultFlags: []string{"--set", "$PANIX_CLOSURE"}},
+			configure: func(cfg *nix.NixConfig) {
+				cfg.NixEnvSetDefaultFlags = []string{"--set", "$PANIX_CLOSURE"}
+			},
 			wantErr: "nix_env_set_default_flags dropped $PANIX_PROFILE_PATH",
 		},
 		{
@@ -286,13 +311,17 @@ func TestActivate_DroppedOperandsFail(t *testing.T) {
 				ProfilePath: "/nix/var/nix/profiles/system",
 				SetProfile:  new(true),
 			},
-			nix:     nix.NixConfig{NixEnvSetDefaultFlags: []string{"--profile", "$PANIX_PROFILE_PATH"}},
+			configure: func(cfg *nix.NixConfig) {
+				cfg.NixEnvSetDefaultFlags = []string{"--profile", "$PANIX_PROFILE_PATH"}
+			},
 			wantErr: "nix_env_set_default_flags dropped $PANIX_CLOSURE",
 		},
 		{
-			name:    "package install without the closure",
-			preset:  installable.Preset{IsSystemLevel: new(true)},
-			nix:     nix.NixConfig{ProfileAddDefaultFlags: []string{"--priority", "10"}},
+			name:   "package install without the closure",
+			preset: installable.Preset{IsSystemLevel: new(true)},
+			configure: func(cfg *nix.NixConfig) {
+				cfg.ProfileAddDefaultFlags = []string{"--priority", "10"}
+			},
 			wantErr: "profile_add_default_flags dropped $PANIX_CLOSURE",
 		},
 	}
@@ -301,13 +330,10 @@ func TestActivate_DroppedOperandsFail(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newLocalTransferMachine(t, true)
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
+			mach, exc, phaseLog, nixCfg := dryActivation(t, true)
+			tt.configure(nixCfg)
 
-			nixCfg := tt.nix
-			require.NoError(t, nixCfg.Init(nil))
-
-			err := Activate(exc, mach, tt.preset, "/nix/store/abc-closure", "switch", "", &nixCfg, nixver.FlavorNix)
+			err := Activate(exc, mach, tt.preset, compositionClosure, "switch", "", nixCfg, nixver.FlavorNix)
 
 			require.ErrorContains(t, err, tt.wantErr)
 			assert.Empty(t, testutil.CommandLines(t, phaseLog), "the refused step must not run")
@@ -320,19 +346,11 @@ func TestActivate_DroppedOperandsFail(t *testing.T) {
 func TestActivate_EmptyFlagListRunsReplacementCommand(t *testing.T) {
 	t.Parallel()
 
-	preset := installable.Preset{
-		ProfilePath:   "/nix/var/nix/profiles/system",
-		SetProfile:    new(true),
-		IsSystemLevel: new(true),
-	}
+	mach, exc, phaseLog, nixCfg := dryActivation(t, true)
+	nixCfg.NixEnvCommand = []string{"my-nix-env"}
+	nixCfg.NixEnvSetDefaultFlags = []string{}
 
-	mach := newLocalTransferMachine(t, true)
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
-
-	nixCfg := &nix.NixConfig{NixEnvCommand: []string{"my-nix-env"}, NixEnvSetDefaultFlags: []string{}}
-	require.NoError(t, nixCfg.Init(nil))
-
-	require.NoError(t, Activate(exc, mach, preset, "/nix/store/abc-closure", "switch", "", nixCfg, nixver.FlavorNix))
+	require.NoError(t, Activate(exc, mach, systemPackageCompositionPreset(), compositionClosure, "switch", "", nixCfg, nixver.FlavorNix))
 
 	lines := testutil.CommandLines(t, phaseLog)
 	require.NotEmpty(t, lines)
@@ -344,21 +362,13 @@ func TestActivate_EmptyFlagListRunsReplacementCommand(t *testing.T) {
 func TestActivate_UnavailableRuntimeVariableFails(t *testing.T) {
 	t.Parallel()
 
-	preset := installable.Preset{
-		ProfilePath:   "/nix/var/nix/profiles/system",
-		SetProfile:    new(true),
-		IsSystemLevel: new(true),
-	}
+	mach, exc, phaseLog, nixCfg := dryActivation(t, true)
+	nixCfg.NixEnvSetDefaultFlags = []string{"--set", "$PANIX_STORE_URL"}
 
-	mach := newLocalTransferMachine(t, true)
-	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
-
-	nixCfg := &nix.NixConfig{NixEnvSetDefaultFlags: []string{"--set", "$PANIX_STORE_URL"}}
-	require.NoError(t, nixCfg.Init(nil))
-
-	err := Activate(exc, mach, preset, "/nix/store/abc-closure", "switch", "", nixCfg, nixver.FlavorNix)
+	err := Activate(exc, mach, systemPackageCompositionPreset(), compositionClosure, "switch", "", nixCfg, nixver.FlavorNix)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "nix_env_set_default_flags")
 	assert.Contains(t, err.Error(), "PANIX_STORE_URL")
+	assert.Empty(t, testutil.CommandLines(t, phaseLog))
 }

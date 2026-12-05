@@ -9,23 +9,16 @@ Revert machines to their pre-deploy generation automatically when activation fai
 
 When activation fails, the machine can be left with a new system profile generation that failed to fully activate. Auto rollback reverts the machine to the generation that was active before the deploy started (captured during the Inspect phase).
 
-```yaml
-fleet:
-  flakes:
-    my-flake:
-      installables:
-        nixosConfigurations:
-          webserver:
-            auto_rollback: true   # opt-in per installable
-            machines:
-              web-01:
+Enable `auto_rollback` on each machine that needs it:
+
+```nix
+{
+  fleet.flakes.my-flake.installables.nixosConfigurations.webserver.machines = {
+    web-01.auto_rollback = true;
+    web-02 = { }; # Auto rollback stays off.
+  };
+}
 ```
-
-`auto_rollback` is a regular attribute: set it at fleet, flake, installable, or machine level, and it is inherited downward.
-
-:::note
-Like other boolean attributes (e.g. `disabled`), inheritance is one-way: a child that sets `auto_rollback: false` explicitly cannot opt out of a parent's `auto_rollback: true`, because `false` is indistinguishable from unset during the merge. Enable it at the lowest level you need it.
-:::
 
 ## What happens on failure
 

@@ -1,42 +1,54 @@
 package flake
 
 import (
+	"iter"
+	"strings"
+
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
-	"github.com/mihakrumpestar/panix/internal/config/nix"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
-	"github.com/pkg/errors"
 )
 
-//nolint:lll
 type Flake struct {
-	attributes.Attributes `yaml:",inline"`
+	attributes.Attributes
 
-	Nix          nix.NixConfig                                                                                                    `yaml:"nix" json:"nix" desc:"Nix build and copy configuration"`
-	URL          string                                                                                                           `yaml:"url" json:"url" validate:"omitempty,uri|dir" default:"." desc:"Flake path (eg. './dir') or url (eg. 'path:...', 'ssh:...', 'github:...'), reference https://nix.dev/manual/nix/2.33/command-ref/new-cli/nix3-flake.html#url-like-syntax"`
-	Installables *atomicorderedmap.AtomicOrderedMap[string, *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]] `yaml:"installables,required" json:"installables" validate:"required" desc:"Installables (e.g. nixosConfigurations, homeConfigurations)"`
+	URL string `json:"url"`
+
+	Installables tree.Entries[tree.Entries[*installable.Installable]] `json:"installables"`
 
 	// Internal
-	Logs *logs.Logs `yaml:"-" json:"logs,omitempty"`
+	Logs *logs.Logs `json:"logs,omitempty"`
 }
 
-func (f *Flake) Init(name string, attr *attributes.Attributes, parentNix *nix.NixConfig) error {
-	err := f.Attributes.Init(name, attr)
-	if err != nil {
-		return errors.Wrap(err, "failed to initialize flake")
-	}
-
-	err = f.Nix.Init(parentNix)
-	if err != nil {
-		return errors.Wrap(err, "failed to initialize flake nix config")
-	}
-
-	if f.URL == "" {
-		f.URL = "."
-	}
-
+func (f *Flake) Init(name string, parent *attributes.Attributes) {
+	f.Attributes.Init(name, parent)
+	f.URL = f.ResolvedURL()
 	f.Logs = logs.New()
+}
 
-	return nil
+// ResolvedURL makes an empty or dash-prefixed reference a local path.
+func (f *Flake) ResolvedURL() string {
+	switch {
+	case f.URL == "":
+		return "."
+	case strings.HasPrefix(f.URL, "-"):
+		// A dash-prefixed local path must stay an operand in build commands.
+		return "./" + f.URL
+	default:
+		return f.URL
+	}
+}
+
+// AllInstallables visits installable entries with their group keys in topology order.
+func (f *Flake) AllInstallables() iter.Seq2[string, tree.Entry[*installable.Installable]] {
+	return func(yield func(string, tree.Entry[*installable.Installable]) bool) {
+		for _, group := range f.Installables {
+			for _, entry := range group.Value {
+				if !yield(group.Key, entry) {
+					return
+				}
+			}
+		}
+	}
 }

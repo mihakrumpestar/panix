@@ -11,7 +11,7 @@ import (
 const SourceBuiltin = "builtin"
 
 // Registry resolves theme names to Themes. It holds the built-in themes plus
-// optional user themes loaded from the local and global panix-themes.yml files
+// optional user themes loaded from the local and global panix-themes.nix files
 // (merged, local wins field by field). A user theme with the same name shadows the
 // built-in one; built-ins remain available under their other names.
 type Registry struct {
@@ -24,7 +24,7 @@ type registryEntry struct {
 }
 
 // NewRegistry returns a registry preloaded with the built-in themes. User themes
-// are added via LoadUserThemes or LoadThemesFiles.
+// are added via LoadUserThemes.
 func NewRegistry() *Registry {
 	builtins := builtinThemes()
 	registry := &Registry{entries: make(map[string]registryEntry, len(builtins))}
@@ -36,63 +36,19 @@ func NewRegistry() *Registry {
 	return registry
 }
 
-// LoadUserThemes resolves the user themes files (see ResolveThemesFiles) and adds
-// their merged themes to the registry. explicitPath replaces the implicit local
-// candidate when non-empty. Any problem with a themes file is a hard config error:
-// theme problems fail at eval.
+// LoadUserThemes loads and validates Nix themes. If set, explicitPath replaces
+// only the implicit local file. Any problem with either file is a config error.
 func (r *Registry) LoadUserThemes(explicitPath string) error {
-	local, global, err := ResolveThemesFiles(explicitPath)
+	if isYAMLPath(explicitPath) {
+		return migrateThemesFileError(explicitPath)
+	}
+
+	local, global, err := resolveThemesFiles(explicitPath)
 	if err != nil {
 		return errors.Wrap(err, "themes file lookup")
 	}
 
-	if local == "" && global == "" {
-		return nil
-	}
-
-	return r.LoadThemesFiles(local, global)
-}
-
-// LoadThemesFiles parses the global and local user themes files (either path may
-// be "" when absent) and adds their merged themes to the registry; entries shadow
-// built-ins with the same name. A theme defined in both files merges field by
-// field with the local theme winning (non-zero local fields override, unset local
-// fields inherit, see Theme.Merge). Provenance is the local path for every name
-// the local file defines (even partially) and the global path for the rest. Any
-// problem in either file is a hard error; the registry is only extended after both
-// files parsed and validated cleanly.
-func (r *Registry) LoadThemesFiles(localPath, globalPath string) error {
-	globalThemes := map[string]Theme{}
-
-	if globalPath != "" {
-		var err error
-
-		globalThemes, err = ParseThemesFile(globalPath)
-		if err != nil {
-			return err
-		}
-	}
-
-	localThemes := map[string]Theme{}
-
-	if localPath != "" {
-		var err error
-
-		localThemes, err = ParseThemesFile(localPath)
-		if err != nil {
-			return err
-		}
-	}
-
-	for name, theme := range globalThemes {
-		r.entries[name] = registryEntry{theme: theme, source: globalPath}
-	}
-
-	for name, localTheme := range localThemes {
-		r.entries[name] = registryEntry{theme: globalThemes[name].Merge(localTheme), source: localPath}
-	}
-
-	return nil
+	return r.loadThemesFiles(local, global)
 }
 
 // Names returns all theme names (built-in and user), sorted. A user theme
@@ -135,4 +91,37 @@ func (r *Registry) Source(name string) string {
 	}
 
 	return entry.source
+}
+
+// loadThemesFiles loads both slots before changing the registry. Local entries
+// override global ones field by field (see Theme.Merge) and retain the local path
+// as their provenance. A user theme shadows a built-in of the same name.
+func (r *Registry) loadThemesFiles(localPath, globalPath string) error {
+	globalThemes, err := readThemeSlot(globalPath)
+	if err != nil {
+		return err
+	}
+
+	localThemes, err := readThemeSlot(localPath)
+	if err != nil {
+		return err
+	}
+
+	for name, theme := range globalThemes {
+		r.entries[name] = registryEntry{theme: theme, source: globalPath}
+	}
+
+	for name, localTheme := range localThemes {
+		r.entries[name] = registryEntry{theme: globalThemes[name].Merge(localTheme), source: localPath}
+	}
+
+	return nil
+}
+
+func readThemeSlot(path string) (map[string]Theme, error) {
+	if path == "" {
+		return map[string]Theme{}, nil
+	}
+
+	return evaluateThemesFile(path)
 }

@@ -1,0 +1,15 @@
+{
+  "timeout": "2h",
+  "out-links-dir": ".panix",
+  "log-file": "panix.log",
+  "logging.progress-interval": "10s",
+  "snapshot.dir": ".",
+  "tui.command-output-max-height": 8,
+  "tui.command-output-max-lines": 10000,
+  "tui.theme": "panix",
+  "runtime.max-concurrency": 0,
+  "runtime.disconnect-timeout": "5m",
+  "runtime.reconnect-timeout": "10m",
+  "runtime.ssh-reachability-timeout": "2s",
+  "runtime.flake-validation-timeout": "60s"
+}

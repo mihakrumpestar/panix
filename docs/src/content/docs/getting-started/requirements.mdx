@@ -25,7 +25,7 @@ macOS's bundled rsync (2.6.9 before Sequoia, openrsync from Sequoia onward) does
 - **`nix profile` command**: Nix 2.30 renamed `nix profile install` to `nix profile add` (keeping `install` as an alias), but Lix only supports `install`. With Lix detected locally, Panix uses `nix profile install` for package activation on all targets.
 
 :::caution
-In mixed environments (local Lix with remote Nix, or the reverse), remote build mode (`build_mode: remote`, see [Build Modes](/configuration/build-modes/)) can hit store URL format mismatches. Local build mode works without issues.
+In mixed environments (local Lix with remote Nix, or the reverse), remote builds (`build_on`, see [Build Modes](/configuration/build-modes/)) can hit store URL format mismatches. Local build mode works without issues.
 :::
 
 ## Caveats

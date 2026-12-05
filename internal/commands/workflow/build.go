@@ -1,6 +1,7 @@
 package commands_workflow
 
 import (
+	"github.com/alecthomas/kong"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/phase"
 )
@@ -9,9 +10,8 @@ type BuildCmd struct {
 	flags.WorkflowFlags
 }
 
-func (c *BuildCmd) Run() error {
-	flags := flags.Flags{WorkflowFlags: c.WorkflowFlags}
+func (c *BuildCmd) Run(ctx *kong.Context) error {
 	commandPhases := []phase.Phase{phase.Build}
 
-	return runWorkflow(c, flags, commandPhases, nil)
+	return runWorkflow(ctx, commandPhases, nil)
 }

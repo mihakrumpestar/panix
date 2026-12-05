@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -176,7 +175,7 @@ func TestBuiltinThemesRosePineStyle(t *testing.T) {
 	assert.Equal(t, new(false), rosePine.Flake.Bold, "the flake bold flag must be explicitly false")
 	assert.Equal(t, new(false), rosePine.Header.Title.Bold, "the header title bold flag must be explicitly false")
 	assert.Equal(t, []string{"◇", "◈", "◆", "◈"}, rosePine.Spinner.Frames)
-	assert.Equal(t, yamlx.Duration(150*time.Millisecond), rosePine.Spinner.Interval)
+	assert.Equal(t, 150*time.Millisecond, rosePine.Spinner.Interval.Duration())
 
 	dawn, ok := builtinTheme("rose-pine-dawn")
 	require.True(t, ok)
@@ -194,7 +193,7 @@ func TestBuiltinThemesRosePineStyle(t *testing.T) {
 	assert.Equal(t, new(false), dawn.Header.Title.Bold, "the header title bold flag must be explicitly false")
 	assert.Equal(t, new(false), dawn.Footer.HelpSelectedKey.Bold, "the footer help selected key bold flag must be explicitly false")
 	assert.Equal(t, []string{"°", "☼", "☀", "☼"}, dawn.Spinner.Frames)
-	assert.Equal(t, yamlx.Duration(170*time.Millisecond), dawn.Spinner.Interval)
+	assert.Equal(t, 170*time.Millisecond, dawn.Spinner.Interval.Duration())
 }
 
 // entityIcons returns the log entity icons in a fixed order (flake, installable,

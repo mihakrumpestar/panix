@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-Choose how panix reports progress with `--output-mode`, and pair non-interactive modes with file logging and CI flags.
+Choose how Panix reports progress with `--output-mode` or `flags.output` in `panix.nix`. Pair non-interactive modes with file logging and CI flags.
 
 ## Modes
 
@@ -32,12 +32,12 @@ panix build --output-mode console --logging.progress-interval=30s
 panix build --output-mode console --logging.progress-interval=0s  # Disable progress logs
 ```
 
-Set `PANIX_LOGGING_PROGRESS_INTERVAL` or configure the interval in `panix.yml`:
+Set `PANIX_LOGGING_PROGRESS_INTERVAL` or configure the interval in `panix.nix`:
 
-```yaml
-flags:
-  logging:
-    progress_interval: 30s
+```nix
+{
+  flags.logging.progress_interval = "30s";
+}
 ```
 
 ## File Logging
@@ -50,7 +50,7 @@ panix deploy --log --log-file deploy.log  # Log to deploy.<epoch>.log
 panix deploy --debug                      # Debug mode (enables logging)
 ```
 
-In `panix.yml` these live under `flags.logging`: `log`, `log_file`, `debug`.
+In `panix.nix` these live under `flags.logging`: `log`, `log_file`, `debug`.
 
 ## JSON Structure
 

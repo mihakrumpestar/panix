@@ -15,43 +15,25 @@ Panix itself needs no installation: step 3 runs it with `nix run`. To add it to 
 
 ## 1. Prepare the Remote
 
-Boot into a NixOS installer, any Linux live ISO, or an already provisioned NixOS system.
+For this example, start with an already provisioned NixOS machine you can reach over SSH. For a new machine or a live ISO, see the [bootstrap guide](/guides/bootstrap/).
 
-:::note
-Some distributions' live ISOs may be missing packages needed to start kexec. NixOS installer and most mainstream distros should work out of the box.
-:::
+## 2. Create panix.nix
 
-## 2. Create panix.yml
+From your flake directory, write `panix.nix`. For example, if your flake exposes `nixosConfigurations.web` and your target has the SSH alias `web-01`:
 
-```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/mihakrumpestar/panix/main/gen/panix-schema.yaml
-
-# Minimal config - see /configuration/ for all options
-
-fleet:
-  flakes:
-    my-infra:
-      # url defaults to ".", can be omitted when flake is in current dir
-      installables:
-        nixosConfigurations:
-          workstation: # nixosConfigurations.workstation
-            machines:
-              workstation: # matched against ~/.ssh/config
-
-          servers: # multi-machine, build once, copy to both
-            machines:
-              server-eu: # matched against ~/.ssh/config
-              server-us:
-                ssh: # SSH not in ~/.ssh/config → specify here
-                  hostname: server-us.example.com
-
-          vps: # another single machine
-            machines:
-              my-vps:
-                ssh:
-                  hostname: 10.0.0.100
-                  port: 2222
+```nix
+{
+  fleet.flakes.my-infra.installables.nixosConfigurations.web.machines.web-01 = { };
+}
 ```
+
+With no `url` set, Panix uses the current directory. Change `web` and `web-01` to match your flake and target. For a longer example to customize, run:
+
+```sh
+nix run github:mihakrumpestar/panix -- init
+```
+
+See [Configuration](/configuration/) for options.
 
 ## 3. Deploy
 

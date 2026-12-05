@@ -9,9 +9,104 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/filepermissions"
+	"github.com/mihakrumpestar/panix/internal/config/theme"
+	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/internal/logs/command"
+	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+//nolint:paralleltest // isolateReadEnvironment uses t.Chdir/t.Setenv.
+func TestReadReplaysLegacyExample(t *testing.T) {
+	example, err := filepath.Abs(filepath.Join("..", "..", "examples", "panix-snapshot-1786805167-1786805230-manual-x7k2m9.json"))
+	require.NoError(t, err)
+
+	isolateReadEnvironment(t)
+
+	conf, err := Read(example, nil)
+	require.NoError(t, err)
+	requireBuiltinTheme(t, conf, theme.DefaultName)
+
+	assert.Equal(t, []phase.Phase{phase.Inspect, phase.Build, phase.Transfer, phase.Activate}, conf.Phases)
+	require.NotNil(t, conf.Fleet)
+	require.Len(t, conf.Fleet.CacheMachineInfos, 2)
+	assert.Nil(t, conf.Fleet.Logs, "the older snapshot lacks the live fleet log")
+
+	const capturedDuration = 42 * time.Second
+
+	for leaf := range conf.Fleet.AllMachines() {
+		assert.NotEmpty(t, leaf.Machine.PhaseXpaths[phase.Transfer].String())
+		assert.NotEmpty(t, leaf.Installable.PhaseXpaths[phase.Build].String())
+		assert.Positive(t, leaf.Machine.Logs.PhaseLogs.Len())
+
+		if leaf.Machine.Name.String() == "workstation" {
+			// Give the recording values a live fold would not produce.
+			leaf.Machine.State.Update(func(state *machine.State) { state.StatusMsg = "captured status" })
+			leaf.Machine.Logs.TAS.SetDuration(capturedDuration)
+		}
+	}
+
+	replay, err := Read(writeSnapshot(t, t.TempDir(), conf), nil)
+	require.NoError(t, err)
+
+	rows := replay.Fleet.CacheMachineInfos
+	require.Len(t, rows, 2)
+	assert.Equal(t, "workstation", rows[0].MachineName.String())
+	assert.Equal(t, "x86_64", rows[0].MetaInspect.Architecture.String())
+	assert.Equal(t, "captured status", rows[0].State.StatusMsg.String())
+	assert.Equal(t, capturedDuration, rows[0].Duration)
+	assert.Equal(t, "offline-host", rows[1].MachineName.String())
+	assert.Equal(t, "SSH unreachable", rows[1].State.StatusMsg.String())
+
+	for leaf := range replay.Fleet.AllMachines() {
+		if leaf.Machine.Name.String() == "workstation" {
+			assertLegacyInspectCommands(t, leaf.Machine)
+		}
+	}
+}
+
+func assertLegacyInspectCommands(t *testing.T, m *machine.Machine) {
+	t.Helper()
+
+	log, ok := m.Logs.PhaseLogs.Get(phase.Inspect)
+	require.True(t, ok)
+
+	var descriptions []string
+
+	log.CommandLogs.ForEach(func(_ int, cmd *command.CommandLog) bool {
+		descriptions = append(descriptions, cmd.Description)
+		assert.NotEmpty(t, cmd.Xpath.String())
+		assert.Equal(t, cmd.Xpath.NewXpathWithAppend("label"), cmd.LabelXpath)
+		assert.Equal(t, cmd.Xpath.NewXpathWithAppend("output"), cmd.OutputXpath)
+		assert.Equal(t, cmd.Xpath.NewXpathWithAppend("error"), cmd.ErrorXpath)
+
+		return true
+	})
+	assert.Equal(t, []string{
+		"SSH reachability check", "SSH connect", "architecture", "superuser check",
+		"bootstrap detection", "validate SSH config upon detected machine state",
+		"system info", "kernel version", "list generations",
+	}, descriptions)
+}
+
+//nolint:paralleltest // isolateReadEnvironment and nixInvocationCanary use t.Chdir/t.Setenv.
+func TestReadKeepsRecordedProjectAndProfilePassive(t *testing.T) {
+	workDir, _ := isolateReadEnvironment(t)
+	marker := nixInvocationCanary(t)
+
+	recorded := newSnapshotTestConfig()
+	recorded.Flags.Config = writeReadFixture(t, workDir, "project.nix", `throw "recorded project was evaluated"`)
+	recorded.Flags.Profile.CPU = filepath.Join(workDir, "cpu.pprof")
+	path := writeSnapshot(t, t.TempDir(), recorded)
+
+	conf, err := Read(path, nil)
+	require.NoError(t, err)
+	assert.Equal(t, recorded.Flags.Config, conf.Flags.Config)
+	assert.Equal(t, recorded.Flags.Profile.CPU, conf.Flags.Profile.CPU)
+	require.NoFileExists(t, marker, "the recorded project must not be evaluated")
+	require.NoFileExists(t, recorded.Flags.Profile.CPU, "replay must not start profiling")
+}
 
 func newSnapshotTestConfig() *config.Config {
 	conf := &config.Config{}

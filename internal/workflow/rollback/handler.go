@@ -57,7 +57,15 @@ func (h Handler) RunPhase(exc *executioner.Executioner, fleetLeaf *fleet.FleetLe
 		return errors.Wrap(err, "generation validation failed")
 	}
 
-	return executeRollback(exc, fleetLeaf, targetGenNum, h.NixFlavor)
+	inst := fleetLeaf.Installable
+
+	resolveErr, activationErr := phaseops.ActivateGeneration(
+		exc, fleetLeaf.Machine, inst.Preset, inst.User, targetGenNum, &inst.Nix, h.NixFlavor)
+	if resolveErr != nil {
+		return resolveErr //nolint:wrapcheck // error is pre-annotated with statusIfFailed
+	}
+
+	return errors.Wrap(activationErr, "failed to activate rollback generation")
 }
 
 var (
@@ -95,39 +103,4 @@ func getSpecificGeneration(availableGenerations []uint, specificGeneration uint)
 	}
 
 	return 0, errors.Wrapf(ErrGenerationOutOfRange, "generation %d not found", specificGeneration)
-}
-
-func executeRollback(
-	exc *executioner.Executioner,
-	fleetLeaf *fleet.FleetLeaf,
-	targetGenNum uint,
-	nixFlavor nixver.Flavor,
-) error {
-	preset := fleetLeaf.Installable.Preset
-
-	closurePath, err := phaseops.FindGenerationClosure(
-		exc,
-		fleetLeaf.Machine,
-		preset,
-		fleetLeaf.Installable.User,
-		preset.ProfilePath,
-		targetGenNum,
-	)
-	if err != nil {
-		return err //nolint:wrapcheck // error is pre-annotated with statusIfFailed
-	}
-
-	return errors.Wrap(
-		phaseops.Activate(
-			exc,
-			fleetLeaf.Machine,
-			preset,
-			closurePath,
-			phaseops.RollbackActivationMode(preset),
-			fleetLeaf.Installable.User,
-			&fleetLeaf.Installable.Nix,
-			nixFlavor,
-		),
-		"failed to activate rollback generation",
-	)
 }

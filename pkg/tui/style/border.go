@@ -6,117 +6,35 @@ import "slices"
 // preset and named constructor resolves through it. Keys are the preset names
 // accepted by theme border sections.
 var borderPresets = map[string]Border{
-	"sharp": {
-		TopLeft:     []byte("┌"),
-		TopRight:    []byte("┐"),
-		BottomLeft:  []byte("└"),
-		BottomRight: []byte("┘"),
-		Horizontal:  []byte("─"),
-		Vertical:    []byte("│"),
-		TopMid:      []byte("┬"),
-		BottomMid:   []byte("┴"),
-		LeftMid:     []byte("├"),
-		RightMid:    []byte("┤"),
-		MidMid:      []byte("┼"),
-	},
+	"sharp":    glyphBorder("┌┬┐", "├┼┤", "└┴┘", "─", "│"),
+	"rounded":  glyphBorder("╭┬╮", "├┼┤", "╰┴╯", "─", "│"),
+	"double":   glyphBorder("╔╦╗", "╠╬╣", "╚╩╝", "═", "║"),
+	"heavy":    glyphBorder("┏┳┓", "┣╋┫", "┗┻┛", "━", "┃"),
+	"ascii":    glyphBorder("+++", "+++", "+++", "-", "|"),
+	"dashed":   glyphBorder("┌┬┐", "├┼┤", "└┴┘", "╌", "┊"),
+	"blank":    glyphBorder("   ", "   ", "   ", " ", " "),
+	"markdown": glyphBorder("|||", "|||", "|||", "-", "|"),
+}
 
-	"rounded": {
-		TopLeft:     []byte("╭"),
-		TopRight:    []byte("╮"),
-		BottomLeft:  []byte("╰"),
-		BottomRight: []byte("╯"),
-		Horizontal:  []byte("─"),
-		Vertical:    []byte("│"),
-		TopMid:      []byte("┬"),
-		BottomMid:   []byte("┴"),
-		LeftMid:     []byte("├"),
-		RightMid:    []byte("┤"),
-		MidMid:      []byte("┼"),
-	},
+// glyphBorder reads corners and junctions in three rows, left to right.
+func glyphBorder(top, middle, bottom, horizontal, vertical string) Border {
+	topGlyphs := []rune(top)
+	middleGlyphs := []rune(middle)
+	bottomGlyphs := []rune(bottom)
 
-	"double": {
-		TopLeft:     []byte("╔"),
-		TopRight:    []byte("╗"),
-		BottomLeft:  []byte("╚"),
-		BottomRight: []byte("╝"),
-		Horizontal:  []byte("═"),
-		Vertical:    []byte("║"),
-		TopMid:      []byte("╦"),
-		BottomMid:   []byte("╩"),
-		LeftMid:     []byte("╠"),
-		RightMid:    []byte("╣"),
-		MidMid:      []byte("╬"),
-	},
-
-	"heavy": {
-		TopLeft:     []byte("┏"),
-		TopRight:    []byte("┓"),
-		BottomLeft:  []byte("┗"),
-		BottomRight: []byte("┛"),
-		Horizontal:  []byte("━"),
-		Vertical:    []byte("┃"),
-		TopMid:      []byte("┳"),
-		BottomMid:   []byte("┻"),
-		LeftMid:     []byte("┣"),
-		RightMid:    []byte("┫"),
-		MidMid:      []byte("╋"),
-	},
-
-	"ascii": {
-		TopLeft:     []byte("+"),
-		TopRight:    []byte("+"),
-		BottomLeft:  []byte("+"),
-		BottomRight: []byte("+"),
-		Horizontal:  []byte("-"),
-		Vertical:    []byte("|"),
-		TopMid:      []byte("+"),
-		BottomMid:   []byte("+"),
-		LeftMid:     []byte("+"),
-		RightMid:    []byte("+"),
-		MidMid:      []byte("+"),
-	},
-
-	"dashed": {
-		TopLeft:     []byte("┌"),
-		TopRight:    []byte("┐"),
-		BottomLeft:  []byte("└"),
-		BottomRight: []byte("┘"),
-		Horizontal:  []byte("╌"),
-		Vertical:    []byte("┊"),
-		TopMid:      []byte("┬"),
-		BottomMid:   []byte("┴"),
-		LeftMid:     []byte("├"),
-		RightMid:    []byte("┤"),
-		MidMid:      []byte("┼"),
-	},
-
-	"blank": {
-		TopLeft:     []byte(" "),
-		TopRight:    []byte(" "),
-		BottomLeft:  []byte(" "),
-		BottomRight: []byte(" "),
-		Horizontal:  []byte(" "),
-		Vertical:    []byte(" "),
-		TopMid:      []byte(" "),
-		BottomMid:   []byte(" "),
-		LeftMid:     []byte(" "),
-		RightMid:    []byte(" "),
-		MidMid:      []byte(" "),
-	},
-
-	"markdown": {
-		TopLeft:     []byte("|"),
-		TopRight:    []byte("|"),
-		BottomLeft:  []byte("|"),
-		BottomRight: []byte("|"),
-		Horizontal:  []byte("-"),
-		Vertical:    []byte("|"),
-		TopMid:      []byte("|"),
-		BottomMid:   []byte("|"),
-		LeftMid:     []byte("|"),
-		RightMid:    []byte("|"),
-		MidMid:      []byte("|"),
-	},
+	return Border{
+		TopLeft:     []byte(string(topGlyphs[0])),
+		TopMid:      []byte(string(topGlyphs[1])),
+		TopRight:    []byte(string(topGlyphs[2])),
+		LeftMid:     []byte(string(middleGlyphs[0])),
+		MidMid:      []byte(string(middleGlyphs[1])),
+		RightMid:    []byte(string(middleGlyphs[2])),
+		BottomLeft:  []byte(string(bottomGlyphs[0])),
+		BottomMid:   []byte(string(bottomGlyphs[1])),
+		BottomRight: []byte(string(bottomGlyphs[2])),
+		Horizontal:  []byte(horizontal),
+		Vertical:    []byte(vertical),
+	}
 }
 
 type Border struct {

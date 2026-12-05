@@ -1,175 +1,92 @@
 package buffer
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
 
-func TestTrimFrontBasic(t *testing.T) {
-	t.Parallel()
+func fixtureLines(t *testing.T, lines ...string) *LinesBuf {
+	t.Helper()
 
 	buf := NewLinesBuf()
-	buf.WriteLine([]byte("a"))
-	buf.WriteLine([]byte("b"))
-	buf.WriteLine([]byte("c"))
-	buf.WriteLine([]byte("d"))
-	buf.WriteLine([]byte("e"))
+	t.Cleanup(buf.Release)
 
-	buf.TrimFront(2)
+	for _, line := range lines {
+		buf.WriteString(line)
+	}
 
-	assert.Equal(t, 3, buf.Len(), "should have 3 lines after trimming 2 from 5")
-	assert.Equal(t, "c", string(buf.Line(0)))
-	assert.Equal(t, "d", string(buf.Line(1)))
-	assert.Equal(t, "e", string(buf.Line(2)))
+	return buf
 }
 
-func TestTrimFrontOneLine(t *testing.T) {
+func TestTrimFront(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBuf()
-	buf.WriteLine([]byte("first"))
-	buf.WriteLine([]byte("second"))
+	for _, tt := range []struct {
+		name        string
+		lines, want []string
+		count       int
+	}{
+		{"Basic", []string{"a", "b", "c", "d", "e"}, []string{"c", "d", "e"}, 2},
+		{"OneLine", []string{"first", "second"}, []string{"second"}, 1},
+		{"All", []string{"a", "b", "c"}, []string{}, 3},
+		{"MoreThanLen", []string{"a", "b"}, []string{}, 10},
+		{"Zero", []string{"a", "b"}, []string{"a", "b"}, 0},
+		{"Negative", []string{"a"}, []string{"a"}, -1},
+		{"Empty", nil, []string{}, 5},
+		{"ByteContent", []string{"hello", "world"}, []string{"world"}, 1},
+		{"WithANSI", []string{"\x1b[31mred\x1b[0m", "\x1b[32mgreen\x1b[0m", "\x1b[33myellow\x1b[0m"},
+			[]string{"\x1b[32mgreen\x1b[0m", "\x1b[33myellow\x1b[0m"}, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	buf.TrimFront(1)
-
-	assert.Equal(t, 1, buf.Len())
-	assert.Equal(t, "second", string(buf.Line(0)))
-}
-
-func TestTrimFrontAll(t *testing.T) {
-	t.Parallel()
-
-	buf := NewLinesBuf()
-	buf.WriteLine([]byte("a"))
-	buf.WriteLine([]byte("b"))
-	buf.WriteLine([]byte("c"))
-
-	buf.TrimFront(3)
-
-	assert.Equal(t, 0, buf.Len(), "should be empty after trimming all")
-}
-
-func TestTrimFrontMoreThanLen(t *testing.T) {
-	t.Parallel()
-
-	buf := NewLinesBuf()
-	buf.WriteLine([]byte("a"))
-	buf.WriteLine([]byte("b"))
-
-	buf.TrimFront(10)
-
-	assert.Equal(t, 0, buf.Len(), "should be empty when trimming more than len")
-}
-
-func TestTrimFrontZero(t *testing.T) {
-	t.Parallel()
-
-	buf := NewLinesBuf()
-	buf.WriteLine([]byte("a"))
-	buf.WriteLine([]byte("b"))
-
-	buf.TrimFront(0)
-
-	assert.Equal(t, 2, buf.Len(), "trim 0 should be a no-op")
-	assert.Equal(t, "a", string(buf.Line(0)))
-	assert.Equal(t, "b", string(buf.Line(1)))
-}
-
-func TestTrimFrontNegative(t *testing.T) {
-	t.Parallel()
-
-	buf := NewLinesBuf()
-	buf.WriteLine([]byte("a"))
-
-	buf.TrimFront(-1)
-
-	assert.Equal(t, 1, buf.Len(), "negative trim should be a no-op")
-}
-
-func TestTrimFrontEmpty(t *testing.T) {
-	t.Parallel()
-
-	buf := NewLinesBuf()
-	buf.TrimFront(5)
-
-	assert.Equal(t, 0, buf.Len())
+			buf := fixtureLines(t, tt.lines...)
+			buf.TrimFront(tt.count)
+			assert.Equal(t, tt.want, linesAsStrings(buf))
+			assert.Equal(t, strings.Join(tt.want, ""), string(buf.buf), "bytes must remain compacted")
+		})
+	}
 }
 
 func TestTrimFrontAppendAfter(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBuf()
-	buf.WriteLine([]byte("a"))
-	buf.WriteLine([]byte("b"))
-	buf.WriteLine([]byte("c"))
+	buf := fixtureLines(t, "a", "b", "c")
 
 	buf.TrimFront(1)
-	buf.WriteLine([]byte("d"))
+	buf.WriteString("d")
 
-	assert.Equal(t, 3, buf.Len())
-	assert.Equal(t, "b", string(buf.Line(0)))
-	assert.Equal(t, "c", string(buf.Line(1)))
-	assert.Equal(t, "d", string(buf.Line(2)))
-}
-
-func TestTrimFrontByteContent(t *testing.T) {
-	t.Parallel()
-
-	buf := NewLinesBuf()
-	buf.WriteLine([]byte("hello"))
-	buf.WriteLine([]byte("world"))
-
-	buf.TrimFront(1)
-
-	// Verify buf is compacted (no leftover bytes from trimmed line)
-	assert.Equal(t, "world", string(buf.Line(0)))
-	assert.Len(t, buf.buf, len("world"), "buf should only contain remaining line bytes")
-}
-
-func TestTrimFrontWithANSI(t *testing.T) {
-	t.Parallel()
-
-	line1 := []byte("\x1b[31mred\x1b[0m")
-	line2 := []byte("\x1b[32mgreen\x1b[0m")
-	line3 := []byte("\x1b[33myellow\x1b[0m")
-
-	buf := NewLinesBuf()
-	buf.WriteLine(line1)
-	buf.WriteLine(line2)
-	buf.WriteLine(line3)
-
-	buf.TrimFront(1)
-
-	assert.Equal(t, 2, buf.Len())
-	assert.Equal(t, string(line2), string(buf.Line(0)))
-	assert.Equal(t, string(line3), string(buf.Line(1)))
+	assert.Equal(t, []string{"b", "c", "d"}, linesAsStrings(buf))
 }
 
 func TestLineOffsetDefault(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBuf()
+	buf := fixtureLines(t)
 	assert.Zero(t, buf.LineOffset(), "new LinesBuf should have lineOffset 0")
 }
 
-func TestLineOffsetCopyFrom(t *testing.T) {
+func TestCopyFromLineOffset(t *testing.T) {
 	t.Parallel()
 
-	src := NewLinesBuf()
-	src.WriteLine([]byte("data"))
+	src := fixtureLines(t, "data")
 	src.lineOffset = 42
 
-	dst := NewLinesBuf()
-	dst.CopyFrom(src)
-
-	assert.Equal(t, uint64(42), dst.LineOffset(), "CopyFrom should carry lineOffset")
+	for _, dst := range []interface {
+		CopyFrom(src *LinesBuf)
+		LineOffset() uint64
+	}{fixtureLines(t), versionedFixture(t, 0)} {
+		dst.CopyFrom(src)
+		assert.Equal(t, uint64(42), dst.LineOffset(), "%T CopyFrom should carry lineOffset", dst)
+	}
 }
 
 func TestLineOffsetReset(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBuf()
+	buf := fixtureLines(t)
 	buf.lineOffset = 100
 	buf.Reset()
 
@@ -187,30 +104,10 @@ type setLineCase struct {
 
 // runSetLineCases builds a LinesBuf from the case lines, replaces one line and
 // asserts the resulting lines.
-func runSetLineCases(t *testing.T, cases []setLineCase) {
-	t.Helper()
-
-	for _, tt := range cases {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			buf := NewLinesBuf()
-
-			for _, line := range tt.lines {
-				buf.WriteString(line)
-			}
-
-			buf.SetLine(tt.index, []byte(tt.replace))
-
-			assert.Equal(t, tt.want, linesAsStrings(buf), "lines after SetLine")
-		})
-	}
-}
-
 func TestLinesBufSetLine(t *testing.T) {
 	t.Parallel()
 
-	runSetLineCases(t, []setLineCase{
+	for _, tt := range []setLineCase{
 		{
 			name:    "replace with equal length",
 			lines:   []string{"a", "bb", "ccc"},
@@ -253,15 +150,21 @@ func TestLinesBufSetLine(t *testing.T) {
 			replace: "",
 			want:    []string{"aa", "", "cc"},
 		},
-	})
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			buf := fixtureLines(t, tt.lines...)
+			buf.SetLine(tt.index, []byte(tt.replace))
+			assert.Equal(t, tt.want, linesAsStrings(buf), "lines after SetLine")
+		})
+	}
 }
 
 func TestLinesBufSetLineCopiesInput(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBuf()
-	buf.WriteString("aa")
-	buf.WriteString("bb")
+	buf := fixtureLines(t, "aa", "bb")
 
 	line := []byte("XY")
 	buf.SetLine(1, line)
@@ -278,8 +181,7 @@ func TestLinesBufSetLineCopiesInput(t *testing.T) {
 func TestLinesBufSetLineOutOfBoundsPanics(t *testing.T) {
 	t.Parallel()
 
-	buf := NewLinesBuf()
-	buf.WriteString("aa")
+	buf := fixtureLines(t, "aa")
 
 	assert.Panics(t, func() { buf.SetLine(1, []byte("x")) }, "out of range must panic like Line")
 	assert.Panics(t, func() { buf.SetLine(-1, []byte("x")) }, "negative index must panic like Line")
@@ -310,4 +212,24 @@ func linesAsStrings(buf *LinesBuf) []string {
 	}
 
 	return out
+}
+
+func TestLinesBufBulkCopyOffsets(t *testing.T) {
+	t.Parallel()
+
+	// Force offset growth and check copying a slice starting at a nonzero offset.
+	dst := &LinesBuf{indexes: make([]int, 0, 1), lineOffset: 4, maxLines: 5}
+	dst.WriteString("before")
+
+	src := fixtureLines(t, "", "xyz")
+	src.lineOffset = 10
+	dst.AppendFrom(src)
+	dst.AppendFrom(nil)
+	dst.WritePaddedView([]byte("skipABCxyend"), []int{0, 4, 7, 7, 9, 12}, 1, 4)
+	dst.WritePaddedView([]byte("skip"), []int{0, 4}, 1, 1)
+
+	assert.Equal(t, []string{"before", "", "xyz", "ABC", "", "xy"}, linesAsStrings(dst))
+	assert.Equal(t, []int{0, 6, 6, 9, 12, 12}, dst.indexes)
+	assert.Equal(t, uint64(4), dst.LineOffset())
+	assert.Equal(t, uint64(5), dst.MaxLines())
 }

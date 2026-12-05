@@ -9,6 +9,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -20,7 +21,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
 	"github.com/mihakrumpestar/panix/internal/tui/statstable"
 	"github.com/mihakrumpestar/panix/internal/workflow"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/tui/spinners"
 	"github.com/mihakrumpestar/panix/pkg/tui/viewports"
@@ -146,7 +146,7 @@ func TestHandleQuit_DetectsFailedMachinesFromFleetState(t *testing.T) {
 	mdl := newTestModel(t)
 	require.NoError(t, mdl.err, "no error initially")
 
-	for _, fleetLeaf := range mdl.conf.Fleet.AllMachines() {
+	for fleetLeaf := range mdl.conf.Fleet.AllMachines() {
 		fleetLeaf.Machine.State.Store(&machine.State{
 			Status: stats.Failed,
 		})
@@ -178,7 +178,7 @@ func TestHandleQuit_NoErrorWhenAllSucceeded(t *testing.T) {
 
 	mdl := newTestModel(t)
 
-	for _, fleetLeaf := range mdl.conf.Fleet.AllMachines() {
+	for fleetLeaf := range mdl.conf.Fleet.AllMachines() {
 		fleetLeaf.Machine.State.Store(&machine.State{
 			Status: stats.Done,
 		})
@@ -227,7 +227,7 @@ func TestHandleQuit_RunningWorkflow_ShowsHintAndWaits(t *testing.T) {
 
 	// Once the workflow finishes, the done message completes the quit and resolves
 	// the failed-machines error.
-	for _, fleetLeaf := range mdl.conf.Fleet.AllMachines() {
+	for fleetLeaf := range mdl.conf.Fleet.AllMachines() {
 		fleetLeaf.Machine.State.Store(&machine.State{
 			Status: stats.Failed,
 		})
@@ -254,7 +254,7 @@ func TestHandleForceQuit_ReturnsQuitCmdAndSetsFailedMachinesError(t *testing.T) 
 
 	mdl.workflow = workflow
 
-	for _, fleetLeaf := range mdl.conf.Fleet.AllMachines() {
+	for fleetLeaf := range mdl.conf.Fleet.AllMachines() {
 		fleetLeaf.Machine.State.Store(&machine.State{
 			Status: stats.Failed,
 		})
@@ -370,26 +370,21 @@ func makeTestConfig() *config.Config {
 	}
 	mach.State.Store(&machine.State{})
 
-	machinesMap := atomicorderedmap.New[string, *machine.Machine]()
-	machinesMap.Set("m0", mach)
-
-	inst := &installable.Installable{}
-	inst.Logs = logs.New()
-	inst.Machines = machinesMap
-
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
-	flakeObj := &flake.Flake{URL: "github:test/test"}
-	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]]()
-
-	attrMap := atomicorderedmap.New[string, *installable.Installable]()
-	attrMap.Set("cfg0", inst)
-	flakeObj.Installables.Set("nixosConfigurations", attrMap)
-	flakesMap.Set("flake0", flakeObj)
+	inst := &installable.Installable{
+		Logs:     logs.New(),
+		Machines: tree.Entries[*machine.Machine]{{Key: "m0", Value: mach}},
+	}
+	flakeObj := &flake.Flake{
+		URL:  "github:test/test",
+		Logs: logs.New(),
+		Installables: tree.Entries[tree.Entries[*installable.Installable]]{
+			{Key: "nixosConfigurations", Value: tree.Entries[*installable.Installable]{{Key: "cfg0", Value: inst}}},
+		},
+	}
 
 	return &config.Config{
 		Fleet: &fleet.Fleet{
-			Flakes: flakesMap,
+			Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}},
 			Logs:   logs.New(),
 		},
 		Phases: []phase.Phase{phase.Inspect, phase.Build, phase.Activate},

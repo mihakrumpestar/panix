@@ -22,15 +22,11 @@ Commands:
   init [flags]
     Initialize a new panix configuration file
 
-  schema [flags]
-    Generate YAML schema for configuration files
-
-  template [flags]
-    Process templates and anchors, output the result
+  config eval [flags]
+    Validate the project config and output the resolved JSON
 
   eval [flags]
-    Fully evaluate and validate configuration (including templating) for
-    execution, output the result
+    Evaluate selected derivations without building them
 
   snapshot --path=STRING [flags]
     View snapshot in TUI
@@ -66,5 +62,5 @@ Run "panix <command> --help" for more information on a command.
 
 - [Deploy Flags](/cli/deploy/): full `panix deploy` flag reference, including dry run
 - [Output Modes](/cli/output-modes/): `--output-mode tui/console/json`, file logging, and CI flags
-- [Other Commands](/cli/other-commands/): init, schema, template, eval, inspect, build, hardware-config, secrets, rollback, snapshot
+- [Other Commands](/cli/other-commands/): init, config eval, eval, inspect, build, hardware-config, secrets, rollback, snapshot
 - [Shell Completion](/cli/shell-completion/): tab completion for bash, zsh, and fish

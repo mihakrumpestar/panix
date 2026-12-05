@@ -17,10 +17,10 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/runtimevars"
 	"github.com/mihakrumpestar/panix/internal/workflow/phaseops"
+	"github.com/mihakrumpestar/panix/nix/config"
 	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/shellquote"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/pkg/errors"
 )
 
@@ -30,19 +30,18 @@ type Handler struct {
 }
 
 func (h Handler) RunPhase(exc *executioner.Executioner, fleetLeaf *fleet.FleetLeaf) error {
+	metaBuild := fleetLeaf.Installable.MetaBuild
+	if metaBuild == nil || metaBuild.Closure == "" {
+		return errors.New("activation requires the build phase to have produced a closure")
+	}
+
 	machine := fleetLeaf.Machine
+	systemClosure := metaBuild.Closure
 
-	systemClosure := fleetLeaf.Installable.MetaBuild.Closure
-
-	// Missing inspect data is unknown, not a fresh machine: the zero value
-	// must never decide that the target is unbootstrapped.
+	// Missing inspect data can neither confirm an existing installation nor
+	// authorize installing to /mnt. Validate the target before installing.
 	metaInspect := machine.MetaInspect.Load()
-
-	inspected := metaInspect != nil && metaInspect.Inspected
-	isBootstrapped := inspected && metaInspect.Bootstrapped
-
-	// Run the NixOS install path if not bootstrapped, or force bootstrap is set
-	shouldBootstrap := !isBootstrapped || machine.Bootstrap.ForceBootstrap
+	shouldBootstrap := !isConfirmedBootstrapped(metaInspect) || machine.Bootstrap.ForceBootstrap
 
 	if fleetLeaf.Installable.Preset.BootstrapsNixOS() && shouldBootstrap {
 		err := validateNixOSInstallTarget(metaInspect)
@@ -69,6 +68,10 @@ func (h Handler) RunPhase(exc *executioner.Executioner, fleetLeaf *fleet.FleetLe
 	}
 
 	return executeActivation(exc, h.ActivationMode, h.NixFlavor, fleetLeaf, systemClosure, &fleetLeaf.Installable.Nix)
+}
+
+func isConfirmedBootstrapped(metaInspect *machine.MetaInspect) bool {
+	return metaInspect != nil && metaInspect.Inspected && metaInspect.Bootstrapped
 }
 
 // validateNixOSInstallTarget fails closed before the destructive
@@ -228,28 +231,12 @@ func autoRollbackToPreviousGeneration(
 		return errors.Wrapf(originalErr, "auto-rollback failed: %v", logErr)
 	}
 
-	closurePath, closureErr := phaseops.FindGenerationClosure(
-		exc,
-		fleetLeaf.Machine,
-		preset,
-		fleetLeaf.Installable.User,
-		preset.ProfilePath,
-		targetGen,
-	)
-	if closureErr != nil {
-		return errors.Wrapf(originalErr, "auto-rollback failed to resolve generation: %v", closureErr)
+	resolveErr, rollbackErr := phaseops.ActivateGeneration(
+		exc, fleetLeaf.Machine, preset, fleetLeaf.Installable.User, targetGen, nixCfg, nixFlavor)
+	if resolveErr != nil {
+		return errors.Wrapf(originalErr, "auto-rollback failed to resolve generation: %v", resolveErr)
 	}
 
-	rollbackErr := phaseops.Activate(
-		exc,
-		fleetLeaf.Machine,
-		preset,
-		closurePath,
-		phaseops.RollbackActivationMode(preset),
-		fleetLeaf.Installable.User,
-		nixCfg,
-		nixFlavor,
-	)
 	if rollbackErr != nil {
 		return errors.Wrapf(originalErr, "auto-rollback failed: %v", rollbackErr)
 	}
@@ -270,7 +257,7 @@ func executeBootstrap(exc *executioner.Executioner, machine *machine.Machine, ni
 		"nixos-install",
 		"installing NixOS",
 		installLabel+" failed",
-		append(machine.MaybeSudo(), installArgv...),
+		argv.Argv(machine.MaybeSudo(), installArgv),
 		executioner.Trim(),
 	)
 	if err != nil {
@@ -324,7 +311,7 @@ func verifyInstalledSystem(exc *executioner.Executioner, machine *machine.Machin
 		"verify installed system",
 		"verifying the installed system profile",
 		"installed system profile does not resolve to the built closure",
-		append(machine.MaybeSudo(), "readlink", "-f", profilePath),
+		argv.Argv(machine.MaybeSudo(), []string{"readlink", "-f", profilePath}),
 		executioner.Trim(),
 		executioner.OnSuccess(func(log *command.CommandLog) error {
 			return requireInstalledClosure(profilePath, string(log.Output.LastLine()), systemClosure)
@@ -359,12 +346,13 @@ func nixosInstallArgv(
 ) ([]string, string, error) {
 	command := nixCfg.NixosInstallCommand
 	if len(command) == 0 {
-		command = structdefault.List[nix.NixConfig]("NixosInstallCommand")
+		command = nixconfig.StockNixosInstallCommand()
 	}
 
-	flags, err := runtimevars.Vars{runtimevars.Closure: systemClosure}.ExpandList(nixCfg.NixosInstallDefaultFlags)
+	flags, err := phaseops.ExpandFlags("nixos_install_default_flags", nixCfg.NixosInstallDefaultFlags,
+		runtimevars.Vars{runtimevars.Closure: systemClosure})
 	if err != nil {
-		return nil, "", errors.Wrap(err, "nixos_install_default_flags")
+		return nil, "", err //nolint:wrapcheck // error already names the field
 	}
 
 	// Without the closure the built-in installer installs whatever it finds in the
@@ -385,8 +373,8 @@ func nixosInstallArgv(
 	}
 
 	installArgv := executioner.WithEnv(nixCfg.GetNixosInstallEnv(), argv.Argv(
-		slices.Concat([]string{resolved}, command[1:]),
-		nil,
+		[]string{resolved},
+		command[1:],
 		flags,
 		nixCfg.NixosInstallFlags,
 	))
@@ -419,21 +407,17 @@ func resolveCommandPath(exc *executioner.Executioner, cmdName string) (string, e
 		fmt.Sprintf("resolving %s path", cmdName),
 		"failed to resolve "+cmdName,
 		[]string{"sh", "-c", "command -v -- " + shellquote.Quote(cmdName)},
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			resolved = strings.TrimSpace(log.Output.String())
-
-			if resolved == "" {
-				return errors.Errorf("%s not found on PATH on the target", cmdName)
+		phaseops.CaptureResult(&resolved, cmdName, func(log *command.CommandLog) (string, error) {
+			path := strings.TrimSpace(log.Output.String())
+			if path == "" {
+				return "", errors.Errorf("%s not found on PATH on the target", cmdName)
 			}
 
-			return nil
+			return path, nil
 		}),
 		executioner.OnFailure(func(_ *command.CommandLog, err error) error {
 			// command -v exits 1 when the command is missing.
 			return errors.Errorf("%s not found on PATH on the target (command -v failed: %v)", cmdName, err)
-		}),
-		executioner.OnDryRun(func() {
-			resolved = cmdName
 		}),
 	)
 	if err != nil {
@@ -452,7 +436,7 @@ func performReboot(exc *executioner.Executioner, machineI *machine.Machine) erro
 		"reboot",
 		"rebooting",
 		"reboot failed",
-		append(machineI.MaybeSudo(), "reboot"),
+		argv.Argv(machineI.MaybeSudo(), []string{"reboot"}),
 		executioner.OnFailure(func(_ *command.CommandLog, err error) error {
 			// The host can go down before ssh delivers reboot's exit status,
 			// which surfaces as ssh's connection-lost status (255). That is the
@@ -473,20 +457,8 @@ func performReboot(exc *executioner.Executioner, machineI *machine.Machine) erro
 		return nil
 	}
 
-	activeSSH := machineI.GetActiveSSH()
-
-	err = executioner.WaitForDisconnect(exc, activeSSH, "waiting for machine to reboot")
-	if err != nil {
-		return errors.Wrap(err, "wait for disconnect failed")
-	}
-
-	machineI.State.Update(func(s *machine.State) { s.ActiveSSH = machine.SSHTypeRegular })
-	activeSSH = machineI.GetActiveSSH()
-
-	err = executioner.WaitForReconnect(exc, activeSSH, "waiting for machine to come back online", "machine did not reconnect after reboot")
-	if err != nil {
-		return errors.Wrap(err, "wait for reconnect failed")
-	}
-
-	return nil
+	return phaseops.ReconnectAfterReboot( //nolint:wrapcheck // already reports which wait failed
+		exc, machineI, machine.SSHTypeRegular,
+		"waiting for machine to reboot", "waiting for machine to come back online", "machine did not reconnect after reboot",
+	)
 }

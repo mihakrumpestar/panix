@@ -6,17 +6,12 @@ const steps = [
   {
     n: "01",
     label: "Describe your fleet",
-    desc: "One YAML file. No changes to your flake.",
-    lang: "yaml",
-    meta: 'title="panix.yml" frame="terminal"',
-    code: `fleet:
-  flakes:
-    my-infra:           # a flake from your repo
-      installables:
-        nixosConfigurations:    # what to deploy
-          web:
-            machines:
-              web01:            # an SSH host
+    desc: "One Nix file. No changes to your flake.",
+    lang: "nix",
+    meta: 'title="panix.nix" frame="terminal"',
+    code: `{
+  fleet.flakes.my-infra.installables.nixosConfigurations.web.machines.web-01 = { };
+}
 `,
   },
   {

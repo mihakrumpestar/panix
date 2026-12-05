@@ -3,140 +3,114 @@ package style
 import (
 	"testing"
 
-	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
+const measuredHan = "\u6f22"
+
 //nolint:paralleltest // mutates the process-global measured width overrides
-func TestInstallMeasuredGlyphWidths_RuneOverride(t *testing.T) {
-	t.Cleanup(ResetMeasuredGlyphWidths)
+func TestMeasuredRuneWidths(t *testing.T) {
+	useStaticGlyphWidths(t)
 
-	assert.Equal(t, 2, CellWidth([]byte("\u6f22")), "static table baseline")
+	assert.Equal(t, 2, CellWidth([]byte(measuredHan)), "static table baseline")
 
-	InstallMeasuredGlyphWidths(map[string]int{"": 5, "\u6f22": 1})
+	probe := map[string]int{"": 5, "a": 9, measuredHan: 1}
+	InstallMeasuredGlyphWidths(probe)
+	probe[measuredHan] = 4 // The installed snapshot must not retain the probe's map.
 
-	assert.Equal(t, 1, CellWidth([]byte("\u6f22")))
+	assert.Equal(t, 1, CellWidth([]byte(measuredHan)))
 	assert.Equal(t, 1, runeWidth('\u6f22'))
+	assert.Equal(t, 5, CellWidth([]byte("hello")), "plain ASCII stays one cell per byte")
+	assert.Equal(t, 1, CellWidth([]byte("a")), "the ASCII fast path ignores rune overrides")
+	assert.Equal(t, 3, CellWidth([]byte("a"+measuredHan+"b")))
 }
 
 //nolint:paralleltest // mutates the process-global measured width overrides
-func TestInstallMeasuredGlyphWidths_SequenceBeatsPerRuneSum(t *testing.T) {
-	t.Cleanup(ResetMeasuredGlyphWidths)
+func TestMeasuredSequenceWidths(t *testing.T) {
+	useStaticGlyphWidths(t)
 
-	glyph := "\u2699\ufe0f" // gear + variation selector 16
-
-	assert.Equal(t, 1, CellWidth([]byte(glyph)), "static table sums to one")
-
-	InstallMeasuredGlyphWidths(map[string]int{glyph: 2})
-
-	assert.Equal(t, 2, CellWidth([]byte(glyph)))
-}
-
-//nolint:paralleltest // mutates the process-global measured width overrides
-func TestInstallMeasuredGlyphWidths_LongestSequenceWins(t *testing.T) {
-	t.Cleanup(ResetMeasuredGlyphWidths)
-
-	InstallMeasuredGlyphWidths(map[string]int{
-		"\u6f22\u6f22":       3,
-		"\u6f22\u6f22\u6f22": 5,
-	})
-
-	assert.Equal(t, 5, CellWidth([]byte("\u6f22\u6f22\u6f22")))
-	assert.Equal(t, 3, CellWidth([]byte("\u6f22\u6f22")))
-	assert.Equal(t, 2, CellWidth([]byte("\u6f22")), "an unmatched rune keeps the static width")
-}
-
-//nolint:paralleltest // mutates the process-global measured width overrides
-func TestInstallMeasuredGlyphWidths_AllWidthPathsAgree(t *testing.T) {
-	t.Cleanup(ResetMeasuredGlyphWidths)
+	const (
+		gearVS16 = "\u2699\ufe0f"
+		twoHan   = measuredHan + measuredHan
+		threeHan = twoHan + measuredHan
+	)
 
 	tests := []struct {
 		name  string
 		glyph string
 	}{
-		{"VS16 sequence", "\u2699\ufe0f"},
+		{"VS16 sequence", gearVS16},
 		{"ZWJ sequence", "\U0001F468\u200d\U0001F469"},
 		{"ASCII-start keycap sequence", "1\ufe0f\u20e3"},
 	}
 
-	measured := map[string]int{}
-	for _, testCase := range tests {
-		measured[testCase.glyph] = 2
+	assert.Equal(t, 1, CellWidth([]byte(gearVS16)), "static table sums to one")
+
+	probe := map[string]int{twoHan: 3, threeHan: 5}
+	for _, tt := range tests {
+		probe[tt.glyph] = 2
 	}
 
-	InstallMeasuredGlyphWidths(measured)
+	InstallMeasuredGlyphWidths(probe)
 
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
-			assert.Equal(t, 2, CellWidth([]byte(testCase.glyph)), "CellWidth must use the measured sequence")
+	assert.Equal(t, 5, CellWidth([]byte(threeHan)), "longest matching sequence wins")
+	assert.Equal(t, 3, CellWidth([]byte(twoHan)))
+	assert.Equal(t, 2, CellWidth([]byte(measuredHan)), "an unmatched rune keeps the static width")
 
-			truncated := TruncateToWidth([]byte(testCase.glyph+"X"), 2, false)
-			assert.Equal(t, testCase.glyph, string(truncated), "truncation must not split the measured sequence")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, 2, CellWidth([]byte(tt.glyph)), "CellWidth must use the measured sequence")
 
-			spliced := SpliceCells([]byte(testCase.glyph+"X"), 0, 2, []byte("Y"))
+			line := []byte(tt.glyph + "X")
+			truncated := TruncateToWidth(line, 2, false)
+			assert.Equal(t, tt.glyph, string(truncated), "truncation must not split the measured sequence")
+
+			spliced := SpliceCells(line, 0, 2, []byte("Y"))
 			assert.Equal(t, "Y X", string(spliced), "splicing must treat the sequence as two cells")
 
-			content := buffer.NewLinesBuf()
-			content.WriteLine([]byte(testCase.glyph + " X"))
-
-			wrapped := buffer.NewLinesBuf()
-			WrapBuf(wrapped, content, 2, "")
-
-			lines := make([]string, wrapped.Len())
-			for i := range wrapped.Len() {
-				lines[i] = string(wrapped.Line(i))
-			}
-
-			wrapped.Release()
-			content.Release()
-
-			require.Len(t, lines, 2, "wrapping must measure the sequence as two cells")
-			assert.Equal(t, testCase.glyph, lines[0])
-			assert.Equal(t, "X", lines[1])
+			wrapped := newTestLines(t)
+			WrapBuf(wrapped, newTestLines(t, tt.glyph+" X"), 2, "")
+			assertRows(t, wrapped, tt.glyph, "X")
 		})
 	}
 }
 
 //nolint:paralleltest // mutates the process-global measured width overrides
-func TestInstallMeasuredGlyphWidths_NilClears(t *testing.T) {
-	t.Cleanup(ResetMeasuredGlyphWidths)
+func TestClearMeasuredWidths(t *testing.T) {
+	useStaticGlyphWidths(t)
 
-	InstallMeasuredGlyphWidths(map[string]int{"\u6f22": 1})
-	assert.Equal(t, 1, CellWidth([]byte("\u6f22")))
+	InstallMeasuredGlyphWidths(map[string]int{measuredHan: 3})
 
-	InstallMeasuredGlyphWidths(nil)
-	assert.Equal(t, 2, CellWidth([]byte("\u6f22")))
+	probe := measuredGlyphWidths.Load()
+	assert.NotNil(t, probe)
+
+	for _, tt := range []struct {
+		name  string
+		clear func()
+	}{
+		{"nil map", func() { InstallMeasuredGlyphWidths(nil) }},
+		{"empty map", func() { InstallMeasuredGlyphWidths(map[string]int{}) }},
+		{"explicit reset", ResetMeasuredGlyphWidths},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			useStaticGlyphWidths(t)
+			InstallMeasuredGlyphWidths(map[string]int{measuredHan: 1})
+			assert.Equal(t, 1, CellWidth([]byte(measuredHan)))
+
+			tt.clear()
+			assert.Nil(t, measuredGlyphWidths.Load())
+			assert.Equal(t, 2, CellWidth([]byte(measuredHan)))
+		})
+
+		assert.Same(t, probe, measuredGlyphWidths.Load(), "cleanup restores the previous probe snapshot")
+	}
 }
 
-//nolint:paralleltest // mutates the process-global measured width overrides
-func TestInstallMeasuredGlyphWidths_EmptyMapClears(t *testing.T) {
-	t.Cleanup(ResetMeasuredGlyphWidths)
+func useStaticGlyphWidths(t *testing.T) {
+	t.Helper()
 
-	InstallMeasuredGlyphWidths(map[string]int{"\u6f22": 1})
-	InstallMeasuredGlyphWidths(map[string]int{})
+	previous := measuredGlyphWidths.Load()
 
-	assert.Nil(t, measuredGlyphWidths.Load())
-}
-
-//nolint:paralleltest // mutates the process-global measured width overrides
-func TestInstallMeasuredGlyphWidths_ASCIIFastPathUnaffected(t *testing.T) {
-	t.Cleanup(ResetMeasuredGlyphWidths)
-
-	InstallMeasuredGlyphWidths(map[string]int{"a": 9, "\u6f22": 1})
-
-	assert.Equal(t, 5, CellWidth([]byte("hello")), "plain ASCII stays one cell per byte")
-	assert.Equal(t, 1, CellWidth([]byte("a")), "the ASCII fast path ignores rune overrides")
-	assert.Equal(t, 3, CellWidth([]byte("a\u6f22b")))
-}
-
-//nolint:paralleltest // mutates the process-global measured width overrides
-func TestResetMeasuredGlyphWidths(t *testing.T) {
-	t.Cleanup(ResetMeasuredGlyphWidths)
-
-	InstallMeasuredGlyphWidths(map[string]int{"\u6f22": 1})
+	t.Cleanup(func() { measuredGlyphWidths.Store(previous) })
 	ResetMeasuredGlyphWidths()
-
-	assert.Equal(t, 2, CellWidth([]byte("\u6f22")))
-	assert.Nil(t, measuredGlyphWidths.Load())
 }

@@ -20,7 +20,7 @@ Each built-in type auto-infers its build path, activation mechanism, profile pat
 | `homeConfigurations` | [home-manager](https://github.com/nix-community/home-manager) | `activationPackage/activate` |
 | `nixOnDroidConfigurations` | [Nix-on-Droid](https://github.com/nix-community/nix-on-droid) | `activate` script |
 | `packages` | [Arbitrary packages](/guides/packages/) | `nix profile add` (nix profile install under Lix) |
-| `maidConfigurations` | [nix-maid](https://github.com/viperML/nix-maid) | `bin/activate` |
+| `maidConfigurations` | [nix-maid](https://codeberg.org/viperML/nix-maid) | `bin/activate` |
 {/* OUTPUT_TYPES_END */}
 
 Every built-in type is bootstrappable: `nixosConfigurations` via the NixOS bootstrap (kexec, disko, `nixos-install`), the other types via the Nix installer bootstrap, which installs Nix on targets that lack it before Build, Transfer, Secrets, and Activate (see the [Bootstrap guide](/guides/bootstrap/)).
@@ -33,22 +33,22 @@ To get a new output type added as built-in, [open a GitHub issue](https://github
 
 ## Preset Fields
 
-Each type's behavior is data-driven through preset fields. User-overridable fields can be fine-tuned per-installable under `preset:`; type-level fields are intrinsic to the type and always taken from the declaration (or from the built-in preset for built-in types).
+Installables use the built-in preset or the custom preset for their type key. Configure custom presets under `output_types`; installables cannot override preset fields. To choose an activation mode without changing the preset, use the installable's `activation_mode` or a [workflow override](/configuration/reference/#saved-workflow-flags).
 
-| Field | Required | Scope | Purpose |
-|-------|----------|-------|---------|
-| `system_level` | **yes** | type-level | `true`: activation runs with sudo (system-level). `false`: activation runs as the SSH user (user-level) |
-| `bootstrap_mode` | no | type-level | Bootstrap mode: `nix-install` (Nix installer bootstrap), `nixos` (full NixOS bootstrap, requires `system_level: true` and `build_path: config.system.build.toplevel`), or omitted (no bootstrap). Set only under `output_types` declarations |
-| `output_type_attr` | no | user-overridable | Override the flake output attribute used in the attrpath. Defaults to the type key name |
-| `build_path` | no | user-overridable | Attrpath suffix for `nix build` (e.g. `config.system.build.toplevel`) |
-| `activation_path` | no | user-overridable | Script path within the closure to run during activation. Empty means `nix profile add` |
-| `profile_path` | no | user-overridable | Nix profile path for generation tracking. Enables rollback when set. Built-ins: `nixosConfigurations`, `darwinConfigurations`, and `systemConfigs` also run `nix-env --profile --set` before activation; `homeConfigurations` and `nixOnDroidConfigurations` track the profile without setting it; `packages` and `maidConfigurations` set none |
-| `set_profile` | no | user-overridable | Run `nix-env --profile --set` before activation |
-| `activation_supported_modes` | no | user-overridable | List of valid modes (e.g. `["switch", "boot"]`). If set, `activation_default_mode` is required |
-| `activation_non_mutating_modes` | no | user-overridable | Modes that do not mutate the target system; auto rollback is skipped for these (built-in NixOS preset: `["dry-activate"]`) |
-| `activation_profile_skip_modes` | no | user-overridable | Modes that skip `nix-env --profile --set`, so the profile keeps pointing at the current generation (built-in NixOS preset: `["test", "dry-activate"]`) |
-| `activation_default_mode` | no | user-overridable | Default mode used when none is specified per-installable or via CLI |
-| `omit_type_from_attr_path` | no | type-level | Omit the type key from the attrpath (bare name resolution, like `packages`) |
+| Field | Required | Purpose |
+|-------|----------|---------|
+| `system_level` | **yes** | `true`: system-level activation; `false`: user-level activation |
+| `bootstrap_mode` | no | `"nix-install"` for Nix installer bootstrap, `"nixos"` for full NixOS bootstrap, omitted for no bootstrap |
+| `output_type_attr` | no | Override the flake output attribute in the attrpath; defaults to the type key |
+| `build_path` | no | Attrpath suffix for `nix build` (e.g. `"config.system.build.toplevel"`) |
+| `activation_path` | no | Script path within the closure. Empty means `nix profile add` |
+| `profile_path` | no | Nix profile path for generation tracking and rollback |
+| `set_profile` | no | Run `nix-env --profile --set` before activation |
+| `activation_supported_modes` | no | List of valid modes, e.g. `[ "switch" "boot" ]` |
+| `activation_non_mutating_modes` | no | Modes that do not mutate the target system; auto rollback is skipped for these |
+| `activation_profile_skip_modes` | no | Modes that skip setting the profile, keeping the current generation |
+| `activation_default_mode` | no | Mode to use when no installable or workflow override applies |
+| `omit_type_from_attr_path` | no | Omit the type key from the attrpath (bare name resolution, like `packages`) |
 
 Leave `activation_path` empty for package-like outputs installed via `nix profile add` (the built-in `packages` type); set it to a script path for activation-script outputs.
 
@@ -56,25 +56,20 @@ Leave `activation_path` empty for package-like outputs installed via `nix profil
 
 If your flake exposes outputs under a non-standard attribute name, or you need custom activation semantics, declare a type under the top-level `output_types` section:
 
-```yaml
-output_types:
-  myApps:
-    system_level: false            # required: true (root/sudo) or false (user-level)
-    activation_path: bin/activate  # script path in the closure; empty means nix profile add
-    activation_supported_modes: ["apply"]
-    activation_default_mode: apply
+```nix
+{
+  output_types.myApps = {
+    system_level = false;
+    activation_path = "bin/activate";
+    activation_supported_modes = [ "apply" ];
+    activation_default_mode = "apply";
+  };
 
-fleet:
-  flakes:
-    my-infra:
-      installables:
-        myApps:
-          editor:
-            machines:
-              workstation:
+  fleet.flakes.my-infra.installables.myApps.editor.machines.workstation = { };
+}
 ```
 
-The flake must expose the matching output under `myApps.editor` (only bare names under the built-in `packages` type get the `<system>` segment inserted automatically). Every installable under `myApps` inherits the declared preset as defaults.
+The flake must expose the matching output under `myApps.editor`. Every installable under `myApps` uses the declared preset.
 
 ## Validation Rules
 
@@ -82,48 +77,38 @@ The flake must expose the matching output under `myApps.editor` (only bare names
 - `system_level` must be set (validation error if missing).
 - If `activation_supported_modes` is declared, `activation_default_mode` must also be set.
 - `activation_default_mode` must be one of `activation_supported_modes`.
-- `set_profile: true` requires `profile_path` to be set.
-- `bootstrap_mode: nixos` requires `system_level: true` and `build_path: config.system.build.toplevel`. A per-installable `build_path` override is an expert knob and must still resolve to a NixOS system closure: a typo fails at Build, a non-system path fails at nixos-install.
+- `set_profile = true;` requires `profile_path` to be set.
+- `bootstrap_mode = "nixos";` requires `system_level = true;` and `build_path = "config.system.build.toplevel";`.
 - Entries in `activation_non_mutating_modes` and `activation_profile_skip_modes` must be declared in `activation_supported_modes`.
-- Custom types are bootstrappable via `bootstrap_mode` in their `output_types` declaration: `nix-install` for the Nix installer bootstrap, `nixos` for the full NixOS bootstrap (requiring `system_level: true` and `build_path: config.system.build.toplevel`), omitted for no bootstrap. Per-installable `preset:` values are ignored: the type declaration wins.
 
 ## Attrpath Resolution
 
 The top-level attribute of the build attrpath is picked by the first matching rule:
 
-1. `output_type_attr` set: use it. `workstation` with `output_type_attr: nixosConf` builds `#nixosConf.workstation`.
-2. Else `omit_type_from_attr_path: true`: bare name only. `hello` builds `#hello` (nix resolves it under `packages.<system>.<name>`). This is how built-in `packages` works.
+1. `output_type_attr` set: use it. `workstation` with `output_type_attr = "nixosConf";` builds `#nixosConf.workstation`.
+2. Else `omit_type_from_attr_path = true;`: bare name only. `hello` builds `#hello` (Nix resolves it under `packages.<system>.<name>`). This is how built-in `packages` works.
 3. Else (default): type key + name. `alice` under `homeConfigurations` builds `#homeConfigurations.alice`.
 
 `build_path`, if set, is appended: `#nixosConf.workstation.config.system.build.toplevel`. The NixOS bootstrap builds the disko script at `config.system.build.diskoScript` under the same resolved output, so `output_type_attr` and `omit_type_from_attr_path` are honored for it too.
 
 Use `output_type_attr` when your flake exposes NixOS systems under `nixosConf.*` instead of `nixosConfigurations.*`:
 
-```yaml
-output_types:
-  mySystems:
-    system_level: true
-    output_type_attr: nixosConf  # flake exposes systems under nixosConf.*, not mySystems.*
-    build_path: config.system.build.toplevel
-    bootstrap_mode: nixos        # full NixOS bootstrap (kexec, disko, nixos-install)
-    activation_path: bin/switch-to-configuration
-    activation_supported_modes: ["switch", "boot", "test", "dry-activate"]
-    activation_default_mode: switch
-    profile_path: /nix/var/nix/profiles/system
-    set_profile: true
-```
+```nix
+{
+  output_types.mySystems = {
+    system_level = true;
+    output_type_attr = "nixosConf";
+    build_path = "config.system.build.toplevel";
+    bootstrap_mode = "nixos";
+    activation_path = "bin/switch-to-configuration";
+    activation_supported_modes = [ "switch" "boot" "test" "dry-activate" ];
+    activation_non_mutating_modes = [ "dry-activate" ];
+    activation_profile_skip_modes = [ "test" "dry-activate" ];
+    activation_default_mode = "switch";
+    profile_path = "/nix/var/nix/profiles/system";
+    set_profile = true;
+  };
 
-Or set it per-installable via `preset:` to override just one entry while keeping the built-in type:
-
-```yaml
-fleet:
-  flakes:
-    my-infra:
-      installables:
-        nixosConfigurations:
-          workstation:
-            preset:
-              output_type_attr: nixosConf  # this one builds from nixosConf.workstation
-            machines:
-              workstation:
+  fleet.flakes.my-infra.installables.mySystems.workstation.machines.workstation = { };
+}
 ```

@@ -1,7 +1,6 @@
 package transfer
 
 import (
-	"github.com/mihakrumpestar/panix/internal/config/nix"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/workflow/phaseops"
@@ -11,30 +10,18 @@ import (
 type Handler struct{}
 
 func (Handler) ShouldSkip(fleetLeaf *fleet.FleetLeaf) bool {
-	// BuildModeRemote + single machine: closure is already on the target
-	if fleetLeaf.Installable.Nix.BuildMode == nix.BuildModeRemote {
-		machineCount := 0
-		for range fleetLeaf.Installable.Machines.Pairs() {
-			machineCount++
-		}
+	built := fleetLeaf.Installable.MetaBuild
 
-		if machineCount <= 1 {
-			return true
-		}
-	}
-
-	// Local machine: no transfer needed
-	return fleetLeaf.Machine.SSH.IsLocal()
+	return built != nil && phaseops.CanSkipClosureCopy(fleetLeaf, *built, true)
 }
 
 func (Handler) RunPhase(exc *executioner.Executioner, fleetLeaf *fleet.FleetLeaf) error {
 	// MetaBuild is produced by the Build phase; transfer without build
 	// (e.g. --skip-phases=build) has no closure to copy.
-	if fleetLeaf.Installable.MetaBuild == nil {
+	built := fleetLeaf.Installable.MetaBuild
+	if built == nil || built.Closure == "" {
 		return errors.New("transfer requires the build phase to have produced a closure")
 	}
 
-	systemClosure := fleetLeaf.Installable.MetaBuild.Closure
-
-	return errors.Wrap(phaseops.CopyClosure(exc, fleetLeaf, []string{systemClosure}, true), "transfer failed")
+	return errors.Wrap(phaseops.CopyClosure(exc, fleetLeaf, *built, true), "transfer failed")
 }

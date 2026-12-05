@@ -31,7 +31,7 @@ func CellWidth(data []byte) int {
 			width = 0
 			pos++
 		default:
-			size, glyphWidth, _ := scanGlyph(data, pos)
+			size, glyphWidth := scanGlyph(data, pos)
 			width += glyphWidth
 			pos += size
 		}
@@ -44,27 +44,25 @@ func CellWidth(data []byte) int {
 	return maxWidth
 }
 
-// scanGlyph returns the byte length, cell width and whether a terminal-measured
-// sequence matched for the glyph at pos. The measured sequence check runs before
-// the ASCII fast path, so ASCII-start sequences (such as keycap emoji) override
-// their per-rune width. Measured sequence widths always win over rune widths.
-func scanGlyph(data []byte, pos int) (int, int, bool) {
+// scanGlyph returns the byte length and cell width of the glyph at pos.
+// Measured sequences take priority over per-rune widths, including for ASCII.
+func scanGlyph(data []byte, pos int) (int, int) {
 	if seqWidth, seqSize, ok := matchMeasuredSequence(data, pos); ok {
-		return seqSize, seqWidth, true
+		return seqSize, seqWidth
 	}
 
 	char := data[pos]
 	if char >= 0x20 && char < 0x7F {
-		return 1, 1, false
+		return 1, 1
 	}
 
 	if char < 0x80 { //nolint:mnd // control byte, zero cells
-		return 1, 0, false
+		return 1, 0
 	}
 
 	r, size := utf8.DecodeRune(data[pos:])
 
-	return size, runeWidth(r), false
+	return size, runeWidth(r)
 }
 
 // matchMeasuredSequence returns the width and byte length of a measured glyph
@@ -86,7 +84,7 @@ func matchMeasuredSequence(data []byte, pos int) (int, int, bool) {
 //   - OSC sequences: \x1b]...<BEL> or \x1b]...\x1b\\
 //   - Bare ESC sequences: \x1b<0x40-0x5F> (2-byte C1 codes like \x1b[)
 //
-//nolint:cyclop,mnd
+//nolint:mnd
 func SkipANSI(line []byte, pos int) int {
 	if pos >= len(line) || line[pos] != '\x1b' {
 		return pos
@@ -102,40 +100,11 @@ func SkipANSI(line []byte, pos int) int {
 
 	switch {
 	case next == '[':
-		// CSI: ESC [ <param bytes 0x30-0x3F> <intermediate bytes 0x20-0x2F>
-		// <final byte 0x40-0x7E>
-		pos++
+		end, _ := scanCSIEnd(line, pos+1)
 
-		for pos < len(line) && line[pos] >= 0x20 && line[pos] <= 0x3F {
-			pos++
-		}
-
-		for pos < len(line) && line[pos] >= 0x20 && line[pos] <= 0x2F {
-			pos++
-		}
-
-		if pos < len(line) && line[pos] >= 0x40 && line[pos] <= 0x7E {
-			pos++
-		}
+		return end
 	case next == ']':
-		// OSC: ESC ] ... <BEL (0x07)> or <ST (ESC \)>
-		pos++
-
-		for pos < len(line) {
-			if line[pos] == 0x07 {
-				pos++
-
-				break
-			}
-
-			if line[pos] == '\x1b' && pos+1 < len(line) && line[pos+1] == '\\' {
-				pos += 2
-
-				break
-			}
-
-			pos++
-		}
+		return scanStringSequence(line, pos+1, true)
 	case next >= 0x40 && next <= 0x5F:
 		// 2-byte C1 escape code (e.g. ESC [ is CSI, ESC ] is OSC,
 		// but we handle those above; this catches ESC O, ESC P, etc.)

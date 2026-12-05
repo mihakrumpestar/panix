@@ -47,7 +47,7 @@ type qemuVM struct {
 // nix-less VM runs netAirGapped so its scenario is enforced at the QEMU
 // level; VMs that bake images or substitute closures need netOpen.
 func userNetdev(hostFwdPort int, restrictNet netRestrict) string {
-	netdev := fmt.Sprintf("user,id=net0,hostfwd=tcp::%d-:22", hostFwdPort)
+	netdev := fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22", hostFwdPort)
 
 	if restrictNet == netAirGapped {
 		netdev += ",restrict=on"
@@ -60,38 +60,37 @@ func startQEMU(logName string, hostFwdPort int, restrictNet netRestrict, extraAr
 	consolePath := filepath.Join(logDirPath, logName+"-"+consoleLogName)
 	fifoPath := filepath.Join(logDirPath, logName+"-serial.fifo")
 
-	_ = os.Remove(fifoPath)
-
 	err := syscall.Mkfifo(fifoPath, filePerm)
 	if err != nil {
 		return nil, errors.Wrap(err, "create FIFO")
 	}
 
-	_, cancel, consoleFile, err := startConsoleLogger(fifoPath, consolePath)
+	guest := &qemuVM{fifoPath: fifoPath}
+
+	consoleFile, err := os.Create(consolePath) //nolint:gosec
 	if err != nil {
+		guest.kill()
+
+		return nil, errors.Wrap(err, "create console log")
+	}
+
+	guest.cmd, err = startQEMUProcess(
+		"start QEMU "+logName, hostFwdPort, restrictNet, fifoPath,
+		[]string{"-smp", vmCPUs, "-m", vmMemory}, extraArgs...,
+	)
+	if err != nil {
+		guest.kill()
+		closeWithoutErrCheck(consoleFile)
+
 		return nil, err
 	}
 
-	args := buildQEMUArgs(hostFwdPort, restrictNet, fifoPath, extraArgs...)
-	cmd := exec.CommandContext(context.Background(), "qemu-system-x86_64", args...) //nolint:gosec
+	guest.cancelRead = startConsoleLogger(fifoPath, consoleFile)
 
-	err = cmd.Start()
-	if err != nil {
-		cancel()
-		closeWithoutErrCheck(consoleFile)
-
-		return nil, errors.Wrapf(err, "start QEMU %s", logName)
-	}
-
-	return &qemuVM{cmd: cmd, fifoPath: fifoPath, cancelRead: cancel}, nil
+	return guest, nil
 }
 
-func startConsoleLogger(fifoPath, consolePath string) (context.Context, context.CancelFunc, *os.File, error) {
-	consoleFile, err := os.Create(consolePath) //nolint:gosec
-	if err != nil {
-		return nil, nil, nil, errors.Wrap(err, "create console log")
-	}
-
+func startConsoleLogger(fifoPath string, consoleFile *os.File) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	go func() {
@@ -122,35 +121,60 @@ func startConsoleLogger(fifoPath, consolePath string) (context.Context, context.
 		}
 	}()
 
-	return ctx, cancel, consoleFile, nil
+	return cancel
 }
 
-func buildQEMUArgs(hostFwdPort int, restrictNet netRestrict, fifoPath string, extraArgs ...string) []string {
-	args := []string{
-		"-enable-kvm", "-cpu", "host",
-		"-smp", vmCPUs, "-m", vmMemory,
+func startQEMUProcess(
+	startLabel string, hostFwdPort int, restrictNet netRestrict, serialPath string, machineArgs []string, mediaArgs ...string,
+) (*exec.Cmd, error) {
+	args := append([]string{"-enable-kvm", "-cpu", "host"}, machineArgs...)
+	args = append(args,
 		"-netdev", userNetdev(hostFwdPort, restrictNet),
 		"-device", "virtio-net-pci,netdev=net0",
-		"-serial", "file:" + fifoPath,
+		"-serial", "file:"+serialPath,
 		"-nographic", "-display", "none",
+	)
+	args = append(args, mediaArgs...)
+
+	cmd := exec.CommandContext(context.Background(), "qemu-system-x86_64", args...) //nolint:gosec
+
+	err := cmd.Start()
+	if err != nil {
+		return nil, errors.Wrap(err, startLabel)
 	}
 
-	return append(args, extraArgs...)
+	return cmd, nil
+}
+
+func (media guestMedia) qemuArgs(driveOptions string) []string {
+	return []string{
+		"-drive", "file=" + media.disk + ",format=qcow2,if=virtio" + driveOptions,
+		"-cdrom", media.cdrom,
+	}
+}
+
+// killAndReap is for owned children without a separate waiter.
+func killAndReap(cmd *exec.Cmd) {
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
 }
 
 func (vm *qemuVM) kill() {
-	if vm == nil || vm.cmd == nil || vm.cmd.Process == nil {
+	if vm == nil {
 		return
 	}
 
-	_ = vm.cmd.Process.Kill()
-	_ = vm.cmd.Wait()
+	killAndReap(vm.cmd)
 
 	if vm.cancelRead != nil {
 		vm.cancelRead()
 	}
 
-	_ = os.Remove(vm.fifoPath)
+	if vm.fifoPath != "" {
+		_ = os.Remove(vm.fifoPath)
+	}
 }
 
 func createDisk(name string, args ...string) (string, error) {
@@ -229,22 +253,18 @@ func bakeDebianWithSeed(bakedPath, seedAttr, hostname string) (string, error) {
 // bake VM needs outbound access (cloud-init installs packages, the withNix
 // bake downloads the installer), so it runs netOpen.
 func runBakeVM(bakedPath, seedPath, hostname string) error {
-	consolePath := filepath.Join(logDirPath, hostname+"-console.log")
-	cmd := exec.CommandContext(context.Background(), "qemu-system-x86_64", //nolint:gosec
-		"-enable-kvm", "-cpu", "host", "-m", bakeVMMemory,
-		"-netdev", userNetdev(bakeVMPort, netOpen),
-		"-device", "virtio-net-pci,netdev=net0",
-		"-serial", "file:"+consolePath,
-		"-display", "none", "-nographic",
-		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio", bakedPath),
-		"-cdrom", seedPath,
-	)
+	consolePath := filepath.Join(logDirPath, hostname+"-"+consoleLogName)
+	media := guestMedia{disk: bakedPath, cdrom: seedPath}
 
-	err := cmd.Start()
+	cmd, err := startQEMUProcess("start bake VM", bakeVMPort, netOpen, consolePath, []string{"-m", bakeVMMemory}, media.qemuArgs("")...)
 	if err != nil {
-		return errors.Wrap(err, "start bake VM")
+		return err
 	}
 
+	return waitForBakeVM(cmd, bakeTimeout)
+}
+
+func waitForBakeVM(cmd *exec.Cmd, timeout time.Duration) error {
 	done := make(chan error, 1)
 
 	go func() { done <- cmd.Wait() }()
@@ -252,9 +272,10 @@ func runBakeVM(bakedPath, seedPath, hostname string) error {
 	select {
 	case waitErr := <-done:
 		return errors.Wrap(waitErr, "bake VM exited with error")
-	case <-time.After(bakeTimeout):
+	case <-time.After(timeout):
 		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+
+		<-done
 
 		return errBakeTimeout
 	}

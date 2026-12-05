@@ -5,7 +5,7 @@ import "github.com/mihakrumpestar/panix/pkg/tui/style"
 // Default border drawing preset names per widget region: the fallback the derived
 // ThemeBorder *Glyphs fields use for unset or unknown region names, matching the
 // built-in widget defaults. These are derivation behavior, not theme data: the
-// default theme itself lives in the embedded builtin/panix.yml.
+// default theme itself lives in the embedded builtin/panix.json.
 const (
 	defaultBorderTable        = "sharp"
 	defaultBorderOverlay      = "sharp"
@@ -14,8 +14,8 @@ const (
 )
 
 // derive fills every render-ready field of the theme from its serializable fields
-// and returns it. It is the single derivation pass: applied after every YAML
-// decode, at the end of Merge and at the end of clone, so derived values are never
+// and returns it. It is the single derivation pass: applied after decoding,
+// at the end of Merge and at the end of clone, so derived values are never
 // stale.
 func (t Theme) derive() Theme {
 	t.Header.Title = t.Header.Title.derive()

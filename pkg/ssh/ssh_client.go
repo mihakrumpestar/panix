@@ -25,14 +25,14 @@ const (
 //nolint:lll,recvcheck
 type SSHClient struct {
 	// Machine key is ssh alias if hostname is not set
-	Hostname                 string         `yaml:"hostname,omitempty" json:"hostname,omitempty" desc:"SSH hostname or IP address" validate:"omitempty,hostname_rfc1123"`
-	Port                     uint16         `yaml:"port,omitempty" json:"port,omitempty" desc:"SSH port number" default:"22" validate:"omitempty,port"`
-	Username                 string         `yaml:"username,omitempty" json:"username,omitempty" desc:"SSH username" default:"root"`
-	IdentityFile             string         `yaml:"identity_file,omitempty" json:"identity_file,omitempty" validate:"omitempty,filepath" desc:"Path to SSH private key"`
-	DisableStrictKeyChecking bool           `yaml:"disable_strict_key_checking,omitempty" json:"disable_strict_key_checking,omitempty" desc:"Disable strict host key checking (default: false)"`
-	DisableAutoAddHostKey    bool           `yaml:"disable_auto_add_host_key,omitempty" json:"disable_auto_add_host_key,omitempty" desc:"Disable automatically adding host key to known_hosts on first connection (default: false)"`
-	KnownHostsFile           KnownHostsFile `yaml:"known_hosts_file,omitempty" json:"known_hosts_file,omitempty" validate:"omitempty,filepath" desc:"Path to known_hosts file for SSH host key verification (default: user's ~/.ssh/known_hosts, bootstrap SSH uses a temporary file)"`
-	ExtraFlags               []string       `yaml:"extra_flags,omitempty" json:"extra_flags,omitempty" desc:"Extra flags passed to ssh (e.g. '-o', 'StrictHostKeyChecking=yes')"`
+	Hostname                 string         `json:"hostname,omitempty" desc:"SSH hostname or IP address" validate:"omitempty,hostname_rfc1123"`
+	Port                     uint16         `json:"port,omitempty" desc:"SSH port number" default:"22" validate:"omitempty,port"`
+	Username                 string         `json:"username,omitempty" desc:"SSH username" default:"root"`
+	IdentityFile             string         `json:"identity_file,omitempty" validate:"omitempty,filepath" desc:"Path to SSH private key"`
+	DisableStrictKeyChecking bool           `json:"disable_strict_key_checking,omitempty" desc:"Disable strict host key checking (default: false)"`
+	DisableAutoAddHostKey    bool           `json:"disable_auto_add_host_key,omitempty" desc:"Disable automatically adding host key to known_hosts on first connection (default: false)"`
+	KnownHostsFile           KnownHostsFile `json:"known_hosts_file,omitempty" validate:"omitempty,filepath" desc:"Path to known_hosts file for SSH host key verification (default: user's ~/.ssh/known_hosts, bootstrap SSH uses a temporary file)"`
+	ExtraFlags               []string       `json:"extra_flags,omitempty" desc:"Extra flags passed to ssh (e.g. '-o', 'StrictHostKeyChecking=yes')"`
 
 	isLocal         bool
 	hostnameIsAlias bool
@@ -113,42 +113,13 @@ func (sC *SSHClient) MaybeSSHCommandArguments() []string {
 		}
 	}
 
-	// OpenSSH honours the first value for an option, so user flags must come
-	// before panix's own -o options to let users tighten them.
-	sshArgs = append(sshArgs, sC.ExtraFlags...)
-
-	if !sC.hostnameIsAlias && sC.IdentityFile != "" {
-		sshArgs = append(sshArgs, "-o", "IdentitiesOnly=yes")
-	}
-
-	sshArgs = append(sshArgs, sC.controlMasterArgs()...)
-	sshArgs = append(sshArgs, sC.hostKeySSHArgs()...)
-
-	return sshArgs
+	return sC.appendSSHOptions(sshArgs)
 }
 
 // MaybeNixSSHOpts returns NIX_SSHOPTS environment variable entries for nix commands.
-// Only includes host key verification settings and extra flags; identity files, ports,
-// and usernames are handled via nix store URL params (NixStoreURL) or SSH config.
+// Identity files, ports, and usernames are handled via NixStoreURL or SSH config.
 func (sC SSHClient) MaybeNixSSHOpts() []string {
-	var sshArgs []string
-
-	// OpenSSH honours the first value for an option, so user flags must come
-	// before panix's own -o options to let users tighten them.
-	sshArgs = append(sshArgs, sC.ExtraFlags...)
-
-	if !sC.hostnameIsAlias && sC.IdentityFile != "" {
-		sshArgs = append(sshArgs, "-o", "IdentitiesOnly=yes")
-	}
-
-	sshArgs = append(sshArgs, sC.controlMasterArgs()...)
-	sshArgs = append(sshArgs, sC.hostKeySSHArgs()...)
-
-	if len(sshArgs) == 0 {
-		return []string{"NIX_SSHOPTS="}
-	}
-
-	return []string{"NIX_SSHOPTS=" + strings.Join(sshArgs, " ")}
+	return []string{"NIX_SSHOPTS=" + strings.Join(sC.appendSSHOptions(nil), " ")}
 }
 
 // NixStoreURL returns a nix store URL for this SSH client.
@@ -203,6 +174,20 @@ func (sC SSHClient) NixStoreURLWithParams(params ...string) string {
 	return url + strings.Join(parts, "")
 }
 
+func (sC SSHClient) appendSSHOptions(sshArgs []string) []string {
+	// OpenSSH honours the first value for an option, so user flags must come
+	// before panix's own -o options to let users tighten them.
+	sshArgs = append(sshArgs, sC.ExtraFlags...)
+
+	if !sC.hostnameIsAlias && sC.IdentityFile != "" {
+		sshArgs = append(sshArgs, "-o", "IdentitiesOnly=yes")
+	}
+
+	sshArgs = append(sshArgs, sC.controlMasterArgs()...)
+
+	return append(sshArgs, sC.hostKeySSHArgs()...)
+}
+
 // resolveHostname sets the hostname from machineName. If all minimal SSH config fields are
 // unset (indicating SSH config alias usage), machineName becomes the alias and hostnameIsAlias
 // is set. Otherwise, machineName is used as the hostname directly.
@@ -229,17 +214,17 @@ func (sC *SSHClient) applyDefaults() {
 
 // hostKeySSHArgs returns SSH arguments for host key verification settings.
 func (sC SSHClient) hostKeySSHArgs() []string {
+	if sC.DisableStrictKeyChecking {
+		return []string{"-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no"}
+	}
+
 	var sshArgs []string
 
-	switch {
-	case sC.DisableStrictKeyChecking:
-		sshArgs = append(sshArgs, "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no")
-	case sC.KnownHostsFile != "":
+	if sC.KnownHostsFile != "" {
 		sshArgs = append(sshArgs, "-o", "UserKnownHostsFile="+string(sC.KnownHostsFile))
-		if !sC.DisableAutoAddHostKey {
-			sshArgs = append(sshArgs, "-o", "StrictHostKeyChecking=accept-new")
-		}
-	case !sC.DisableAutoAddHostKey:
+	}
+
+	if !sC.DisableAutoAddHostKey {
 		sshArgs = append(sshArgs, "-o", "StrictHostKeyChecking=accept-new")
 	}
 

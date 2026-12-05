@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/mihakrumpestar/panix/internal/config"
-	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/logger"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/logs/stats"
@@ -43,7 +42,7 @@ func NewHeadless(ctx context.Context, conf *config.Config) error {
 
 	if interval := conf.Flags.Logging.ProgressInterval; interval != nil && *interval > 0 {
 		progress.Go(func() {
-			logWorkflowProgress(ctx, conf, workflowI.Done(), *interval)
+			logWorkflowProgress(ctx, conf, workflowI.Done(), interval.Duration())
 		})
 	}
 
@@ -97,13 +96,14 @@ type machineProgress struct {
 func logProgressState(conf *config.Config) {
 	conf.Fleet.Recalculate(conf.Phases)
 
-	states := make([]machineProgress, 0)
+	rows := conf.Fleet.CacheMachineInfos
+	states := make([]machineProgress, 0, len(rows))
 	// Machines using the same build get the same snapshot of its output.
 	tails := make(map[*command.CommandLog][]string)
 
-	for machineIndex, fleetLeaf := range conf.Fleet.AllMachines() {
-		mach := fleetLeaf.Machine
-		state := mach.State.Load()
+	for i := range rows {
+		row := &rows[i]
+		state := &row.State
 
 		status := string(state.Status)
 		if status == "" {
@@ -111,25 +111,22 @@ func logProgressState(conf *config.Config) {
 		}
 
 		entry := machineProgress{
-			Xpath:     mach.Xpath,
+			Xpath:     row.Xpath,
 			Status:    status,
 			Phase:     string(state.Phase),
-			Duration:  Duration(mach.Logs.TAS.DurationCache),
+			Duration:  Duration(row.Duration),
 			StatusMsg: state.StatusMsg.String(),
 		}
 
 		// Keep secret transfers status-only.
-		if state.Status == stats.Running && state.Phase != phase.Secrets {
-			cmd := runningProgressCommand(conf.Fleet, machineIndex, state.Phase)
-			if cmd != nil {
-				tail, ok := tails[cmd]
-				if !ok {
-					tail = progressOutputTail(cmd)
-					tails[cmd] = tail
-				}
-
-				entry.OutputTail = tail
+		if cmd := row.LastCommand; state.Status == stats.Running && state.Phase != phase.Secrets && progressCommandRunning(cmd) {
+			tail, ok := tails[cmd]
+			if !ok {
+				tail = progressOutputTail(cmd)
+				tails[cmd] = tail
 			}
+
+			entry.OutputTail = tail
 		}
 
 		states = append(states, entry)
@@ -141,23 +138,14 @@ func logProgressState(conf *config.Config) {
 		Msg("workflow progress")
 }
 
-func runningProgressCommand(fleetI *fleet.Fleet, machineIndex int, currentPhase phase.Phase) *command.CommandLog {
-	phaseLog, ok := fleetI.GetMachineLastPhaseLog(machineIndex)
-	if !ok || phaseLog.Key != currentPhase {
-		return nil
-	}
-
-	cmd, ok := phaseLog.Value.CommandLogs.Last()
-	if !ok {
-		return nil
+func progressCommandRunning(cmd *command.CommandLog) bool {
+	if cmd == nil {
+		return false
 	}
 
 	timing := cmd.TimeAndState.Load()
-	if !timing.HasStarted() || timing.IsFinished() {
-		return nil
-	}
 
-	return cmd
+	return timing.HasStarted() && !timing.IsFinished()
 }
 
 func progressOutputTail(cmd *command.CommandLog) []string {
@@ -193,19 +181,21 @@ func logFinalState(conf *config.Config) {
 	conf.Fleet.Recalculate(conf.Phases) // Needed, since this is generally only done in TUI
 
 	anyFailed := false
-	states := make([]MachineState, 0)
+	rows := conf.Fleet.CacheMachineInfos
+	states := make([]MachineState, 0, len(rows))
 
-	for _, fleetLeaf := range conf.Fleet.AllMachines() {
-		machineState := fleetLeaf.Machine.State.Load()
+	for i := range rows {
+		row := &rows[i]
+		machineState := &row.State
 
 		entry := MachineState{
-			Xpath:    fleetLeaf.Machine.Xpath,
+			Xpath:    row.Xpath,
 			Status:   string(machineState.Status),
 			Phase:    string(machineState.Phase),
-			Duration: Duration(fleetLeaf.Machine.Logs.TAS.DurationCache),
+			Duration: Duration(row.Duration),
 		}
 
-		if machineState.Status == "failed" {
+		if machineState.Status == stats.Failed {
 			anyFailed = true
 
 			if machineState.Error != nil {

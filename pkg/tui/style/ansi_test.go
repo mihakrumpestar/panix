@@ -35,28 +35,27 @@ func TestAnsiStyle_Equivalence(t *testing.T) {
 				sty = sty.Bold(true)
 			}
 
-			ansi := newANSIStyle(sty)
-
 			for _, input := range tests {
 				expected := lgSty.Render(input)
-				inputBytes := bytesFromLines(strings.Split(input, "\n"))
+				src := testTextBuf(input)
 
 				buf := buffer.NewLinesBuf()
-				ansi.render(buf, inputBytes)
-				got := buf.Lines()
+				sty.RenderIntoBuf(buf, src)
+				got := buffer.LinesBufToStringForTests(buf)
 
 				expectedVisible := string(StripANSI([]byte(expected)))
-				gotVisible := string(StripANSI(bytesToSingleByte(got)))
+				gotVisible := string(StripANSI([]byte(got)))
 
 				assert.Equal(t, expectedVisible, gotVisible,
 					"Visible content mismatch for %q (color=%s bold=%v)", input, color, bold)
 
 				if input != "" {
-					assert.Contains(t, string(bytesToSingleByte(got)), "\x1b[",
+					assert.Contains(t, got, "\x1b[",
 						"Missing ANSI sequences for %q (color=%s bold=%v)", input, color, bold)
 				}
 
 				buf.Release()
+				src.Release()
 			}
 		}
 	}
@@ -66,44 +65,20 @@ func TestAnsiStyle_EmptyString(t *testing.T) {
 	t.Parallel()
 
 	sty := NewStyle().Foreground(Color("#F1FA8C"))
-	ansi := newANSIStyle(sty)
 
 	buf := buffer.NewLinesBuf()
-	ansi.render(buf, nil)
+	sty.RenderIntoBuf(buf, nil)
 
 	assert.Equal(t, 0, buf.Len())
 
 	buf.Release()
 }
 
-func bytesFromLines(lines []string) [][]byte {
-	out := make([][]byte, len(lines))
-	for i, l := range lines {
-		out[i] = []byte(l)
+func testTextBuf(text string) *buffer.LinesBuf {
+	out := buffer.NewLinesBuf()
+	for line := range strings.SplitSeq(text, "\n") {
+		out.WriteString(line)
 	}
 
 	return out
-}
-
-func bytesToSingleByte(lines [][]byte) []byte {
-	if len(lines) == 0 {
-		return nil
-	}
-
-	size := 0
-	for _, l := range lines {
-		size += len(l) + 1
-	}
-
-	buf := make([]byte, 0, size)
-
-	for i, l := range lines {
-		if i > 0 {
-			buf = append(buf, '\n')
-		}
-
-		buf = append(buf, l...)
-	}
-
-	return buf
 }

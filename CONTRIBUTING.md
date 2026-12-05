@@ -19,7 +19,15 @@ task
 
 Code has to pass `task ci` checks, if larger or critical sections were changed, then also `task go:test:e2e`.
 
-After changing CLI flags or config structs, run `task generate` and commit the regenerated `gen/` artifacts (schema, badges) and the synced docs blocks; CI's clean-tree check fails when they diverge.
+Deployment options are defined in [nix/config/schema.nix](nix/config/schema.nix). The flake derives `lib.options` and the options reference from it. After checking the whole project, [the Nix evaluator](nix/config/eval.nix) selects targets and fills unset lists from the [stock command catalog](nix/config/command-defaults.json). Go resolves SSH and other runtime values and checks the selected deployment. Preserve the snapshot JSON format when changing the Go types. The [config contract test](internal/config/project_contract_test.go) runs the Nix schema fixture through Go; cover new settings with a non-default value so the test can catch one that's accepted but ignored.
+
+Go builds embed the Nix schema and `flake.lock`, not nixpkgs itself. The Nix package links a store path into the binary so its [runtime closure](https://nix.dev/manual/nix/2.35/store/building#scanning-for-references) includes only the pinned library and its license from nixpkgs.
+
+Plain `go build` and `go run` need no generation step. The devenv shells with Go or E2E tools provision the locked Nix library if it is missing, including in CI. `task update` also provisions it after changing the lock. Panix and `task nix:check-config` use the cached library without fetching it.
+
+`task update` also records the latest stable Determinate Nix installer release and its published SHA-256 hashes for the E2E fixture. Builds use that recorded release so the guest can install from the transferred binary without network access.
+
+After changing CLI flags, the [init example](examples/panix.demo.nix), output types, or built-in themes, run `task generate` and include the regenerated `gen/` artifacts and synced docs blocks. CI's clean-tree check fails when they diverge.
 
 Large docs assets (demo gif) are not committed to git; `task docs:assets` fetches them into `docs/public/` (run automatically by `docs:dev`/`docs:build`).
 

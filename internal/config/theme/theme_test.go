@@ -5,14 +5,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goccy/go-yaml"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// clearDerived returns a copy of v with every yaml:"-" (derived) field zeroed, so
+// clearDerived returns a copy of v with every derived field zeroed, so
 // the serializable projection can be compared to a struct literal.
 func clearDerived[T any](v T) T {
 	clearDerivedValue(reflect.ValueOf(&v).Elem())
@@ -25,7 +23,7 @@ func clearDerivedValue(value reflect.Value) {
 	case reflect.Struct:
 		typ := value.Type()
 		for index := range value.NumField() {
-			if typ.Field(index).Tag.Get("yaml") == "-" {
+			if isDerived(typ.Field(index)) {
 				value.Field(index).SetZero()
 
 				continue
@@ -219,21 +217,6 @@ func TestBuildFramesAreFreshBytes(t *testing.T) {
 	built[0][0] = 'x'
 
 	assert.Equal(t, "⣾", frames[0], "built frames must not alias the theme strings")
-}
-
-func TestThemeYAMLRoundTrip(t *testing.T) {
-	t.Parallel()
-
-	theme := defaultTheme()
-
-	encoded, err := yaml.Marshal(theme)
-	require.NoError(t, err)
-
-	var decoded Theme
-
-	require.NoError(t, yamlx.Decode(encoded, &decoded))
-	decoded = decoded.derive()
-	assert.Equal(t, theme, decoded, "defaultTheme must survive a YAML round-trip unchanged")
 }
 
 // legacyResolvedTheme is the golden copy of the historical hard-coded DefaultTheme,

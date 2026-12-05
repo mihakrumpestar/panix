@@ -145,7 +145,9 @@ func (s *StatsTable) buildRows() [][][]byte {
 
 	marker := s.rowMarker
 
-	for idx, machineInfo := range machineInfos {
+	for idx := range machineInfos {
+		machineInfo := &machineInfos[idx]
+
 		flakeDisplay := marker
 		if !bytes.Equal(machineInfo.FlakeName.Bytes(), prevFlakeName) {
 			flakeDisplay = machineInfo.FlakeName.Bytes()
@@ -174,12 +176,12 @@ func (s *StatsTable) buildRows() [][][]byte {
 			outputTypeDisplay,
 			outputNameDisplay,
 			machineInfo.MachineName.Bytes(),
-			machineInfo.Architecture.Bytes(),
-			s.statusText(machineInfo.State.Status, machineInfo.StatusMsgBytes.Bytes()),
+			machineInfo.MetaInspect.Architecture.Bytes(),
+			s.statusText(machineInfo.State.Status, machineInfo.State.StatusMsg.Bytes()),
 			getGeneration(machineInfo),
-			machineInfo.Date.Bytes(),
-			machineInfo.OSVersion.Bytes(),
-			machineInfo.Kernel.Bytes(),
+			machineInfo.MetaInspect.Date.Bytes(),
+			machineInfo.MetaInspect.OSVersion.Bytes(),
+			machineInfo.MetaInspect.Kernel.Bytes(),
 		}
 	}
 
@@ -212,7 +214,7 @@ func (s *StatsTable) statusText(status stats.StatsState, statusMsg []byte) []byt
 	}
 }
 
-func getGeneration(machineInfo fleet.MachineInfo) []byte {
+func getGeneration(machineInfo *fleet.MachineInfo) []byte {
 	if machineInfo.MetaInspect.Generations == nil {
 		return nil
 	}

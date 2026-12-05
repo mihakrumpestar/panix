@@ -2,8 +2,8 @@ package commands_workflow
 
 import (
 	"context"
-	"os"
 
+	"github.com/alecthomas/kong"
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/phase"
@@ -11,8 +11,8 @@ import (
 	"github.com/pkg/errors"
 )
 
-func runWorkflow(cmd any, f flags.Flags, commandPhases []phase.Phase, prepare func(*config.Config) error) error {
-	conf, err := config.LoadConfig(f, flags.ExplicitMask(os.Args[1:], cmd))
+func runWorkflow(ctx *kong.Context, commandPhases []phase.Phase, prepare func(*config.Config) error) error {
+	conf, err := config.LoadConfig(flags.NewArgs(ctx), false)
 	if err != nil {
 		return errors.Wrap(err, "failed to load config")
 	}
@@ -24,7 +24,7 @@ func runWorkflow(cmd any, f flags.Flags, commandPhases []phase.Phase, prepare fu
 		}
 	}
 
-	conf.Phases, err = phase.ValidatePhases(commandPhases, conf.Flags.SkipPhases)
+	conf.Phases, err = phase.ApplySkips(commandPhases, conf.Flags.SkipPhases)
 	if err != nil {
 		return errors.Wrap(err, "invalid phases")
 	}

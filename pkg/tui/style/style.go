@@ -172,18 +172,12 @@ func (s Style) Border(b Border, sides ...bool) Style {
 	s.border = b
 	s.hasBorder = true
 
-	switch len(sides) {
-	case 0:
-		s.borderTop = true
-		s.borderRight = true
-		s.borderBottom = true
-		s.borderLeft = true
-	case 4: //nolint:mnd
+	if len(sides) == 4 { //nolint:mnd // four sides in clockwise order
 		s.borderTop = sides[0]
 		s.borderRight = sides[1]
 		s.borderBottom = sides[2]
 		s.borderLeft = sides[3]
-	default:
+	} else {
 		s.borderTop = true
 		s.borderRight = true
 		s.borderBottom = true
@@ -255,17 +249,10 @@ func (s Style) GetBorder() (Border, BorderSides) {
 // GetWidth returns the explicit width set on the style, or 0 if none.
 func (s Style) GetWidth() int { return s.width }
 
-// TruncateToWidth truncates str to at most maxW cells, preserving ANSI escape
-// sequences. When ellipsis is true and truncation happens, ".." replaces the
-// last 2 cells. Exported for zero-allocation cell rendering.
-func TruncateToWidth(str []byte, maxW int, ellipsis bool) []byte {
-	return truncateToWidth(str, maxW, ellipsis)
-}
-
 // Bytes returns the ANSI escape sequence for this style's color/bold
 // attributes, without applying any layout.
 func (s Style) Bytes() []byte {
-	buf := s.stylePrefix()
+	buf := s.prefix
 
 	if len(buf) > 0 {
 		buf = append(buf, ansiReset...)
@@ -277,87 +264,90 @@ func (s Style) Bytes() []byte {
 // RenderIntoBuf renders content through the full style pipeline into dst. The
 // color-only path avoids a [][]byte allocation; call Reset on dst to overwrite.
 func (s Style) RenderIntoBuf(dst *buffer.LinesBuf, content *buffer.LinesBuf) {
-	if content == nil || content.Len() == 0 {
-		if !s.hasBorder && s.padTop == 0 && s.padBottom == 0 && s.width == 0 {
-			return
-		}
+	if content.Len() == 0 && !s.hasBorder && s.padTop == 0 && s.padBottom == 0 && s.width == 0 {
+		return
 	}
 
-	if !s.hasLayoutProperties() {
-		s.renderColorOnlyIntoBuf(dst, content)
+	if s.hasLayoutProperties() {
+		s.writeLayout(dst, content.Lines())
 
 		return
 	}
 
-	// Layout requires [][]byte; build a temporary view.
-	lines := content.Lines()
-	result := s.applyLayout(lines)
-	s.renderColorOnlyInto(dst, result)
+	if len(s.prefix) == 0 {
+		for i := range content.Len() {
+			dst.WriteLine1(content.Line(i))
+		}
+
+		return
+	}
+
+	for i := range content.Len() {
+		writeStyledRow(dst, content.Line(i), s.prefix, false)
+	}
 }
 
 // RenderLine renders a single line through the full style pipeline
 // (padding, alignment, borders, color) and returns the first result line.
 // For the common color-only case, avoids the [][]byte allocation.
 func (s Style) RenderLine(line []byte) []byte {
-	if !s.hasLayoutProperties() {
-		if s.fgPrefix == nil && s.bgPrefix == nil && !s.bold && !s.faint {
-			return line
+	if s.hasLayoutProperties() {
+		lines := s.applyLayout([][]byte{line})
+		if len(lines) == 0 {
+			return nil
 		}
 
-		prefix := s.stylePrefix()
-		reset := ansiReset
-
-		if !bytes.Contains(line, reset) {
-			buf := make([]byte, 0, len(prefix)+len(line)+len(reset))
-			buf = append(buf, prefix...)
-			buf = append(buf, line...)
-			buf = append(buf, reset...)
-
-			return buf
-		}
-
-		var buf []byte
-
-		buf = append(buf, prefix...)
-		buf = appendWithResetReemitBytes(buf, line, prefix, reset)
-		buf = append(buf, reset...)
-
-		return buf
+		line = lines[0]
 	}
 
-	result := s.applyLayout([][]byte{line})
-
-	styled := s.renderColorOnly(result)
-	if len(styled) == 0 {
-		return nil
+	prefix := s.prefix
+	if len(prefix) == 0 {
+		return line
 	}
 
-	return styled[0]
+	idx := bytes.Index(line, ansiReset)
+	size := len(prefix) + len(line) + len(ansiReset)
+
+	if idx >= 0 {
+		size += (1 + bytes.Count(line[idx+len(ansiReset):], ansiReset)) * len(prefix)
+	}
+
+	buf := make([]byte, 0, size)
+	buf = append(buf, prefix...)
+
+	if idx < 0 {
+		return append(append(buf, line...), ansiReset...)
+	}
+
+	sink := resetReplaySink{bytes: buf}
+	sink.replay(line, prefix, idx)
+
+	return append(sink.bytes, ansiReset...)
 }
 
 // AppendStyledLine is the zero-allocation form of writing s.RenderLine(cell) for
 // a style without layout properties. The prefix is re-emitted after every ANSI
 // reset in cell so styling persists across pre-styled content.
 func (s Style) AppendStyledLine(buf *buffer.LineBuf, cell []byte) {
-	prefix := s.stylePrefix()
-	reset := ansiReset
-
-	if len(prefix) == 0 && len(reset) == 0 {
-		buf.Write(cell)
-
-		return
-	}
+	prefix := s.prefix
 
 	if len(prefix) == 0 {
 		buf.Write(cell)
-		buf.Write(reset)
+		buf.Write(ansiReset)
 
 		return
 	}
 
 	buf.Write(prefix)
-	writeWithResetReemit(buf, cell, prefix, reset)
-	buf.Write(reset)
+
+	if idx := bytes.Index(cell, ansiReset); idx >= 0 {
+		sink := resetReplaySink{line: buf}
+		sink.replay(cell, prefix, idx)
+	} else {
+		buf.Write(cell)
+	}
+
+	buf.Write(ansiReset)
 }
 
 // AppendStyledPad appends n space bytes styled with the receiver's
@@ -377,27 +367,13 @@ func (s Style) AppendStyledPad(buf *buffer.LineBuf, n int) {
 // writes the result into dst. For the common no-layout case (color-only),
 // this is zero-allocation: it writes prefix+line+reset directly.
 func (s Style) RenderLineInto(dst *buffer.LinesBuf, line []byte) {
-	if !s.hasLayoutProperties() {
-		prefix := s.stylePrefix()
-		reset := ansiReset
-
-		switch {
-		case len(prefix) == 0 && len(reset) == 0:
-			dst.WriteLine(line)
-		case len(prefix) == 0:
-			dst.WriteLine2(line, reset)
-		case !bytes.Contains(line, reset):
-			dst.WriteLine3(prefix, line, reset)
-		default:
-			dst.EmptyLine()
-			s.RenderAppend(dst, line)
-		}
+	if s.hasLayoutProperties() {
+		s.writeLayout(dst, [][]byte{line})
 
 		return
 	}
 
-	result := s.applyLayout([][]byte{line})
-	s.renderColorOnlyInto(dst, result)
+	writeStyledRow(dst, line, s.prefix, true)
 }
 
 // RenderAppend appends content with the style's colors and bold to the current
@@ -410,162 +386,73 @@ func (s Style) RenderAppend(dst *buffer.LinesBuf, content []byte) {
 		return
 	}
 
-	prefix := s.stylePrefix()
-	reset := ansiReset
-
-	if len(prefix) == 0 && len(reset) == 0 {
-		dst.AppendToLine(content)
+	prefix := s.prefix
+	if len(prefix) == 0 {
+		dst.AppendToLine(content, ansiReset)
 
 		return
 	}
 
-	if len(prefix) == 0 {
-		dst.AppendToLine(content, reset)
+	idx := bytes.Index(content, ansiReset)
+	if idx < 0 {
+		dst.AppendToLine(prefix, content, ansiReset)
 
 		return
 	}
 
 	dst.AppendToLine(prefix)
-	appendWithResetReemit(dst, content, prefix, reset)
-	dst.AppendToLine(reset)
+	sink := resetReplaySink{lines: dst}
+	sink.replay(content, prefix, idx)
+	dst.AppendToLine(ansiReset)
 }
 
-// renderColorOnlyInto writes color/bold styling directly into dst, avoiding the
-// contiguous buffer and [][]byte of renderColorOnly. The prefix is re-emitted
-// after every ANSI reset so styling persists across pre-styled content.
-func (s Style) renderColorOnlyInto(dst *buffer.LinesBuf, content [][]byte) {
-	if content == nil {
-		return
+func (s Style) writeLayout(dst *buffer.LinesBuf, content [][]byte) {
+	for _, line := range s.applyLayout(content) {
+		writeStyledRow(dst, line, s.prefix, false)
 	}
+}
 
-	prefix := s.stylePrefix()
-	reset := ansiReset
-
-	if len(prefix) == 0 && len(reset) == 0 {
-		for _, line := range content {
-			dst.WriteLine(line)
-		}
-
-		return
-	}
-
+func writeStyledRow(dst *buffer.LinesBuf, line, prefix []byte, closeAfterReplay bool) {
 	if len(prefix) == 0 {
-		for _, line := range content {
-			dst.WriteLine2(line, reset)
-		}
+		dst.WriteLine2(line, ansiReset)
 
 		return
 	}
 
-	for _, line := range content {
-		if !bytes.Contains(line, reset) {
-			dst.WriteLine3(prefix, line, reset)
-
-			continue
-		}
-
-		dst.EmptyLine()
-		dst.AppendToLine(prefix)
-		appendWithResetReemit(dst, line, prefix, reset)
-	}
-}
-
-// renderColorOnlyIntoBuf styles every line into dst with zero-alloc Line access,
-// re-emitting the prefix after every ANSI reset.
-func (s Style) renderColorOnlyIntoBuf(dst *buffer.LinesBuf, content *buffer.LinesBuf) {
-	if content.Len() == 0 {
-		return
-	}
-
-	if s.fgPrefix == nil && s.bgPrefix == nil && !s.bold && !s.faint {
-		writeBufLines(dst, content)
+	idx := bytes.Index(line, ansiReset)
+	if idx < 0 {
+		dst.WriteLine3(prefix, line, ansiReset)
 
 		return
 	}
 
-	prefix := s.stylePrefix()
-	reset := ansiReset
+	// The multi-row writers replay the prefix without a closing reset in
+	// this path. RenderLineInto and RenderAppend close the style explicitly.
+	dst.WriteLine1(prefix)
+	sink := resetReplaySink{lines: dst}
+	sink.replay(line, prefix, idx)
 
-	if len(prefix) == 0 && len(reset) == 0 {
-		writeBufLines(dst, content)
-
-		return
-	}
-
-	if len(prefix) == 0 {
-		writeBufLinesWithReset(dst, content, reset)
-
-		return
-	}
-
-	writeBufLinesStyled(dst, content, prefix, reset)
-}
-
-// writeBufLines writes all lines from content into dst as-is.
-func writeBufLines(dst *buffer.LinesBuf, content *buffer.LinesBuf) {
-	for i := range content.Len() {
-		dst.WriteLine(content.Line(i))
-	}
-}
-
-// writeBufLinesWithReset writes all lines from content with a reset suffix.
-func writeBufLinesWithReset(dst *buffer.LinesBuf, content *buffer.LinesBuf, reset []byte) {
-	for i := range content.Len() {
-		dst.WriteLine2(content.Line(i), reset)
-	}
-}
-
-// writeBufLinesStyled writes all lines with prefix and reset, handling embedded resets.
-func writeBufLinesStyled(dst *buffer.LinesBuf, content *buffer.LinesBuf, prefix, reset []byte) {
-	for i := range content.Len() {
-		line := content.Line(i)
-		if !bytes.Contains(line, reset) {
-			dst.WriteLine3(prefix, line, reset)
-
-			continue
-		}
-
-		dst.EmptyLine()
-		dst.AppendToLine(prefix)
-		appendWithResetReemit(dst, line, prefix, reset)
-	}
-}
-
-// appendWithResetReemit appends content to the current line of dst.
-// After every occurrence of reset in content, prefix is re-emitted.
-func appendWithResetReemit(dst *buffer.LinesBuf, content, prefix, reset []byte) {
-	for len(content) > 0 {
-		idx := bytes.Index(content, reset)
-		if idx < 0 {
-			dst.AppendToLine(content)
-
-			break
-		}
-
-		end := idx + len(reset)
-		dst.AppendToLine(content[:end])
-		dst.AppendToLine(prefix)
-
-		content = content[end:]
+	if closeAfterReplay {
+		dst.AppendToLine(ansiReset)
 	}
 }
 
 // applyLayout applies padding, alignment, borders, and width constraints.
 func (s Style) applyLayout(content [][]byte) [][]byte {
-	if derived := s.deriveBorderWidth(content); derived > 0 {
-		s.width = derived
-	}
-
-	if s.maxWidth > 0 && s.width > s.maxWidth {
-		s.width = s.maxWidth
-	}
-
-	content = s.applyHorizontalPadding(content)
-	content = s.applyVerticalPadding(content)
-
 	borderWidth := s.borderCharWidth()
-	innerWidth := max(s.width-borderWidth, 0)
-	alignLines(content, innerWidth, s.maxWidth, borderWidth, s.align, s.ellipsis)
+	s.width = s.layoutWidth(content, borderWidth)
+	content = s.padRows(content)
+
+	targetWidth := s.width - borderWidth
+	if targetWidth <= 0 && s.maxWidth > 0 {
+		targetWidth = s.maxWidth - borderWidth
+	}
+
+	if targetWidth > 0 {
+		for i, line := range content {
+			content[i] = alignLine(line, targetWidth, s.align, s.ellipsis)
+		}
+	}
 
 	if s.hasBorder {
 		content = s.applyBorder(content)
@@ -598,68 +485,36 @@ func PaddingBytes(n int) []byte {
 	return prerenderedPadding[:clampPadding(n)]
 }
 
-// applyHorizontalPadding adds left/right padding to each line in-place.
-func (s Style) applyHorizontalPadding(content [][]byte) [][]byte {
-	left := clampPadding(s.padLeft)
-	right := clampPadding(s.padRight)
+func (s Style) padRows(content [][]byte) [][]byte {
+	if s.padLeft > 0 || s.padRight > 0 {
+		for i, line := range content {
+			content[i] = padLine(line, s.padLeft, s.padRight)
+		}
+	}
 
-	if left <= 0 && right <= 0 {
+	if s.padTop == 0 && s.padBottom == 0 {
 		return content
 	}
 
-	for idx := range content {
-		line := content[idx]
-		size := left + len(line) + right
-		buf := make([]byte, size)
-		off := copy(buf, PaddingBytes(left))
-		off += copy(buf[off:], line)
-		copy(buf[off:], PaddingBytes(right))
-		content[idx] = buf
+	width := s.width
+	if width == 0 {
+		width = s.padLeft + s.padRight
 	}
 
-	return content
-}
+	blank := PaddingBytes(width)
+	contentEnd := s.padTop + len(content)
+	result := make([][]byte, contentEnd+s.padBottom)
+	copy(result[s.padTop:], content)
 
-// applyVerticalPadding prepends top and appends bottom padding lines.
-func (s Style) applyVerticalPadding(content [][]byte) [][]byte {
-	top := clampPadding(s.padTop)
-	bottom := clampPadding(s.padBottom)
-
-	if top > 0 {
-		padLine := s.padLine()
-
-		result := make([][]byte, top+len(content))
-		for i := range top {
-			result[i] = padLine
-		}
-
-		copy(result[top:], content)
-		content = result
+	for i := range s.padTop {
+		result[i] = blank
 	}
 
-	if bottom > 0 {
-		padLine := s.padLine()
-		oldLen := len(content)
-
-		content = append(content, make([][]byte, bottom)...)
-		for i := range bottom {
-			content[oldLen+i] = padLine
-		}
+	for i := range s.padBottom {
+		result[contentEnd+i] = blank
 	}
 
-	return content
-}
-
-// padLine returns a blank line matching the style's width and horizontal padding.
-func (s Style) padLine() []byte {
-	toPad := clampPadding(s.padLeft) + clampPadding(s.padRight)
-
-	// Content width
-	if s.width != 0 {
-		toPad = s.width
-	}
-
-	return PaddingBytes(toPad)
+	return result
 }
 
 // borderCharWidth returns the number of border character columns (left + right).
@@ -682,253 +537,117 @@ func (s Style) borderCharWidth() int {
 	return borderWidth
 }
 
-// alignLines pads or truncates each line to targetWidth according to the
-// given alignment, falling back to maxWidthInner when innerWidth is 0.
-func alignLines(lines [][]byte, innerWidth, maxWidth, borderWidth int, align Position, ellipsis bool) {
-	if innerWidth <= 0 && maxWidth <= 0 {
-		return
-	}
-
-	maxWidthInner := computeMaxWidthInner(maxWidth, innerWidth, borderWidth)
-	targetWidth := resolveTargetWidth(innerWidth, maxWidthInner)
-
-	for lineIdx, line := range lines {
-		alignLine(lines, lineIdx, line, targetWidth, align, ellipsis)
-	}
-}
-
-func computeMaxWidthInner(maxWidth, innerWidth, borderWidth int) int {
-	if maxWidth > 0 && innerWidth == 0 {
-		return max(maxWidth-borderWidth, 0)
-	}
-
-	return 0
-}
-
-func resolveTargetWidth(innerWidth, maxWidthInner int) int {
-	if innerWidth > 0 {
-		return innerWidth
-	}
-
-	return maxWidthInner
-}
-
-func alignLine(lines [][]byte, lineIdx int, line []byte, targetWidth int, align Position, ellipsis bool) {
+func alignLine(line []byte, targetWidth int, align Position, ellipsis bool) []byte {
 	lineWidth := CellWidth(line)
+	if lineWidth >= targetWidth {
+		if lineWidth == targetWidth {
+			return line
+		}
 
-	if lineWidth < targetWidth {
-		lines[lineIdx] = padLineAlignment(line, targetWidth-lineWidth, align)
-	} else if lineWidth > targetWidth && targetWidth > 0 {
-		lines[lineIdx] = truncateToWidth(line, targetWidth, ellipsis)
+		return TruncateToWidth(line, targetWidth, ellipsis)
 	}
-}
 
-// padLineAlignment pads a line to the given alignment.
-func padLineAlignment(line []byte, pad int, align Position) []byte {
-	size := len(line) + pad
-	buf := make([]byte, size)
+	pad := targetWidth - lineWidth
 
 	switch {
 	case align == Center:
 		left := pad / 2
-		right := pad - left
-		off := copy(buf, PaddingBytes(left))
-		off += copy(buf[off:], line)
-		copy(buf[off:], PaddingBytes(right))
+
+		return padLine(line, left, pad-left)
 	case align >= Right:
-		off := copy(buf, PaddingBytes(pad))
-		copy(buf[off:], line)
+		return padLine(line, pad, 0)
 	default:
-		off := copy(buf, line)
-		copy(buf[off:], PaddingBytes(pad))
+		return padLine(line, 0, pad)
 	}
-
-	return buf
 }
 
-// deriveBorderWidth returns the width derived from the widest content line when
-// a border is present but no explicit width has been set. Returns 0 if the
-// width should not be overridden.
-func (s Style) deriveBorderWidth(content [][]byte) int {
-	if !s.hasBorder || s.width != 0 {
-		return 0
-	}
+func padLine(line []byte, left, right int) []byte {
+	out := make([]byte, left+len(line)+right)
+	off := copy(out, PaddingBytes(left))
+	off += copy(out[off:], line)
+	copy(out[off:], PaddingBytes(right))
 
-	maxW := 0
-	for _, line := range content {
-		if w := CellWidth(line); w > maxW {
-			maxW = w
+	return out
+}
+
+// layoutWidth derives an unset border width from the widest content row.
+func (s Style) layoutWidth(content [][]byte, borderWidth int) int {
+	width := s.width
+	if s.hasBorder && width == 0 {
+		widest := 0
+		for _, line := range content {
+			widest = max(widest, CellWidth(line))
+		}
+
+		if widest > 0 {
+			width = max(widest+s.padLeft+s.padRight+borderWidth, 0)
 		}
 	}
 
-	if maxW == 0 {
-		return 0
+	if s.maxWidth > 0 {
+		return min(width, s.maxWidth)
 	}
 
-	borderWidth := 0
-	if s.borderLeft {
-		borderWidth++
-	}
-
-	if s.borderRight {
-		borderWidth++
-	}
-
-	return maxW + s.padLeft + s.padRight + borderWidth
+	return width
 }
 
-// renderColorOnly applies ANSI foreground/background/bold sequences to every
-// line of content, without any layout (width, padding, borders).
-
-func (s Style) renderColorOnly(content [][]byte) [][]byte {
-	if content == nil {
-		return nil
-	}
-
-	if s.fgPrefix == nil && s.bgPrefix == nil && !s.bold && !s.faint {
-		return content
-	}
-
-	prefix := s.stylePrefix()
-	reset := ansiReset
-
-	if !hasEmbeddedReset(content, reset) {
-		return renderColorOnlyFast(content, prefix, reset)
-	}
-
-	result := make([][]byte, len(content))
-	for idx, line := range content {
-		var buf []byte
-
-		buf = append(buf, prefix...)
-		buf = appendWithResetReemitBytes(buf, line, prefix, reset)
-		buf = append(buf, reset...)
-		result[idx] = buf
-	}
-
-	return result
+// resetReplaySink writes directly into one of the three render destinations.
+// The caller chooses any opening prefix and closing reset for its output.
+type resetReplaySink struct {
+	bytes []byte
+	line  *buffer.LineBuf
+	lines *buffer.LinesBuf
 }
 
-func hasEmbeddedReset(content [][]byte, reset []byte) bool {
-	for _, line := range content {
-		if bytes.Contains(line, reset) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func renderColorOnlyFast(content [][]byte, prefix, reset []byte) [][]byte {
-	prefixLen := len(prefix)
-	resetLen := len(reset)
-	perLine := prefixLen + resetLen
-
-	totalSize := 0
-	for _, line := range content {
-		totalSize += perLine + len(line)
-	}
-
-	buf := make([]byte, totalSize)
-	result := make([][]byte, len(content))
-
-	off := 0
-	for idx, line := range content {
-		start := off
-		off += copy(buf[off:], prefix)
-		off += copy(buf[off:], line)
-		off += copy(buf[off:], reset)
-		result[idx] = buf[start:off]
-	}
-
-	return result
-}
-
-func appendWithResetReemitBytes(buf, content, prefix, reset []byte) []byte {
-	for len(content) > 0 {
-		idx := bytes.Index(content, reset)
-		if idx < 0 {
-			buf = append(buf, content...)
-
-			break
-		}
-
-		end := idx + len(reset)
-		buf = append(buf, content[:end]...)
-		buf = append(buf, prefix...)
-		content = content[end:]
-	}
-
-	return buf
-}
-
-// writeWithResetReemit writes content into buf, re-emitting prefix after every
-// ANSI reset so a parent style persists across pre-styled content.
-func writeWithResetReemit(buf *buffer.LineBuf, content, prefix, reset []byte) {
-	for len(content) > 0 {
-		idx := bytes.Index(content, reset)
-		if idx < 0 {
-			buf.Write(content)
-
-			break
-		}
-
-		end := idx + len(reset)
-		buf.Write(content[:end])
-		buf.Write(prefix)
+func (s *resetReplaySink) replay(content, prefix []byte, idx int) {
+	for idx >= 0 {
+		end := idx + len(ansiReset)
+		s.write(content[:end])
+		s.write(prefix)
 
 		content = content[end:]
+		if len(content) == 0 {
+			return
+		}
+
+		idx = bytes.Index(content, ansiReset)
 	}
+
+	s.write(content)
 }
 
-// stylePrefix builds the ANSI escape sequence for fg/bg/bold.
-func (s Style) stylePrefix() []byte {
-	return s.prefix
+func (s *resetReplaySink) write(chunk []byte) {
+	switch {
+	case s.line != nil:
+		s.line.Write(chunk)
+	case s.lines != nil:
+		s.lines.AppendToLine(chunk)
+	default:
+		s.bytes = append(s.bytes, chunk...)
+	}
 }
 
 func (s Style) computePrefix() []byte {
-	size := 0
-	if s.fgPrefix != nil {
-		size += len(s.fgPrefix)
-	}
-
-	if s.bgPrefix != nil {
-		size += len(s.bgPrefix)
-	}
-
+	var bold, faint []byte
 	if s.bold {
-		size += len(ansiBold)
+		bold = ansiBold
 	}
 
 	if s.faint {
-		size += len(ansiFaint)
+		faint = ansiFaint
 	}
 
+	size := len(s.fgPrefix) + len(s.bgPrefix) + len(bold) + len(faint)
 	if size == 0 {
 		return nil
 	}
 
-	buf := make([]byte, size)
-	off := 0
+	buf := make([]byte, 0, size)
+	buf = append(buf, s.fgPrefix...)
+	buf = append(buf, s.bgPrefix...)
+	buf = append(buf, bold...)
 
-	if s.fgPrefix != nil {
-		off += copy(buf[off:], s.fgPrefix)
-	}
-
-	if s.bgPrefix != nil {
-		off += copy(buf[off:], s.bgPrefix)
-	}
-
-	if s.bold {
-		copy(buf[off:], ansiBold)
-		off += len(ansiBold)
-	}
-
-	if s.faint {
-		copy(buf[off:], ansiFaint)
-	}
-
-	return buf
+	return append(buf, faint...)
 }
 
 // applyBorder wraps each line with vertical border runes and adds
@@ -970,30 +689,11 @@ func (s Style) applyBorder(lines [][]byte) [][]byte {
 
 // borderColors resolves the per-side border foreground colors and reset sequence.
 func (s Style) borderColors() ([]byte, []byte, []byte, []byte, []byte) {
-	borderFg := s.borderFg
-	if len(borderFg) == 0 {
-		borderFg = s.fgPrefix
-	}
-
-	topFg := s.border.topFg
-	if len(topFg) == 0 {
-		topFg = borderFg
-	}
-
-	rightFg := s.border.rightFg
-	if len(rightFg) == 0 {
-		rightFg = borderFg
-	}
-
-	bottomFg := s.border.bottomFg
-	if len(bottomFg) == 0 {
-		bottomFg = borderFg
-	}
-
-	leftFg := s.border.leftFg
-	if len(leftFg) == 0 {
-		leftFg = borderFg
-	}
+	fallback := borderColor(s.borderFg, s.fgPrefix)
+	topFg := borderColor(s.border.topFg, fallback)
+	rightFg := borderColor(s.border.rightFg, fallback)
+	bottomFg := borderColor(s.border.bottomFg, fallback)
+	leftFg := borderColor(s.border.leftFg, fallback)
 
 	var reset []byte
 	if len(topFg) > 0 || len(rightFg) > 0 || len(bottomFg) > 0 || len(leftFg) > 0 {
@@ -1003,37 +703,39 @@ func (s Style) borderColors() ([]byte, []byte, []byte, []byte, []byte) {
 	return topFg, rightFg, bottomFg, leftFg, reset
 }
 
+func borderColor(color, fallback []byte) []byte {
+	if len(color) == 0 {
+		return fallback
+	}
+
+	return color
+}
+
 // wrapBorderLine wraps a content line with left/right vertical borders.
 func (s Style) wrapBorderLine(line, leftFg, rightFg, reset []byte) []byte {
 	size := len(line)
-
-	var leftN, rightN int
+	glyph := s.border.Vertical
 
 	if s.borderLeft {
-		leftN = len(leftFg) + len(s.border.Vertical) + len(reset)
-		size += leftN
+		size += len(leftFg) + len(glyph) + len(reset)
 	}
 
 	if s.borderRight {
-		rightN = len(rightFg) + len(s.border.Vertical) + len(reset)
-		size += rightN
+		size += len(rightFg) + len(glyph) + len(reset)
 	}
 
-	buf := make([]byte, size)
-	off := 0
-
+	buf := make([]byte, 0, size)
 	if s.borderLeft {
-		off += copy(buf[off:], leftFg)
-		off += copy(buf[off:], s.border.Vertical)
-		off += copy(buf[off:], reset)
+		buf = append(buf, leftFg...)
+		buf = append(buf, glyph...)
+		buf = append(buf, reset...)
 	}
 
-	off += copy(buf[off:], line)
-
+	buf = append(buf, line...)
 	if s.borderRight {
-		off += copy(buf[off:], rightFg)
-		off += copy(buf[off:], s.border.Vertical)
-		copy(buf[off:], reset)
+		buf = append(buf, rightFg...)
+		buf = append(buf, glyph...)
+		buf = append(buf, reset...)
 	}
 
 	return buf
@@ -1044,15 +746,7 @@ func (s Style) wrapBorderLine(line, leftFg, rightFg, reset []byte) []byte {
 // glyphs are single-cell by registry invariant (see
 // TestBorderPresets_SingleCellGlyphs), so the rune cell counts are exact.
 func (s Style) buildHorizontalBorder(left, mid, right, borderFg, reset []byte) []byte {
-	width := max(s.width, 0)
-
-	if s.borderLeft {
-		width--
-	}
-
-	if s.borderRight {
-		width--
-	}
+	width := max(s.width, 0) - s.borderCharWidth()
 
 	size := len(borderFg) + len(left) + len(mid)*width + len(right) + len(reset)
 	buf := make([]byte, size)
@@ -1071,11 +765,11 @@ func (s Style) buildHorizontalBorder(left, mid, right, borderFg, reset []byte) [
 	return buf
 }
 
-// truncateToWidth truncates str to at most maxW cells, preserving ANSI escapes.
+// TruncateToWidth truncates line to at most maxW cells, preserving ANSI escapes.
 // With ellipsis, ".." replaces the last 2 cells. Widths come from scanGlyph, the
 // same shared scanner CellWidth, wrapping and splicing use, so wide and measured
 // glyph sequences are measured consistently.
-func truncateToWidth(line []byte, maxW int, ellipsis bool) []byte {
+func TruncateToWidth(line []byte, maxW int, ellipsis bool) []byte {
 	if maxW <= 0 {
 		return nil
 	}
@@ -1088,7 +782,7 @@ func truncateToWidth(line []byte, maxW int, ellipsis bool) []byte {
 
 	// Content exceeds maxW; truncate.
 	if ellipsis && maxW > 2 {
-		truncated := truncateToWidth(line, maxW-2, false)
+		truncated := TruncateToWidth(line, maxW-2, false)
 		buf := make([]byte, len(truncated)+2)
 		off := copy(buf, truncated)
 		copy(buf[off:], "..")
@@ -1114,7 +808,7 @@ func scanTruncationPoint(line []byte, maxW int) (int, bool) {
 			continue
 		}
 
-		size, glyphWidth, _ := scanGlyph(line, pos)
+		size, glyphWidth := scanGlyph(line, pos)
 
 		if width+glyphWidth > maxW {
 			return pos, true

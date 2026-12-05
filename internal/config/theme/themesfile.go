@@ -1,141 +1,178 @@
 package theme
 
 import (
-	"bytes"
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
-	"strconv"
+	"strings"
 
 	"github.com/pkg/errors"
 
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
+	"github.com/mihakrumpestar/panix/nix/config"
+	"github.com/mihakrumpestar/panix/pkg/jsonx"
 )
 
-// ThemesFileName is the implicit user themes file name, looked up in the working
-// directory (local slot) and the user config directory (global). A configured
-// explicit path replaces the local slot; both files, when present, are loaded and
-// merged with local precedence.
-const ThemesFileName = "panix-themes.yml"
+const (
+	// ThemesFileName is the implicit Nix themes file in the working directory
+	// and under panix in the user config directory.
+	ThemesFileName       = "panix-themes.nix"
+	legacyThemesFileName = "panix-themes.yml"
+	themesDriver         = `{ configFile }:
+		let value = import (/. + configFile); in {
+			result = if builtins.isFunction value
+				then value { lib = import <panix-lib>; }
+				else value;
+		}`
+)
 
-// themesFile is the on-disk shape of panix-themes.yml: a top level themes map of
-// theme name to (partial) Theme.
-type themesFile struct {
-	Themes map[string]Theme `yaml:"themes" json:"themes" desc:"Theme name to (partial) theme mapping"`
-}
-
-// ThemesFileRootType returns the schema root type of the user themes file. The
-// unexported themesFile DTO is the single source of truth for its on-disk shape,
-// so pkg/yamlschema derives the published schema from the same type and the file
-// format cannot drift from it.
-func ThemesFileRootType() reflect.Type {
-	return reflect.TypeFor[themesFile]()
-}
-
-// ResolveThemesFiles returns the two user themes file candidates, local first.
-// The local slot is explicitPath when configured (relative to the working
-// directory) or the implicit ./panix-themes.yml when it is empty and exists. The
-// global candidate is os.UserConfigDir()/panix/panix-themes.yml. Each is "" when
-// that location holds no regular file. Both files, when present, merge field by
-// field with the local file taking precedence (see Registry.LoadThemesFiles).
-//
-// Lookup is best-effort: when the working directory or user config directory is
-// unavailable the corresponding candidate is empty, so built-in themes and
-// absolute explicit paths still work. A relative explicit path genuinely needs
-// the working directory and is a hard error when it is unavailable. A configured
-// explicitPath must be an existing regular file: a missing path is a hard error
-// naming it, and never falls back to the implicit local file.
-func ResolveThemesFiles(explicitPath string) (string, string, error) {
+// resolveThemesFiles returns local and global paths in that order. An explicit
+// path replaces the local slot and is relative to the invocation directory.
+// Unavailable configuration directories disable only the implicit file in them.
+func resolveThemesFiles(explicitPath string) (string, string, error) {
 	var workDir string
 
 	if explicitPath == "" || !filepath.IsAbs(explicitPath) {
-		dir, err := os.Getwd()
-		if err != nil {
-			if explicitPath != "" {
-				return "", "", errors.Wrap(err, "working directory")
-			}
-		} else {
-			workDir = dir
+		var err error
+
+		workDir, err = os.Getwd()
+		if err != nil && explicitPath != "" {
+			return "", "", errors.Wrapf(err, "resolve themes file %q relative to working directory", explicitPath)
 		}
 	}
 
 	configDir, _ := os.UserConfigDir()
 
-	return resolveThemesFiles(workDir, configDir, explicitPath)
+	return resolveThemeSlots(workDir, configDir, explicitPath)
 }
 
-// resolveThemesFiles is the pure resolution rule behind ResolveThemesFiles. The
-// local slot is the explicit path or the implicit project file; the global slot is
-// empty when it is not a regular file. An empty workDir or configDir disables the
-// candidate that needs it. An explicit path that is not a regular file is a hard
-// error.
-func resolveThemesFiles(workDir, configDir, explicitPath string) (string, string, error) {
+func resolveThemeSlots(workDir, configDir, explicitPath string) (string, string, error) {
 	local := explicitPath
 	if local != "" {
 		if !isRegularFile(local) {
-			return "", "", errors.Errorf("themes file %s does not exist or is not a regular file", strconv.Quote(local))
+			return "", "", errors.Errorf("themes file %q does not exist or is not a regular file", local)
 		}
-	} else if workDir != "" {
-		local = filepath.Join(workDir, ThemesFileName)
-		if !isRegularFile(local) {
-			local = ""
+	} else {
+		var err error
+
+		local, err = findImplicitThemesFile(workDir)
+		if err != nil {
+			return "", "", err
 		}
 	}
 
-	global := ""
-	if configDir != "" {
-		global = filepath.Join(configDir, "panix", ThemesFileName)
-		if !isRegularFile(global) {
-			global = ""
-		}
+	if configDir == "" {
+		return local, "", nil
+	}
+
+	global, err := findImplicitThemesFile(filepath.Join(configDir, "panix"))
+	if err != nil {
+		return "", "", err
 	}
 
 	return local, global, nil
 }
 
+func findImplicitThemesFile(dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+
+	path := filepath.Join(dir, ThemesFileName)
+	if isRegularFile(path) {
+		return path, nil
+	}
+
+	legacyPath := filepath.Join(dir, legacyThemesFileName)
+	if isRegularFile(legacyPath) {
+		return "", migrateThemesFileError(legacyPath)
+	}
+
+	return "", nil
+}
+
+func migrateThemesFileError(path string) error {
+	return errors.Errorf("%q is a YAML themes file; use a Nix themes file such as %s (see the Panix release notes)", path, ThemesFileName)
+}
+
+func isYAMLPath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".yml", ".yaml":
+		return true
+	default:
+		return false
+	}
+}
+
 func isRegularFile(path string) bool {
 	info, err := os.Stat(path)
 
-	return err == nil && !info.IsDir()
+	return err == nil && info.Mode().IsRegular()
 }
 
-// ParseThemesFile decodes the themes file at path into named (partial) themes and
-// validates every parsed theme before it can be merged. Every problem is a hard
-// error naming the file path (and theme name and field path for invalid values):
-// theme problems are config errors and fail at eval. An empty file is valid and
-// yields no themes. Unknown YAML keys fail exactly like in panix.yml (both decode
-// through the strict yamlx.Decode).
-func ParseThemesFile(path string) (map[string]Theme, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // G304: user-provided themes file path
+func evaluateThemesFile(path string) (map[string]Theme, error) {
+	file, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed to read themes file %s", strconv.Quote(path))
+		return nil, errors.Wrapf(err, "cannot open Nix themes file %q", path)
 	}
 
-	if len(bytes.TrimSpace(data)) == 0 {
-		return map[string]Theme{}, nil
+	file, err = filepath.Abs(file)
+	if err != nil {
+		return nil, errors.Wrapf(err, "cannot resolve Nix themes file %q", path)
 	}
 
-	var file themesFile
+	if !isRegularFile(file) {
+		return nil, errors.Errorf("Nix themes file %q is not a regular file", path)
+	}
 
-	err = yamlx.Decode(data, &file)
+	data, err := nixconfig.Evaluate(file, themesDriver)
 	if err != nil {
-		return nil, errors.Wrapf(err, "failed to decode themes file %s", strconv.Quote(path))
+		return nil, errors.Wrapf(err, "themes file %q", path)
+	}
+
+	return decodeNixThemes(path, data)
+}
+
+func decodeNixThemes(path string, data []byte) (map[string]Theme, error) {
+	if !json.Valid(data) {
+		return nil, errors.Errorf("Nix evaluator returned invalid JSON for themes file %q", path)
+	}
+
+	var file struct {
+		Themes map[string]json.RawMessage `json:"themes"`
+	}
+
+	err := jsonx.Decode(data, &file)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to decode themes file %q", path)
 	}
 
 	if file.Themes == nil {
-		return nil, errors.Errorf("themes file %s has no themes (expected a top level %q map)", strconv.Quote(path), "themes")
+		return nil, errors.Errorf("themes file %q has no themes (expected a top level %q attrset)", path, "themes")
 	}
+
+	themes := make(map[string]Theme, len(file.Themes))
 
 	for _, name := range slices.Sorted(maps.Keys(file.Themes)) {
-		theme, prepareErr := prepareTheme(file.Themes[name])
-		if prepareErr != nil {
-			return nil, errors.Wrapf(prepareErr, "themes file %s: theme %q", strconv.Quote(path), name)
+		var raw *Theme
+
+		decodeErr := jsonx.Decode(file.Themes[name], &raw)
+		if decodeErr != nil {
+			return nil, errors.Wrapf(decodeErr, "themes file %q: theme %q", path, name)
 		}
 
-		file.Themes[name] = theme
+		if raw == nil {
+			return nil, errors.Errorf("themes file %q: theme %q: expected a theme attrset, not null", path, name)
+		}
+
+		theme, prepareErr := prepareTheme(*raw)
+		if prepareErr != nil {
+			return nil, errors.Wrapf(prepareErr, "themes file %q: theme %q", path, name)
+		}
+
+		themes[name] = theme
 	}
 
-	return file.Themes, nil
+	return themes, nil
 }

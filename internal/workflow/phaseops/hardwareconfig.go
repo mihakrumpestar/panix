@@ -15,6 +15,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
+	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/shellquote"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog/log"
@@ -46,14 +47,13 @@ func GenerateHardwareConfig(exc *executioner.Executioner, machineI *machine.Mach
 		return ErrWriteModeGenerator
 	}
 
-	argv := append(machineI.MaybeSudo(), machineI.HardwareConfig.Generate.Command...)
-	argv = append(argv, machineI.HardwareConfig.Generate.Args...)
+	generator := machineI.HardwareConfig.Generate
 
 	err := exc.Exec(
 		"generate config",
 		"generating hardware config",
-		strings.Join(machineI.HardwareConfig.Generate.Command, " ")+" failed",
-		argv,
+		strings.Join(generator.Command, " ")+" failed",
+		argv.Argv(machineI.MaybeSudo(), generator.Command, generator.Args),
 		executioner.OnSuccess(func(commandLog *command.CommandLog) error {
 			writeErr := writeHardwareConfig(machineI.HardwareConfig.Path, commandLog.Output.String())
 			if writeErr != nil {
@@ -71,11 +71,8 @@ func GenerateHardwareConfig(exc *executioner.Executioner, machineI *machine.Mach
 		}),
 		executioner.OnDryRun(func() {}),
 	)
-	if err != nil {
-		return errors.Wrap(err, "hardware config generation failed")
-	}
 
-	return nil
+	return errors.Wrap(err, "hardware config generation failed")
 }
 
 // writeHardwareConfig validates captured output before writing it to path,
@@ -175,7 +172,7 @@ func IsWriteModeGenerator(generator attributes.Generator) bool {
 		return false
 	}
 
-	return !slices.Contains(slices.Concat(generator.Command, generator.Args), "--show-hardware-config")
+	return !slices.Contains(generator.Command, "--show-hardware-config") && !slices.Contains(generator.Args, "--show-hardware-config")
 }
 
 // hardwareConfigFromOutput validates captured output before it is written: the

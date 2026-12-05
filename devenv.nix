@@ -22,6 +22,7 @@ let
     sops # Encrypts the sops secret fixture
   ];
   releaseTools = with pkgs; [
+    curl # Fetches the E2E installer release metadata during task update
     nix-update
     gh
     git-cliff
@@ -97,9 +98,18 @@ in
     ++ lib.optionals config.panix.groups.release.enable releaseTools;
 
     env = {
-      PANIX_CONFIG = "examples/panix.deploy.yml";
+      PANIX_CONFIG = "examples/panix.deploy.nix";
       CGO_ENABLED = "0";
     };
+
+    # Materialize the flake's pinned lib for plain Go runs, not the toolchain's nixpkgs.
+    tasks."panix:nixpkgs-lib" =
+      lib.mkIf (config.panix.groups.go.enable || config.panix.groups.e2e.enable)
+        {
+          before = [ "devenv:enterShell" ];
+          cwd = config.devenv.root;
+          exec = "bash scripts/nixpkgs-lib.sh --ensure >/dev/null";
+        };
 
     # Git hooks are declared here and installed by devenv on shell entry.
     # .pre-commit-config.yaml and the .git/hooks scripts are shared by every

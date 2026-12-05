@@ -17,229 +17,183 @@ type testStruct struct {
 func TestNew(t *testing.T) {
 	t.Parallel()
 
-	assertion := assert.New(t)
-	must := require.New(t)
+	tests := []struct {
+		name  string
+		check func(*testing.T)
+	}{
+		{"int", assertNewZero[int]},
+		{"string", assertNewZero[string]},
+		{"struct", assertNewZero[testStruct]},
+	}
 
-	ptr := New[int]()
-	must.NotNil(ptr)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	val := ptr.Load()
-	must.NotNil(val)
-	assertion.Equal(0, *val)
+			tt.check(t)
+		})
+	}
 }
 
-func TestNewWithString(t *testing.T) {
-	t.Parallel()
+func assertNewZero[T any](t *testing.T) {
+	t.Helper()
 
-	assertion := assert.New(t)
-	must := require.New(t)
-
-	ptr := New[string]()
+	ptr := New[T]()
+	require.NotNil(t, ptr)
 	val := ptr.Load()
-	must.NotNil(val)
-	assertion.Empty(*val)
-}
+	require.NotNil(t, val)
 
-func TestNewWithStruct(t *testing.T) {
-	t.Parallel()
-
-	assertion := assert.New(t)
-	must := require.New(t)
-
-	ptr := New[testStruct]()
-	val := ptr.Load()
-	must.NotNil(val)
-	assertion.Empty(val.Name)
-	assertion.Equal(0, val.Value)
+	var zero T
+	assert.Equal(t, zero, *val)
 }
 
 func TestUpdate(t *testing.T) {
 	t.Parallel()
 
-	assertion := assert.New(t)
-
 	ptr := New[int]()
-	ptr.Update(func(val *int) { *val = 42 })
-	assertion.Equal(42, *ptr.Load())
-
-	ptr.Update(func(val *int) { *val = 100 })
-	assertion.Equal(100, *ptr.Load())
+	for _, want := range []int{42, 100} {
+		ptr.Update(func(val *int) { *val = want })
+		assert.Equal(t, want, *ptr.Load())
+	}
 }
 
 func TestUpdateStruct(t *testing.T) {
 	t.Parallel()
 
-	assertion := assert.New(t)
+	tests := []struct {
+		name      string
+		nilStored bool
+		want      testStruct
+	}{
+		{"initialized pointer", false, testStruct{Name: "test", Value: 99}},
+		{"nil stored pointer", true, testStruct{Name: "from-nil", Value: 1}},
+	}
 
-	ptr := New[testStruct]()
-	ptr.Update(func(val *testStruct) {
-		val.Name = "test"
-		val.Value = 99
-	})
-	val := ptr.Load()
-	assertion.Equal("test", val.Name)
-	assertion.Equal(99, val.Value)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ptr := New[testStruct]()
+			if tt.nilStored {
+				ptr.Pointer.Store(nil)
+			}
+
+			ptr.Update(func(val *testStruct) { *val = tt.want })
+			assert.Equal(t, &tt.want, ptr.Load())
+		})
+	}
 }
 
 func TestUpdateConcurrent(t *testing.T) {
 	t.Parallel()
 
-	assertion := assert.New(t)
-
-	ptr := New[int]()
-	waitGroup := sync.WaitGroup{}
-
-	for i := range 1000 {
-		waitGroup.Go(func() {
-			ptr.Update(func(val *int) { *val++ })
-		})
-
-		_ = i
+	tests := []struct {
+		name      string
+		nilStored bool
+	}{
+		{"initialized pointer", false},
+		{"nil stored pointer", true},
 	}
 
-	waitGroup.Wait()
-	assertion.Equal(1000, *ptr.Load())
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-func TestUpdateOnNilStoredPointer(t *testing.T) {
-	t.Parallel()
+			ptr := New[int]()
+			if tt.nilStored {
+				ptr.Pointer.Store(nil)
+			}
 
-	assertion := assert.New(t)
-	must := require.New(t)
+			var wg sync.WaitGroup
 
-	ptr := New[testStruct]()
-	ptr.Pointer.Store(nil)
+			for range 1000 {
+				wg.Go(func() {
+					ptr.Update(func(val *int) { *val++ })
+				})
+			}
 
-	// A nil stored pointer is the zero value: the update succeeds and the
-	// written value is visible through a non-nil Load.
-	ptr.Update(func(val *testStruct) {
-		val.Name = "from-nil"
-		val.Value = 1
-	})
-
-	val := ptr.Load()
-	must.NotNil(val)
-	assertion.Equal("from-nil", val.Name)
-	assertion.Equal(1, val.Value)
-
-	// Concurrent updates on a nil base stay safe (race detector in CI) and
-	// all of them land on the zero base exactly once.
-	concurrent := New[int]()
-	concurrent.Pointer.Store(nil)
-
-	waitGroup := sync.WaitGroup{}
-
-	for range 1000 {
-		waitGroup.Go(func() {
-			concurrent.Update(func(val *int) { *val++ })
+			wg.Wait()
+			assert.Equal(t, 1000, *ptr.Load())
 		})
 	}
-
-	waitGroup.Wait()
-	assertion.Equal(1000, *concurrent.Load())
 }
 
 func TestClear(t *testing.T) {
 	t.Parallel()
 
-	assertion := assert.New(t)
-
 	ptr := New[int]()
 	ptr.Update(func(val *int) { *val = 99 })
-	assertion.Equal(99, *ptr.Load())
+	assert.Equal(t, 99, *ptr.Load())
 
 	ptr.Clear()
-	assertion.Equal(0, *ptr.Load())
+	assert.Equal(t, 0, *ptr.Load())
 }
 
 func TestMarshalJSON(t *testing.T) {
 	t.Parallel()
 
-	t.Run("non-nil value", func(t *testing.T) {
-		t.Parallel()
+	object := New[testStruct]()
+	object.Update(func(val *testStruct) { *val = testStruct{Name: "hello", Value: 42} })
 
-		assertion := assert.New(t)
-		must := require.New(t)
+	nilStored := New[int]()
+	nilStored.Pointer.Store(nil)
 
-		ptr := New[testStruct]()
-		ptr.Update(func(val *testStruct) {
-			val.Name = "hello"
-			val.Value = 42
+	tests := []struct {
+		name        string
+		marshal     func() ([]byte, error)
+		want        string
+		compareJSON bool
+	}{
+		{"non-nil value", object.MarshalJSON, `{"Name":"hello","Value":42}`, true},
+		{"zero value", New[int]().MarshalJSON, "0", false},
+		{"nil pointer returns null", nilStored.MarshalJSON, "null", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			data, err := tt.marshal()
+			require.NoError(t, err)
+
+			if tt.compareJSON {
+				assert.JSONEq(t, tt.want, string(data))
+			} else {
+				assert.Equal(t, tt.want, string(data))
+			}
 		})
-		data, err := ptr.MarshalJSON()
-		must.NoError(err)
-		assertion.JSONEq(`{"Name":"hello","Value":42}`, string(data))
-	})
-
-	t.Run("zero value", func(t *testing.T) {
-		t.Parallel()
-
-		assertion := assert.New(t)
-		must := require.New(t)
-
-		ptr := New[int]()
-		data, err := ptr.MarshalJSON()
-		must.NoError(err)
-		assertion.Equal("0", string(data))
-	})
-
-	t.Run("nil pointer returns null", func(t *testing.T) {
-		t.Parallel()
-
-		assertion := assert.New(t)
-		must := require.New(t)
-
-		ptr := New[int]()
-		ptr.Pointer.Store(nil)
-		data, err := ptr.MarshalJSON()
-		must.NoError(err)
-		assertion.Equal("null", string(data))
-	})
+	}
 }
 
 func TestUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name     string
-		input    string
-		wantName string
-		wantVal  int
-		wantNil  bool
-		wantErr  bool
+		name    string
+		input   string
+		want    *testStruct
+		wantErr bool
 	}{
-		{"valid json", `{"Name":"world","Value":7}`, "world", 7, false, false},
-		{"null", "null", "", 0, true, false},
-		{"invalid json", `not json`, "", 0, false, true},
+		{"valid json", `{"Name":"world","Value":7}`, &testStruct{Name: "world", Value: 7}, false},
+		{"null", "null", nil, false},
+		{"invalid json", `not json`, nil, true},
 	}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			assertion := assert.New(t)
-
 			ptr := New[testStruct]()
-			err := ptr.UnmarshalJSON([]byte(test.input))
 
-			if test.wantErr {
-				assertion.Error(err)
+			err := ptr.UnmarshalJSON([]byte(tt.input))
+			if tt.wantErr {
+				assert.Error(t, err)
 
 				return
 			}
 
 			require.NoError(t, err)
-
-			if test.wantNil {
-				assertion.Nil(ptr.Load())
-
-				return
-			}
-
-			val := ptr.Load()
-			assertion.NotNil(val)
-			assertion.Equal(test.wantName, val.Name)
-			assertion.Equal(test.wantVal, val.Value)
+			assert.Equal(t, tt.want, ptr.Load())
 		})
 	}
 }
@@ -247,50 +201,25 @@ func TestUnmarshalJSON(t *testing.T) {
 func TestMarshalUnmarshalRoundtrip(t *testing.T) {
 	t.Parallel()
 
-	assertion := assert.New(t)
-	must := require.New(t)
-
 	ptr := New[testStruct]()
-	ptr.Update(func(val *testStruct) {
-		val.Name = "roundtrip"
-		val.Value = 123
-	})
+	ptr.Update(func(val *testStruct) { *val = testStruct{Name: "roundtrip", Value: 123} })
 
 	data, err := json.Marshal(ptr)
-	must.NoError(err)
+	require.NoError(t, err)
 
-	ptr2 := New[testStruct]()
-
-	err = json.Unmarshal(data, ptr2)
-	must.NoError(err)
-
-	val := ptr2.Load()
-	assertion.Equal("roundtrip", val.Name)
-	assertion.Equal(123, val.Value)
+	restored := New[testStruct]()
+	require.NoError(t, json.Unmarshal(data, restored))
+	assert.Equal(t, &testStruct{Name: "roundtrip", Value: 123}, restored.Load())
 }
 
 func TestUpdateDoesNotModifyOriginal(t *testing.T) {
 	t.Parallel()
 
-	assertion := assert.New(t)
-
 	ptr := New[testStruct]()
-	ptr.Update(func(val *testStruct) {
-		val.Name = "original"
-		val.Value = 1
-	})
+	ptr.Update(func(val *testStruct) { *val = testStruct{Name: "original", Value: 1} })
+	snapshot := ptr.Load()
+	ptr.Update(func(val *testStruct) { *val = testStruct{Name: "modified", Value: 2} })
 
-	snapshot := *ptr.Load()
-
-	ptr.Update(func(val *testStruct) {
-		val.Name = "modified"
-		val.Value = 2
-	})
-
-	assertion.Equal("original", snapshot.Name)
-	assertion.Equal(1, snapshot.Value)
-
-	current := ptr.Load()
-	assertion.Equal("modified", current.Name)
-	assertion.Equal(2, current.Value)
+	assert.Equal(t, &testStruct{Name: "original", Value: 1}, snapshot)
+	assert.Equal(t, &testStruct{Name: "modified", Value: 2}, ptr.Load())
 }

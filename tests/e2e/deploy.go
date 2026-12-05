@@ -2,10 +2,11 @@ package main
 
 import (
 	"context"
+	_ "embed"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"github.com/pkg/errors"
 )
@@ -13,42 +14,87 @@ import (
 const (
 	panixDeploySubcommand  = "deploy"
 	panixSecretsSubcommand = "secrets"
+	panixConfigName        = "panix.nix"
 )
 
-func runPanixDeployWithArgs(configPath string, extraArgs []string, envVars ...string) error {
-	return runPanixCommandWithArgs(panixDeploySubcommand, configPath, extraArgs, envVars...)
+type panixConfig struct {
+	path  string
+	phase deployPhase
 }
 
-// runPanixSecretsWithArgs runs the Inspect+Secrets phases only: used to prove
-// the conditional write skip on an already bootstrapped machine.
-func runPanixSecretsWithArgs(configPath string, extraArgs []string, envVars ...string) error {
-	return runPanixCommandWithArgs(panixSecretsSubcommand, configPath, extraArgs, envVars...)
+type panixFixtureInputs struct {
+	Phase                   deployPhase `json:"phase"`
+	Scope                   testScope   `json:"scope"`
+	E2EDir                  string      `json:"e2eDir"`
+	KeyPath                 string      `json:"keyPath"`
+	KexecInstallerPath      string      `json:"kexecInstallerPath"`
+	NixInstallerPath        string      `json:"nixInstallerPath"`
+	ISOHardwareConfigPath   string      `json:"isoHardwareConfigPath"`
+	KexecHardwareConfigPath string      `json:"kexecHardwareConfigPath"`
 }
 
-func runPanixCommandWithArgs(subcommand, configPath string, extraArgs []string, envVars ...string) error {
-	root := findProjectRoot()
+//go:embed testdata/panix.nix
+var panixFixture []byte
 
-	mode := envValue(envVars, "PANIX_TEST_MODE")
-	if mode == "" {
-		mode = "default"
+// withPanixConfig stages the module and its inputs together because restricted
+// eval can read files in the config directory but cannot read environment vars.
+func withPanixConfig(inputs panixFixtureInputs, run func(panixConfig) error) error {
+	dir, err := os.MkdirTemp("", "panix-e2e-config-")
+	if err != nil {
+		return errors.Wrap(err, "create e2e config directory")
 	}
 
-	panixLogPath := filepath.Join(logDirPath, "panix-"+mode+".log")
-	e2eDir := filepath.Join(root, "tests", "e2e")
+	defer func() { _ = os.RemoveAll(dir) }()
 
-	return runPanixInConsole(root, subcommand, configPath, panixLogPath, extraArgs, envVars, e2eDir)
+	data, err := json.Marshal(struct {
+		panixFixtureInputs
+
+		Ports map[string]int `json:"ports"`
+	}{panixFixtureInputs: inputs, Ports: fixturePorts()})
+	if err != nil {
+		return errors.Wrap(err, "encode e2e fixture inputs")
+	}
+
+	for _, file := range []struct {
+		name string
+		data []byte
+	}{
+		{"fixture-input.json", data},
+		{panixConfigName, panixFixture},
+	} {
+		err = os.WriteFile(filepath.Join(dir, file.name), file.data, filePerm)
+		if err != nil {
+			return errors.Wrapf(err, "stage e2e config file %s", file.name)
+		}
+	}
+
+	return run(panixConfig{path: filepath.Join(dir, panixConfigName), phase: inputs.Phase})
 }
 
-func runPanixInConsole(root, subcommand, configPath, panixLogPath string, extraArgs []string, envVars []string, e2eDir string) error {
+func runPanixCommandWithArgs(subcommand string, config panixConfig, extraArgs []string) error {
+	return config.run(subcommand, extraArgs, nil)
+}
+
+func runPanixDeployToLog(config panixConfig, extraArgs []string, outputPath string) error {
+	output, err := os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, filePerm) //nolint:gosec // harness-owned diagnostic log
+	if err != nil {
+		return errors.Wrap(err, "open deploy output log")
+	}
+
+	defer closeWithoutErrCheck(output)
+
+	return config.run(panixDeploySubcommand, extraArgs, output)
+}
+
+func (config panixConfig) run(subcommand string, extraArgs []string, output *os.File) error {
 	stopSequentialMgr()
 
-	bin, baseArgs := panixExecArgs(root)
+	root := findProjectRoot()
+	bin, cmdArgs := panixExecArgs(root)
+	panixLogPath := filepath.Join(logDirPath, "panix-"+string(config.phase)+".log")
 
-	var cmdArgs []string
-
-	cmdArgs = append(cmdArgs, baseArgs...)
 	cmdArgs = append(cmdArgs,
-		subcommand, "-c", configPath,
+		subcommand, "-c", config.path,
 		"--exit-on-complete",
 		"--log", "--log-file", panixLogPath,
 	)
@@ -57,27 +103,15 @@ func runPanixInConsole(root, subcommand, configPath, panixLogPath string, extraA
 	cmd := exec.CommandContext(context.Background(), bin, cmdArgs...) //nolint:gosec
 	cmd.Dir = root
 
-	cleanEnv := sanitizedOsEnviron("PANIX_TEST_MODE")
-	cmd.Env = append(append(cleanEnv, envVars...), "PANIX_E2E_DIR="+e2eDir)
+	// Pass the original files to preserve Panix's terminal detection.
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 
-	return errors.Wrap(cmd.Run(), "run panix")
-}
-
-func envValue(envVars []string, key string) string {
-	prefix := key + "="
-
-	for _, envVar := range envVars {
-		if strings.HasPrefix(envVar, prefix) {
-			result, _ := strings.CutPrefix(envVar, prefix)
-
-			return result
-		}
+	if output != nil {
+		cmd.Stdout, cmd.Stderr = output, output
 	}
 
-	return ""
+	return errors.Wrap(cmd.Run(), "run panix")
 }
 
 func panixExecArgs(root string) (string, []string) {
@@ -86,24 +120,4 @@ func panixExecArgs(root string) (string, []string) {
 	}
 
 	return "go", []string{"run", root + "/cmd/panix"}
-}
-
-func sanitizedOsEnviron(stripKeys ...string) []string {
-	stripSet := make(map[string]struct{}, len(stripKeys))
-	for _, k := range stripKeys {
-		stripSet[k] = struct{}{}
-	}
-
-	var result []string
-
-	for _, env := range os.Environ() {
-		key, _, _ := strings.Cut(env, "=")
-		if _, strip := stripSet[key]; strip {
-			continue
-		}
-
-		result = append(result, env)
-	}
-
-	return result
 }

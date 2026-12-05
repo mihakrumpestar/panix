@@ -266,14 +266,15 @@ func (m *model) handleForceQuit() zeroterm.Cmd {
 }
 
 func (m *model) setFailedMachinesErrorIfNil() {
-	if m.err != nil {
+	// Replay displays captured results and may not have live fleet logs.
+	if m.isSnapshot || m.err != nil {
 		return
 	}
 
 	m.conf.Fleet.Recalculate(m.conf.Phases)
 	logFinalState(m.conf)
 
-	for _, fleetLeaf := range m.conf.Fleet.AllMachines() {
+	for fleetLeaf := range m.conf.Fleet.AllMachines() {
 		if fleetLeaf.Machine.State.Load().Status == stats.Failed {
 			m.err = errMachinesFailed
 

@@ -11,30 +11,29 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 )
 
-// Config is the main internal and external state source.
-//
-//nolint:lll
+// Config holds the resolved deployment and live workflow state. It is also
+// the on-disk snapshot format.
 type Config struct {
-	Nix *nixver.Info `yaml:"-" json:"nix,omitempty"`
+	Nix *nixver.Info `json:"nix,omitempty"`
 
 	// Internal, exportable
-	Snapshot Snapshot      `yaml:"-" json:"snapshot"`
-	Phases   []phase.Phase `yaml:"-" json:"phases"`
+	Snapshot Snapshot      `json:"snapshot"`
+	Phases   []phase.Phase `json:"phases"`
 
-	Flags       flags.Flags                   `yaml:"flags" json:"flags" desc:"Flags (CLI and YAML)"`
-	OutputTypes installable.CustomOutputTypes `yaml:"output_types" json:"output_types,omitempty" desc:"Custom output type presets, applied as defaults to installables of that type"`
-	Fleet       *fleet.Fleet                  `yaml:"fleet,required" json:"fleet" validate:"required" desc:"Fleet configuration"`
+	Flags       flags.Flags                   `json:"flags"`
+	OutputTypes installable.CustomOutputTypes `json:"output_types,omitempty"`
+	Fleet       *fleet.Fleet                  `json:"fleet"`
 
-	Theme Theme `yaml:"-" json:"-"`
+	Theme Theme `json:"-"`
 }
 
 type Snapshot struct {
-	PanixVersion string    `yaml:"-" json:"panix_version"`
-	StartTime    time.Time `yaml:"-" json:"start_time"`
+	PanixVersion string    `json:"panix_version"`
+	StartTime    time.Time `json:"start_time"`
 
-	Reason        SnapshotReason       `yaml:"-" json:"reason"`
-	SnapshotTime  time.Time            `yaml:"-" json:"snapshot_time"`
-	WorkflowError *jsonerror.JSONError `yaml:"-" json:"workflow_error,omitempty"`
+	Reason        SnapshotReason       `json:"reason"`
+	SnapshotTime  time.Time            `json:"snapshot_time"`
+	WorkflowError *jsonerror.JSONError `json:"workflow_error,omitempty"`
 }
 
 type SnapshotReason string
@@ -49,30 +48,13 @@ func (sr SnapshotReason) String() string {
 	return string(sr)
 }
 
-func (c *Config) PostUnmarshalInit() error {
-	err := c.resolveTheme()
-	if err != nil {
-		return err
-	}
-
-	c.postUnmarshalInitDerived()
-
-	return nil
-}
-
 // PostUnmarshalSnapshotInit rehydrates a decoded snapshot. Theme resolution is
-// best-effort: snapshots are debugging artifacts, so an empty or unknown theme
-// name, a broken themes file or an unavailable config directory falls back to the
-// built-in default instead of failing the load. Normal config loading stays
-// strict through PostUnmarshalInit.
-func (c *Config) PostUnmarshalSnapshotInit() {
-	c.resolveSnapshotTheme()
-	c.postUnmarshalInitDerived()
-}
+// best-effort and does not prevent replay.
+func (c *Config) PostUnmarshalSnapshotInit(themesFile *string) {
+	c.resolveSnapshotTheme(themesFile)
 
-func (c *Config) postUnmarshalInitDerived() {
 	if c.Fleet != nil {
 		c.Fleet.PostUnmarshalInit()
-		c.Fleet.RecalculateCachesOnly(c.Phases)
+		c.Fleet.RefreshMachineInfos()
 	}
 }

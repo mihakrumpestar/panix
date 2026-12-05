@@ -12,6 +12,11 @@ import (
 	"github.com/pkg/errors"
 )
 
+type rootProbe struct {
+	isRoot bool
+	probed bool
+}
+
 // RefreshSuperuser probes whether the SSH user of the active connection is root
 // and stores it in MetaInspect.IsRoot. Activate re-probes because the connection
 // may have switched since Inspect (kexec, bootstrap reboot), and every
@@ -25,38 +30,30 @@ func RefreshSuperuser(exc *executioner.Executioner, mach *machine.Machine) error
 		executioner.OnFailure(func(log *command.CommandLog, err error) error {
 			return errors.Wrap(err, log.Output.String())
 		}),
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			output := strings.Trim(log.Output.String(), "\n ")
-
-			parsedOutput, err := strconv.ParseUint(output, 10, 64)
-			if err != nil {
-				return errors.Wrapf(err, "failed to parse raw output %s to uint", strconv.Quote(output))
-			}
-
+		OnResult(rootProbe{isRoot: true}, parseRootProbe, func(result rootProbe) {
+			// A dry run must not overwrite a real Inspect result obtained
+			// under --dry-run-with-inspect.
 			mach.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				mi.IsRoot = parsedOutput == 0
-				mi.IsRootProbed = true
-			})
-
-			return nil
-		}),
-		executioner.OnDryRun(func() {
-			// A dry-run probe has no real answer: keep an already-probed
-			// real value (a real Inspect under --dry-run-with-inspect)
-			// instead of a placeholder that would make the preview lie
-			// about the elevation a real run would use.
-			mach.MetaInspect.Update(func(mi *machine.MetaInspect) {
-				if !mi.IsRootProbed {
-					mi.IsRoot = true
+				if result.probed || !mi.IsRootProbed {
+					mi.IsRoot = result.isRoot
+					mi.IsRootProbed = result.probed
 				}
 			})
 		}),
 	)
+
+	return errors.Wrap(err, "superuser check failed")
+}
+
+func parseRootProbe(log *command.CommandLog) (rootProbe, error) {
+	output := strings.Trim(log.Output.String(), "\n ")
+
+	uid, err := strconv.ParseUint(output, 10, 64)
 	if err != nil {
-		return errors.Wrap(err, "superuser check failed")
+		return rootProbe{}, errors.Wrapf(err, "failed to parse raw output %s to uint", strconv.Quote(output))
 	}
 
-	return nil
+	return rootProbe{isRoot: uid == 0, probed: true}, nil
 }
 
 // ValidateTargetUser enforces the su -l precondition: only a root executor

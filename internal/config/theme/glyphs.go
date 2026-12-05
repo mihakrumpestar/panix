@@ -53,18 +53,7 @@ func collectGlyphs(value reflect.Value, path string, out map[string]string) {
 // collectStructGlyphs recurses into the exported fields of a struct value,
 // recording glyph-tagged string leaves and descending into everything else.
 func collectStructGlyphs(value reflect.Value, path string, out map[string]string) {
-	typ := value.Type()
-
-	for index := range typ.NumField() {
-		field := typ.Field(index)
-		if field.PkgPath != "" {
-			continue // unexported: not part of the theme surface
-		}
-
-		if isDerived(field) {
-			continue // derived render field: not a serializable glyph
-		}
-
+	for index, field := range rawFields(value.Type()) {
 		child := field.Name
 		if path != "" {
 			child = path + "." + field.Name

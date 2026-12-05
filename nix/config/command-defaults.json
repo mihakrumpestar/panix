@@ -1,0 +1,33 @@
+{
+  "nix": {
+    "experimental_features": ["--extra-experimental-features", "nix-command flakes"],
+    "build_default_flags": ["--no-link", "--print-out-paths", "--keep-going"],
+    "copy_default_flags": ["--to", "$PANIX_STORE_URL", "--no-check-sigs"],
+    "nixos_install_default_flags": ["--no-root-passwd", "--no-channel-copy", "--system", "$PANIX_CLOSURE", "--root", "/mnt"],
+    "profile_add_default_flags": ["$PANIX_CLOSURE"],
+    "nix_env_list_generations_default_flags": ["--profile", "$PANIX_PROFILE_PATH", "--list-generations"],
+    "nix_env_set_default_flags": ["--profile", "$PANIX_PROFILE_PATH", "--set", "$PANIX_CLOSURE"],
+    "build_command": ["nix", "build"],
+    "copy_command": ["nix", "copy"],
+    "nixos_install_command": ["nixos-install"],
+    "nix_env_command": ["nix-env"]
+  },
+  "rsync": {
+    "rsync_command": ["rsync"],
+    "rsync_default_flags": ["-rcEx", "--mkpath", "--perms"]
+  },
+  "generate": {
+    "command": ["nixos-generate-config"],
+    "args": ["--show-hardware-config", "--no-filesystems"]
+  },
+  "installer": {
+    "args": ["install", "--no-confirm"]
+  },
+  "curl": {
+    "curl_command": ["curl"],
+    "curl_default_flags": ["--fail", "-#", "-L"]
+  },
+  "kexec": {
+    "tar_command": ["tar"]
+  }
+}

@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/mihakrumpestar/panix/pkg/buffer"
+	"github.com/mihakrumpestar/panix/pkg/tui/style"
 )
 
 // ZoneID identifies a clickable zone within rendered output.
@@ -45,12 +46,17 @@ func (id ZoneID) FormatClose(dst []byte) []byte {
 // Equal reports whether two zone IDs are the same.
 func (id ZoneID) Equal(other ZoneID) bool { return id.id == other.id }
 
+// MarkLine appends one line wrapped in the zone's markers.
+func (id ZoneID) MarkLine(line []byte, dst *buffer.LinesBuf) {
+	dst.WriteLine3(id.open, line, id.close)
+}
+
 // MarkBuf wraps each line of view (split by \n) with zone open/close
 // markers and appends the resulting lines to dst.
 // An empty view still produces one zone-marked empty line.
 func (id ZoneID) MarkBuf(view []byte, dst *buffer.LinesBuf) {
 	if len(view) == 0 {
-		dst.WriteLine3(id.open, nil, id.close)
+		id.MarkLine(nil, dst)
 
 		return
 	}
@@ -58,12 +64,12 @@ func (id ZoneID) MarkBuf(view []byte, dst *buffer.LinesBuf) {
 	for len(view) > 0 {
 		idx := bytes.IndexByte(view, '\n')
 		if idx < 0 {
-			dst.WriteLine3(id.open, view, id.close)
+			id.MarkLine(view, dst)
 
 			return
 		}
 
-		dst.WriteLine3(id.open, view[:idx], id.close)
+		id.MarkLine(view[:idx], dst)
 		view = view[idx+1:]
 	}
 }
@@ -74,13 +80,13 @@ func (id ZoneID) MarkBuf(view []byte, dst *buffer.LinesBuf) {
 func (id ZoneID) MarkLines(src *buffer.LinesBuf, dst *buffer.LinesBuf) {
 	length := src.Len()
 	if length == 0 {
-		dst.WriteLine3(id.open, nil, id.close)
+		id.MarkLine(nil, dst)
 
 		return
 	}
 
 	for i := range length {
-		dst.WriteLine3(id.open, src.Line(i), id.close)
+		id.MarkLine(src.Line(i), dst)
 	}
 }
 
@@ -121,23 +127,10 @@ func ZoneIDAtCol(line []byte, targetCol int) (ZoneID, bool) {
 	return ZoneID{}, false
 }
 
-func skipNonZoneCSI(line []byte, pos int) int {
-	for pos < len(line) && line[pos] >= 0x20 && line[pos] <= 0x3F {
-		pos++
-	}
-
-	if pos < len(line) && line[pos] >= 0x40 && line[pos] <= 0x7E {
-		pos++
-	}
-
-	return pos
-}
-
 // parseZoneBody parses a zone marker body directly after the '[' byte:
 // <digits>z (open) or <digits>/z (close; parameters precede the
 // intermediate byte per ECMA-48). Returns (end, digits, isClose, ok);
-// ok is false when the bytes do not form a marker, and end is then the
-// position where non-marker scanning should resume.
+// the other results are used only when ok is true.
 func parseZoneBody(line []byte, pos int) (int, []byte, bool, bool) {
 	digitEnd := scanDigits(line, pos)
 	if digitEnd == pos {
@@ -182,7 +175,7 @@ func parseZoneMarker(line []byte, pos int, zoneStack []ZoneID) (int, []ZoneID) {
 
 	end, digits, isClose, ok := parseZoneBody(line, pos+1)
 	if !ok {
-		return skipNonZoneCSI(line, end), zoneStack
+		return style.SkipANSI(line, pos-1), zoneStack
 	}
 
 	uid := zoneIDFromDigits(digits)
