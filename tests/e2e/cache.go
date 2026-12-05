@@ -39,11 +39,11 @@ var (
 )
 
 func initDirs() error {
-	root := findProjectRoot()
-	cacheDirPath = filepath.Join(root, "tests", "e2e", cacheDirName)
-	logDirPath = filepath.Join(root, "tests", "e2e", logDirName)
+	dir := e2eDir()
+	cacheDirPath = filepath.Join(dir, cacheDirName)
+	logDirPath = filepath.Join(dir, logDirName)
 	e2eHardwareConfigPath = filepath.Join(cacheDirPath, "e2e-hardware-config.nix")
-	e2eKexecHardwareConfigPath = filepath.Join(root, "tests", "e2e", "testflakes", "hardware-configuration.nix")
+	e2eKexecHardwareConfigPath = filepath.Join(dir, "testflakes", "hardware-configuration.nix")
 
 	err := os.MkdirAll(cacheDirPath, dirPerm)
 	if err != nil {
@@ -62,6 +62,10 @@ func findProjectRoot() string {
 	}
 
 	return dir
+}
+
+func e2eDir() string {
+	return filepath.Join(findProjectRoot(), "tests", "e2e")
 }
 
 func checkKVM() error {
@@ -130,7 +134,7 @@ func closeWithoutErrCheck(closer io.Closer) {
 // testflakes/ssh.key. It is static and committed so nix builds (which read
 // ssh.pub via builtins.readFile) work without a prior test run.
 func ensureSSHKeys() (string, error) {
-	keyPath := filepath.Join(findProjectRoot(), "tests", "e2e", "testflakes", "ssh.key")
+	keyPath := filepath.Join(e2eDir(), "testflakes", "ssh.key")
 
 	info, err := os.Stat(keyPath)
 	if err != nil {
@@ -149,7 +153,7 @@ func ensureSSHKeys() (string, error) {
 
 // nixBuild builds a flake attribute from testflakes and returns the store path.
 func nixBuild(attr string) (string, error) {
-	testflakesDir := filepath.Join(findProjectRoot(), "tests", "e2e", "testflakes")
+	testflakesDir := filepath.Join(e2eDir(), "testflakes")
 
 	out, err := exec.CommandContext(context.Background(), "nix", "build", //nolint:gosec
 		"--print-out-paths", "--no-link",
@@ -196,24 +200,29 @@ func buildKexecInstaller() (string, error) {
 }
 
 func findTarballFile(storePath string) string {
-	// kexecInstallerTarball places .tar.gz at the store root
-	entries, err := os.ReadDir(storePath)
-	if err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".tar.gz") {
-				return filepath.Join(storePath, entry.Name())
-			}
-		}
+	// kexecInstallerTarball places .tar.gz at the store root.
+	if path := findMediaFile(storePath, ".tar.gz"); path != "" {
+		return path
 	}
 
-	// kexecTarball (new format) places .tar.xz in tarball/ subdirectory
-	candidate := filepath.Join(storePath, "tarball")
+	// kexecTarball places archives in the tarball/ subdirectory.
+	return findMediaFile(filepath.Join(storePath, "tarball"), ".tar.xz", ".tar.gz")
+}
 
-	entries, err = os.ReadDir(candidate)
-	if err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() && (strings.HasSuffix(entry.Name(), ".tar.xz") || strings.HasSuffix(entry.Name(), ".tar.gz")) {
-				return filepath.Join(candidate, entry.Name())
+func findMediaFile(dir string, suffixes ...string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+
+		for _, suffix := range suffixes {
+			if strings.HasSuffix(entry.Name(), suffix) {
+				return filepath.Join(dir, entry.Name())
 			}
 		}
 	}
@@ -227,7 +236,7 @@ const (
 )
 
 func startNixCacheServer() (*exec.Cmd, error) {
-	cfgPath := filepath.Join(findProjectRoot(), "tests", "e2e", "harmonia.toml")
+	cfgPath := filepath.Join(e2eDir(), "harmonia.toml")
 
 	cmd := exec.CommandContext(context.Background(), "harmonia-cache")
 
@@ -252,8 +261,7 @@ func startNixCacheServer() (*exec.Cmd, error) {
 		time.Sleep(cacheServerPollDelay)
 	}
 
-	_ = cmd.Process.Kill()
-	_ = cmd.Wait()
+	killAndReap(cmd)
 
 	return nil, errors.New("nix cache server did not start within 10s")
 }
@@ -268,15 +276,8 @@ func preBuildClosure(name, flakeAttrPath string) error {
 }
 
 func findISOFile(storePath string) string {
-	candidate := filepath.Join(storePath, "iso")
-
-	entries, err := os.ReadDir(candidate)
-	if err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".iso") {
-				return filepath.Join(candidate, entry.Name())
-			}
-		}
+	if path := findMediaFile(filepath.Join(storePath, "iso"), ".iso"); path != "" {
+		return path
 	}
 
 	info, statErr := os.Stat(storePath)

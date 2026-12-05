@@ -16,6 +16,7 @@ import (
 const (
 	benchDepth   = 2
 	benchBreadth = 10 // 10^2 = 100 leaf nodes
+	benchIndent  = 3
 )
 
 var (
@@ -65,25 +66,17 @@ const (
 	changeHalf
 )
 
-// collectLeafXps recursively collects all leaf node xpaths.
-func collectLeafXps(n *Node, xps *[]string) {
-	if len(n.children) == 0 && n.xpath.String() != "" {
-		*xps = append(*xps, n.xpath.String())
-	}
-
-	for _, child := range n.children {
-		collectLeafXps(child, xps)
-	}
-}
-
 // precomputedTree mirrors the tree structure with pre-computed xpath objects.
 type precomputedTree struct {
 	xp       xpath.Xpath
 	children []*precomputedTree
 }
 
-func precomputeXpaths(depth, breadth int) *precomputedTree {
-	var build func(depth int, parentXp string) *precomputedTree
+func precomputeXpaths(depth, breadth int, collectLeaves bool) (*precomputedTree, []string) {
+	var (
+		build   func(depth int, parentXp string) *precomputedTree
+		leafXps []string
+	)
 
 	build = func(depth int, parentXp string) *precomputedTree {
 		node := &precomputedTree{xp: xpath.New(parentXp)}
@@ -95,6 +88,10 @@ func precomputeXpaths(depth, breadth int) *precomputedTree {
 			}
 		}
 
+		if collectLeaves && len(node.children) == 0 {
+			leafXps = append(leafXps, parentXp)
+		}
+
 		return node
 	}
 
@@ -103,45 +100,37 @@ func precomputeXpaths(depth, breadth int) *precomputedTree {
 		pt.children = append(pt.children, build(depth-1, fmt.Sprintf("root/%d", i)))
 	}
 
-	return pt
+	return pt, leafXps
 }
 
-func buildTreeFromPrecomputed(xps *precomputedTree) *Node {
-	root := NewTree(benchStyle, 3, DefaultGlyphs())
+func (pt *precomputedTree) buildChildren(parent *Node, change changeKind, changeMap map[string]bool, version uint64) {
+	for _, childPt := range pt.children {
+		ver := uint64(1)
 
-	var build func(parent *Node, pt *precomputedTree)
-
-	build = func(parent *Node, pt *precomputedTree) {
-		for _, childPt := range pt.children {
-			child := parent.Child(childPt.xp, 1, simulateContent)
-			build(child, childPt)
+		if change != changeNone {
+			childXp := childPt.xp.String()
+			if changeMap[childXp] {
+				ver = version
+			}
 		}
+
+		child := parent.Child(childPt.xp, ver, simulateContent)
+		childPt.buildChildren(child, change, changeMap, version)
 	}
-
-	build(root, xps)
-
-	return root
 }
 
 func benchOurRender(b *testing.B, depth, breadth int, change changeKind) {
 	b.Helper()
 	b.ReportAllocs()
 
-	allXps := precomputeXpaths(depth, breadth)
-	root := buildTreeFromPrecomputed(allXps)
+	allXps, leafXps := precomputeXpaths(depth, breadth, change != changeNone)
+	root := NewTree(benchStyle, benchIndent, DefaultGlyphs())
+	allXps.buildChildren(root, changeNone, nil, 1)
 	root.Render()
 
-	var leafXps []string
-
-	changeSet := 0
-
-	if change != changeNone {
-		collectLeafXps(root, &leafXps)
-
-		changeSet = len(leafXps)
-		if change == changeHalf {
-			changeSet = len(leafXps) / 2
-		}
+	changeSet := len(leafXps)
+	if change == changeHalf {
+		changeSet /= 2
 	}
 
 	changeMap := make(map[string]bool, changeSet)
@@ -157,26 +146,7 @@ func benchOurRender(b *testing.B, depth, breadth int, change changeKind) {
 		root.BeginFrame()
 
 		version++
-
-		var rebuild func(parent *Node, pt *precomputedTree)
-
-		rebuild = func(parent *Node, pt *precomputedTree) {
-			for _, childPt := range pt.children {
-				ver := uint64(1)
-
-				if change != changeNone {
-					childXp := childPt.xp.String()
-					if changeMap[childXp] {
-						ver = version
-					}
-				}
-
-				child := parent.Child(childPt.xp, ver, simulateContent)
-				rebuild(child, childPt)
-			}
-		}
-
-		rebuild(root, allXps)
+		allXps.buildChildren(root, change, changeMap, version)
 		root.Render()
 	}
 }

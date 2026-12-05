@@ -60,17 +60,97 @@
       generatedHardwareConfigModule = {
         imports = [ ./hardware-configuration.nix ];
       };
-      opensshModule = {
-        services.openssh.enable = true;
-        services.openssh.settings.PermitRootLogin = "yes";
-      };
-      networkModule = {
-        systemd.network.wait-online.enable = false;
-      };
       substitutersModule = {
         nix.settings.substituters = lib.mkBefore [ "http://10.0.2.2:5000?priority=10" ];
         nix.settings.require-sigs = lib.mkOverride 1 false;
       };
+
+      mkInstaller =
+        installerModule: extraModules:
+        (lib.nixosSystem {
+          inherit system;
+          modules = [
+            installerModule
+            nixos-images.nixosModules.noninteractive
+            authorizedKeysModule
+            {
+              services.openssh.enable = true;
+              services.openssh.settings.PermitRootLogin = "yes";
+              systemd.network.wait-online.enable = false;
+            }
+            substitutersModule
+          ]
+          ++ extraModules;
+        }).config.system.build;
+
+      # Runtime seeds use already-baked images. They only need meta-data
+      # (hostname and instance ID) and this minimal user-data.
+      baseCloudConfig = ''
+        #cloud-config
+        disable_root: false
+      '';
+
+      mkBakeCloudConfig =
+        { withNix ? false, createUser ? false }:
+        let
+          cloudInitList = lib.concatMapStrings (item: "  - ${item}\n");
+
+          # Both bakes share the base package list. The nix-less VM receives
+          # its pinned installer from panix, not from a download in the guest.
+          packages = [
+            "rsync"
+            "curl"
+            "ca-certificates"
+          ]
+          ++ lib.optionals withNix [
+            # Provides the user D-Bus session for activations like nix-maid.
+            "dbus-user-session"
+            "xz-utils"
+          ];
+
+          # Match the nix-store that nix-maid uses during activation.
+          installNix = builtins.concatStringsSep "\n    " [
+            "|"
+            "set -eu"
+            "curl -fsSL https://releases.nixos.org/nix/nix-${pkgs.nix.version}/install -o /run/panix-e2e-install-nix"
+            "HOME=/root NIX_EXTRA_CONF='extra-experimental-features = nix-command flakes' sh /run/panix-e2e-install-nix --daemon --yes --no-channel-add"
+          ];
+          commands = [
+            "mkdir -p /root/.ssh"
+            "chmod 700 /root/.ssh"
+            "sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config"
+            "mkdir -p /etc/ssh/sshd_config.d && echo 'PermitRootLogin yes' > /etc/ssh/sshd_config.d/root-login.conf"
+            "systemctl restart sshd"
+            # Keep the root user bus and XDG_RUNTIME_DIR available for activations.
+            "loginctl enable-linger root"
+          ]
+          ++ lib.optional withNix installNix
+          ++ lib.optionals createUser [
+            "useradd -m -s /bin/bash alice"
+            "mkdir -p /home/alice/.ssh"
+            "cp /root/.ssh/authorized_keys /home/alice/.ssh/authorized_keys"
+            "chown -R alice:alice /home/alice/.ssh"
+            "chmod 700 /home/alice/.ssh"
+            "chmod 600 /home/alice/.ssh/authorized_keys"
+          ]
+          ++ [ "shutdown -h now" ];
+        in
+        baseCloudConfig
+        + ''
+          package_update: true
+          packages:
+        ''
+        + cloudInitList packages
+        + ''
+          write_files:
+            - path: /root/.ssh/authorized_keys
+              content: '${sshPubKey}'
+              owner: root:root
+              permissions: '0600'
+              defer: true
+          runcmd:
+        ''
+        + cloudInitList commands;
 
       # Build a cloud-init NoCloud seed ISO via genisoimage (same approach as
       # nixpkgs cloud-init tests). Produces a store path that IS the ISO file.
@@ -79,94 +159,14 @@
           name,
           instanceId,
           hostname,
-          withNix ? false,
-          shutdown ? false,
-          createUser ? false,
+          cloudConfig ? baseCloudConfig,
         }:
         let
           metaData = pkgs.writeText "meta-data" ''
             instance-id: ${instanceId}
             local-hostname: ${hostname}
           '';
-
-          # curl and ca-certificates are installed unconditionally: the
-          # withNix bake downloads the installer with them at bake time, and
-          # both bakes share one package list so the Debian images stay
-          # identical apart from Nix. The nix-less VM itself never downloads:
-          # the panix deploy transfers the pinned installer as a local path
-          # (see the nix-installer package).
-          packages = [
-            "rsync"
-            "curl"
-            "ca-certificates"
-          ]
-          ++ lib.optionals withNix [
-            # Needed so the D-Bus user session bus is available for user-level
-            # activations (e.g. nix-maid's sd-switch) on the Debian-nix VM.
-            # Without it there is no /run/user/<uid>/bus socket to connect to.
-            "dbus-user-session"
-            "xz-utils"
-          ];
-          pkgLines = lib.concatMapStrings (p: "  - ${p}\n") packages;
-
-          # Packages, SSH keys, and sshd config are only set up during baking
-          # (shutdown=true). Runtime seeds boot against already-baked images
-          # where everything is pre-configured: they only need meta-data
-          # (hostname/instance-id) with a minimal user-data.
-          # nix-maid runs nixpkgs' upstream nix-store during activation. Use
-          # the same Nix release for the guest so both read the same config.
-          nixInstallCmd = lib.optionalString withNix (
-            lib.concatStrings [
-              "  - |\n"
-              "    set -eu\n"
-              "    curl -fsSL https://releases.nixos.org/nix/nix-${pkgs.nix.version}/install -o /run/panix-e2e-install-nix\n"
-              "    HOME=/root NIX_EXTRA_CONF='extra-experimental-features = nix-command flakes' sh /run/panix-e2e-install-nix --daemon --yes --no-channel-add\n"
-            ]
-          );
-          shutdownCmd = lib.optionalString shutdown "  - shutdown -h now\n";
-          createUserCmd = lib.optionalString createUser (
-            lib.concatStrings [
-              "  - useradd -m -s /bin/bash alice\n"
-              "  - mkdir -p /home/alice/.ssh\n"
-              "  - cp /root/.ssh/authorized_keys /home/alice/.ssh/authorized_keys\n"
-              "  - chown -R alice:alice /home/alice/.ssh\n"
-              "  - chmod 700 /home/alice/.ssh\n"
-              "  - chmod 600 /home/alice/.ssh/authorized_keys\n"
-            ]
-          );
-
-          userData = pkgs.writeText "user-data" (
-            if shutdown then
-              lib.concatStrings [
-                "#cloud-config\n"
-                "disable_root: false\n"
-                "package_update: true\n"
-                "packages:\n"
-                pkgLines
-                "write_files:\n"
-                "  - path: /root/.ssh/authorized_keys\n"
-                "    content: '${sshPubKey}'\n"
-                "    owner: root:root\n"
-                "    permissions: '0600'\n"
-                "    defer: true\n"
-                "runcmd:\n"
-                "  - mkdir -p /root/.ssh\n"
-                "  - chmod 700 /root/.ssh\n"
-                "  - sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config\n"
-                "  - mkdir -p /etc/ssh/sshd_config.d && echo 'PermitRootLogin yes' > /etc/ssh/sshd_config.d/root-login.conf\n"
-                "  - systemctl restart sshd\n"
-                # Keep root's systemd user manager (user@0.service) running at
-                # boot in the baked image, so user-level activations (e.g.
-                # nix-maid's systemd-tmpfiles --user and sd-switch) have a
-                # D-Bus session and XDG_RUNTIME_DIR available.
-                "  - loginctl enable-linger root\n"
-                nixInstallCmd
-                createUserCmd
-                shutdownCmd
-              ]
-            else
-              "#cloud-config\ndisable_root: false\n"
-          );
+          userData = pkgs.writeText "user-data" cloudConfig;
         in
         pkgs.runCommand name
           {
@@ -244,54 +244,34 @@
 
       packages.${system} = {
         installer-iso =
-          (nixpkgs.lib.nixosSystem {
-            inherit system;
-            modules = [
-              nixos-images.nixosModules.image-installer
-              nixos-images.nixosModules.noninteractive
-              authorizedKeysModule
-              opensshModule
-              networkModule
-              substitutersModule
-              {
-                networking.wireless.enable = lib.mkForce false;
-                environment.systemPackages = [ pkgs.rsync ];
+          (mkInstaller nixos-images.nixosModules.image-installer [
+            {
+              networking.wireless.enable = lib.mkForce false;
+              environment.systemPackages = [ pkgs.rsync ];
 
-                # Reduce bootloader countdown (default is 10s in iso-image.nix)
-                # NOTE: 0 means "disabled/wait forever" in syslinux (BIOS boot), so use 1
-                boot.loader.timeout = lib.mkForce 1;
+              # Reduce bootloader countdown (default is 10s in iso-image.nix)
+              # NOTE: 0 means "disabled/wait forever" in syslinux (BIOS boot), so use 1
+              boot.loader.timeout = lib.mkForce 1;
 
-                # Disable Tor hidden SSH service (not needed for automated installs, saves 30-90s)
-                # Must also re-enable SSH since tor-ssh module was providing it
-                tor-ssh.enable = lib.mkForce false;
+              # Disable Tor hidden SSH service (not needed for automated installs, saves 30-90s)
+              # Must also re-enable SSH since tor-ssh module was providing it
+              tor-ssh.enable = lib.mkForce false;
 
-                # Disable WiFi daemon (not needed in VMs)
-                networking.wireless.iwd.enable = lib.mkForce false;
+              # Disable WiFi daemon (not needed in VMs)
+              networking.wireless.iwd.enable = lib.mkForce false;
 
-                # NetworkManager is redundant with systemd-networkd
-                networking.networkmanager.enable = lib.mkForce false;
+              # NetworkManager is redundant with systemd-networkd
+              networking.networkmanager.enable = lib.mkForce false;
 
-                # No RAID or full hardware scanning needed in VMs
-                boot.swraid.enable = lib.mkForce false;
-                hardware.enableAllHardware = lib.mkForce false;
-              }
-            ];
-          }).config.system.build.isoImage;
+              # No RAID or full hardware scanning needed in VMs
+              boot.swraid.enable = lib.mkForce false;
+              hardware.enableAllHardware = lib.mkForce false;
+            }
+          ]).isoImage;
 
         # Pre-build is at URL: https://github.com/nix-community/nixos-images/releases/latest/download/nixos-kexec-installer-noninteractive-x86_64-linux.tar.gz
         # Repo also contains instructions on how to build and package it properly
-        kexec-installer =
-          (nixpkgs.lib.nixosSystem {
-            inherit system;
-            modules = [
-              nixos-images.nixosModules.kexec-installer
-              nixos-images.nixosModules.noninteractive
-              authorizedKeysModule
-              opensshModule
-              networkModule
-              substitutersModule
-            ];
-          }).config.system.build.kexecInstallerTarball;
+        kexec-installer = (mkInstaller nixos-images.nixosModules.kexec-installer [ ]).kexecInstallerTarball;
 
         # Locked nix-installer release binary for the air-gapped nix-install
         # bootstrap scenario (systemConfigs.test-system-manager-nixinstall):
@@ -364,16 +344,17 @@
           name = "bake-seed.iso";
           instanceId = "debian-bake";
           hostname = "bake-vm";
-          shutdown = true;
+          cloudConfig = mkBakeCloudConfig { };
         };
 
         bake-seed-nix-iso = mkCloudInitSeed {
           name = "bake-seed-nix.iso";
           instanceId = "debian-bake-nix";
           hostname = "bake-vm-nix";
-          withNix = true;
-          shutdown = true;
-          createUser = true;
+          cloudConfig = mkBakeCloudConfig {
+            withNix = true;
+            createUser = true;
+          };
         };
 
         # Simple test package for E2E verification of `packages` deploy type.

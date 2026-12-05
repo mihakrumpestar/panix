@@ -1,7 +1,5 @@
 package main
 
-import "fmt"
-
 type guestRole uint8
 
 // Keep the role order used to reap owned VM processes.
@@ -232,10 +230,7 @@ func startTestVMs(vms *testVMs, res *testResources) error {
 func startGuest(spec guestSpec, media guestMedia) (*qemuVM, error) {
 	step := startStep("Start %s (port %d)", spec.bootLabel(), spec.port)
 
-	guest, err := startQEMU(spec.logName, spec.port, spec.network,
-		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio,cache=unsafe", media.disk),
-		"-cdrom", media.cdrom,
-	)
+	guest, err := startQEMU(spec.logName, spec.port, spec.network, media.qemuArgs(",cache=unsafe")...)
 	if err != nil {
 		step.Fail(err)
 

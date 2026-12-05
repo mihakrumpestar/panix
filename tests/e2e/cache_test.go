@@ -30,6 +30,78 @@ func TestInitDirsScopesHardwareConfigPaths(t *testing.T) {
 	assert.Equal(t, filepath.Join(e2eDir, "testflakes", "hardware-configuration.nix"), e2eKexecHardwareConfigPath)
 }
 
+func TestInstallerMediaLookup(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name  string
+		find  func(string) string
+		files []string
+		want  string
+	}{
+		{
+			name: "ISO directory", find: findISOFile,
+			files: []string{"output/iso/ignored.txt", "output/iso/second.iso", "output/iso/first.iso", "output/iso/0.iso/nested"},
+			want:  "output/iso/first.iso",
+		},
+		{
+			name: "ISO file output", find: findISOFile,
+			files: []string{"output"},
+			want:  "output",
+		},
+		{
+			name: "no root ISO search", find: findISOFile,
+			files: []string{"output/installer.iso"},
+		},
+		{
+			name: "root gzip takes precedence", find: findTarballFile,
+			files: []string{"output/installer.tar.gz", "output/tarball/installer.tar.xz"},
+			want:  "output/installer.tar.gz",
+		},
+		{
+			name: "nested xz", find: findTarballFile,
+			files: []string{"output/ignored.tar.xz", "output/tarball/installer.tar.xz"},
+			want:  "output/tarball/installer.tar.xz",
+		},
+		{
+			name: "nested gzip", find: findTarballFile,
+			files: []string{"output/tarball/installer.tar.gz"},
+			want:  "output/tarball/installer.tar.gz",
+		},
+		{
+			name: "no root xz search", find: findTarballFile,
+			files: []string{"output/installer.tar.xz"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			for _, name := range tt.files {
+				path := filepath.Join(dir, name)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), dirPerm))
+				require.NoError(t, os.WriteFile(path, nil, filePerm))
+			}
+
+			got := tt.find(filepath.Join(dir, "output"))
+			if tt.want == "" {
+				assert.Empty(t, got)
+			} else {
+				assert.Equal(t, filepath.Join(dir, tt.want), got)
+			}
+		})
+	}
+}
+
+func useTestLogDir(t *testing.T, dir string) {
+	t.Helper()
+
+	oldLogDir := logDirPath
+	logDirPath = dir
+
+	t.Cleanup(func() { logDirPath = oldLogDir })
+}
+
 func stubCheckDepsTools(t *testing.T) {
 	t.Helper()
 

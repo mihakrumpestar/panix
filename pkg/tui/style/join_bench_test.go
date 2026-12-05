@@ -7,67 +7,57 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 )
 
+const (
+	benchJoinIcon     = "📋 "
+	benchJoinBuild    = "BUILD"
+	benchJoinTallIcon = benchJoinIcon + "\n   "
+	benchJoinFlakes   = "flake1\nflake2\nflake3"
+	benchJoinDuration = " (1.23s)"
+)
+
 func Benchmark__JoinHorizontal_Top_SameHeight(b *testing.B) {
-	blocks := strsToLineBufs("📋 ", "BUILD", " (1.23s)")
-	defer releaseLineBufs(blocks)
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		buf := buffer.NewLinesBuf()
-		JoinHorizontalBufs(buf, Top, blocks...)
-		buf.Release()
-	}
+	benchmarkJoinHorizontal(b, benchJoinIcon, benchJoinBuild, benchJoinDuration)
 }
 
 func Benchmark_Lipgloss__JoinHorizontal_Top_SameHeight(b *testing.B) {
-	icon := "📋 "
-	label := "BUILD"
-	dur := " (1.23s)"
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		_ = lipgloss.JoinHorizontal(lipgloss.Top, icon, label, dur)
-	}
+	benchmarkLipglossJoinHorizontal(b, benchJoinIcon, benchJoinBuild, benchJoinDuration)
 }
 
 func Benchmark__JoinHorizontal_Top_DiffHeight(b *testing.B) {
-	blocks := strsToLineBufs("📋 \n   ", "flake1\nflake2\nflake3", " (1.23s)")
-	defer releaseLineBufs(blocks)
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		buf := buffer.NewLinesBuf()
-		JoinHorizontalBufs(buf, Top, blocks...)
-		buf.Release()
-	}
+	benchmarkJoinHorizontal(b, benchJoinTallIcon, benchJoinFlakes, benchJoinDuration)
 }
 
 func Benchmark_Lipgloss__JoinHorizontal_Top_DiffHeight(b *testing.B) {
-	icon := "📋 \n   "
-	label := "flake1\nflake2\nflake3"
-	dur := " (1.23s)"
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		_ = lipgloss.JoinHorizontal(lipgloss.Top, icon, label, dur)
-	}
+	benchmarkLipglossJoinHorizontal(b, benchJoinTallIcon, benchJoinFlakes, benchJoinDuration)
 }
 
 func Benchmark__JoinHorizontal_Top_WithANSI(b *testing.B) {
-	sty := NewStyle().Foreground(Color("#8BE9FD"))
+	sty := NewStyle().Foreground(Color(benchCyan))
 
-	blocks := strsToLineBufs(
-		string(sty.RenderLine([]byte("📋 "))),
-		string(sty.RenderLine([]byte("flake1\nflake2\nflake3"))),
-		string(sty.RenderLine([]byte(" (1.23s)"))),
+	benchmarkJoinHorizontal(b,
+		string(sty.RenderLine([]byte(benchJoinIcon))),
+		string(sty.RenderLine([]byte(benchJoinFlakes))),
+		string(sty.RenderLine([]byte(benchJoinDuration))),
 	)
+}
+
+func Benchmark_Lipgloss__JoinHorizontal_Top_WithANSI(b *testing.B) {
+	sty := lipgloss.NewStyle().Foreground(lipgloss.Color(benchCyan))
+
+	benchmarkLipglossJoinHorizontal(b, sty.Render(benchJoinIcon), sty.Render(benchJoinFlakes), sty.Render(benchJoinDuration))
+}
+
+func benchmarkJoinHorizontal(b *testing.B, input ...string) {
+	b.Helper()
+
+	blocks := strsToLineBufs(input...)
 	defer releaseLineBufs(blocks)
 
-	b.ResetTimer()
+	benchmarkJoinHorizontalBufs(b, blocks...)
+}
+
+func benchmarkJoinHorizontalBufs(b *testing.B, blocks ...*buffer.LinesBuf) {
+	b.Helper()
 
 	for b.Loop() {
 		buf := buffer.NewLinesBuf()
@@ -76,15 +66,10 @@ func Benchmark__JoinHorizontal_Top_WithANSI(b *testing.B) {
 	}
 }
 
-func Benchmark_Lipgloss__JoinHorizontal_Top_WithANSI(b *testing.B) {
-	ls := lipgloss.NewStyle().Foreground(lipgloss.Color("#8BE9FD"))
-	icon := ls.Render("📋 ")
-	label := ls.Render("flake1\nflake2\nflake3")
-	dur := ls.Render(" (1.23s)")
-
-	b.ResetTimer()
+func benchmarkLipglossJoinHorizontal(b *testing.B, blocks ...string) {
+	b.Helper()
 
 	for b.Loop() {
-		_ = lipgloss.JoinHorizontal(lipgloss.Top, icon, label, dur)
+		_ = lipgloss.JoinHorizontal(lipgloss.Top, blocks...)
 	}
 }

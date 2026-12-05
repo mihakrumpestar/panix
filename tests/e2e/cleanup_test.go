@@ -4,8 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // stagedHardwareConfigRelPath mirrors the repo-relative location of the
@@ -27,82 +29,99 @@ func runTestGit(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// initIgnoredHardwareConfigRepo creates a git repository in dir with an initial
-// commit that gitignores relPath, mirroring panix's committed .gitignore, then
-// creates the ignored config file. The fixture commit (identity supplied
-// inline) is required because git restore --staged reads HEAD; without one it
-// cannot drop the intent-to-add entry.
-func initIgnoredHardwareConfigRepo(t *testing.T, dir, relPath string) {
+func commitFixture(t *testing.T, dir string) {
 	t.Helper()
+
+	runTestGit(t, dir, "-c", "user.name=panix-e2e", "-c", "user.email=panix-e2e@example.invalid",
+		"-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "fixture")
+}
+
+// newIgnoredHardwareConfigRepo returns a scratch repository and its ignored
+// hardware config. The initial commit supplies HEAD for git restore --staged.
+func newIgnoredHardwareConfigRepo(t *testing.T) (string, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, stagedHardwareConfigRelPath)
 
 	runTestGit(t, dir, "-c", "init.defaultBranch=main", "init", "-q")
 
-	err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(relPath+"\n"), filePerm)
+	err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(stagedHardwareConfigRelPath+"\n"), filePerm)
 	if err != nil {
 		t.Fatalf("write .gitignore: %v", err)
 	}
 
 	runTestGit(t, dir, "add", ".gitignore")
-	runTestGit(t, dir, "-c", "user.name=panix-e2e", "-c", "user.email=panix-e2e@example.invalid",
-		"-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+	commitFixture(t, dir)
 
-	absPath := filepath.Join(dir, relPath)
-
-	err = os.MkdirAll(filepath.Dir(absPath), dirPerm)
+	err = os.MkdirAll(filepath.Dir(path), dirPerm)
 	if err != nil {
 		t.Fatalf("create fixture directory: %v", err)
 	}
 
-	err = os.WriteFile(absPath, []byte("{}\n"), filePerm)
+	err = os.WriteFile(path, []byte("{}\n"), filePerm)
 	if err != nil {
 		t.Fatalf("write fixture config: %v", err)
 	}
-}
 
-// configExists reports whether the generated config at path still exists.
-func configExists(path string) bool {
-	_, err := os.Stat(path)
-
-	return err == nil
+	return dir, path
 }
 
 func TestCleanupGeneratedHardwareConfig(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
+	dir, path := newIgnoredHardwareConfigRepo(t)
 	relPath := stagedHardwareConfigRelPath
-	absPath := filepath.Join(dir, relPath)
-
-	initIgnoredHardwareConfigRepo(t, dir, relPath)
 
 	runTestGit(t, dir, "add", "-fN", "--", relPath)
+	require.Contains(t, runTestGit(t, dir, "ls-files"), relPath, "expected an intent-to-add entry before cleanup")
 
-	if !strings.Contains(runTestGit(t, dir, "ls-files"), relPath) {
-		t.Fatal("expected an intent-to-add entry before cleanup")
+	// Run twice to prove the second cleanup is harmless.
+	for range 2 {
+		cleanupGeneratedHardwareConfig(dir, path)
+		assert.NotContains(t, runTestGit(t, dir, "ls-files"), relPath, "intent-to-add entry should be removed")
+		assert.Empty(t, runTestGit(t, dir, "status", "--porcelain"), "checkout should be clean after cleanup")
+
+		_, err := os.Lstat(path)
+		assert.ErrorIs(t, err, os.ErrNotExist, "generated config should be removed")
 	}
+}
 
-	cleanupGeneratedHardwareConfig(dir, absPath)
+func TestCleanupPreservesFullyStagedHardwareConfig(t *testing.T) {
+	t.Parallel()
 
-	if strings.Contains(runTestGit(t, dir, "ls-files"), relPath) {
-		t.Error("intent-to-add entry still listed after cleanup")
-	}
+	dir, path := newIgnoredHardwareConfigRepo(t)
+	runTestGit(t, dir, "add", "-f", "--", stagedHardwareConfigRelPath)
+	indexEntry := runTestGit(t, dir, "ls-files", "--stage", "--", stagedHardwareConfigRelPath)
 
-	if status := runTestGit(t, dir, "status", "--porcelain"); status != "" {
-		t.Errorf("expected clean status after cleanup, got %q", status)
-	}
+	cleanupGeneratedHardwareConfig(dir, path)
+	assert.FileExists(t, path, "cleanup must not remove fully staged hardware config")
+	assert.Equal(t, indexEntry, runTestGit(t, dir, "ls-files", "--stage", "--", stagedHardwareConfigRelPath))
+}
 
-	if configExists(absPath) {
-		t.Error("generated config still present after cleanup")
-	}
+func TestBootstrapRequiresUnusedHardwareConfigPaths(t *testing.T) {
+	t.Parallel()
 
-	// Idempotency: a second call with no index entry and no file is a no-op.
-	cleanupGeneratedHardwareConfig(dir, absPath)
+	dir, path := newIgnoredHardwareConfigRepo(t)
+	require.ErrorContains(t, requireUnusedHardwareConfigs(dir, path), "already exists")
 
-	if status := runTestGit(t, dir, "status", "--porcelain"); status != "" {
-		t.Errorf("expected clean status after repeated cleanup, got %q", status)
-	}
+	runTestGit(t, dir, "add", "-f", "--", stagedHardwareConfigRelPath)
+	require.NoError(t, os.Remove(path))
+	require.ErrorContains(t, requireUnusedHardwareConfigs(dir, path), "already in the Git index")
 
-	if configExists(absPath) {
-		t.Error("generated config still present after repeated cleanup")
-	}
+	runTestGit(t, dir, "restore", "--staged", "--", stagedHardwareConfigRelPath)
+	require.NoError(t, requireUnusedHardwareConfigs(dir, path), "bootstrap should accept an unused path")
+}
+
+func TestBootstrapPreservesStagedRemovalOfHardwareConfig(t *testing.T) {
+	t.Parallel()
+
+	dir, path := newIgnoredHardwareConfigRepo(t)
+	runTestGit(t, dir, "add", "-f", "--", stagedHardwareConfigRelPath)
+	commitFixture(t, dir)
+	runTestGit(t, dir, "rm", "--", stagedHardwareConfigRelPath)
+	indexStatus := runTestGit(t, dir, "status", "--porcelain")
+
+	require.ErrorContains(t, requireUnusedHardwareConfigs(dir, path), "or HEAD")
+	assert.Equal(t, indexStatus, runTestGit(t, dir, "status", "--porcelain"))
 }

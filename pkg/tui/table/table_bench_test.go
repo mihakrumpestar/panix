@@ -13,16 +13,18 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
 )
 
-var defaultColumnStyles = []style.Style{{}, {}, {}}
+const largeBenchWidth = 120
 
-var largeColumnStyles = []style.Style{
-	{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-}
-
-var largeHeaders = strLines("#", "Icon", "Flake", "Config", "Machine", "Arch", "Status", "Gen", "Date", "NixOS", "Kernel")
+var (
+	simpleBenchHeaders = [...]string{"Name", "Status", "Time"}
+	simpleColumnStyles = make([]style.Style, len(simpleBenchHeaders))
+	largeBenchHeaders  = [...]string{"#", "Icon", "Flake", "Config", "Machine", "Arch", "Status", "Gen", "Date", "NixOS", "Kernel"}
+	largeHeaders       = strLines(largeBenchHeaders[:]...)
+	largeColumnStyles  = make([]style.Style, len(largeBenchHeaders))
+)
 
 func largeBenchConfig() Config {
-	return Config{Width: 120, Border: style.NormalBorder(), Headers: largeHeaders, ColumnStyles: largeColumnStyles[:11]}
+	return Config{Width: largeBenchWidth, Border: style.NormalBorder(), Headers: largeHeaders, ColumnStyles: largeColumnStyles}
 }
 
 func buildSimpleRows(count int, status string) [][][]byte {
@@ -32,6 +34,21 @@ func buildSimpleRows(count int, status string) [][][]byte {
 	}
 
 	return rows
+}
+
+func newLipglossSimpleBenchTable(width int, rows [][][]byte, styleFunc func(int, int) lipgloss.Style) *lipglosstable.Table {
+	headers := simpleBenchHeaders
+	tbl := lipglosstable.New().
+		Width(width).
+		Border(lipgloss.NormalBorder()).
+		Headers(headers[:]...).
+		StyleFunc(styleFunc)
+
+	for _, row := range rows {
+		tbl.Row(string(row[0]), string(row[1]), string(row[2]))
+	}
+
+	return tbl
 }
 
 func buildLargeRows() [][][]byte {
@@ -68,8 +85,8 @@ func buildFreshLargeRows() ([][][]byte, [][][]byte) {
 // --- Small (3 cols, 10 rows) ---
 
 func Benchmark__Table_Small(b *testing.B) {
-	cfg := borderedTestConfig(60, "Name", "Status", "Time")
-	cfg.ColumnStyles = defaultColumnStyles[:3]
+	cfg := borderedTestConfig(60, simpleBenchHeaders[:]...)
+	cfg.ColumnStyles = simpleColumnStyles
 	tbl := New(cfg)
 	tbl.SetRows(buildSimpleRows(10, "done"))
 
@@ -81,15 +98,9 @@ func Benchmark__Table_Small(b *testing.B) {
 }
 
 func Benchmark_Lipgloss__Table_Small(b *testing.B) {
-	tbl := lipglosstable.New().
-		Width(60).
-		Border(lipgloss.NormalBorder()).
-		Headers("Name", "Status", "Time").
-		StyleFunc(func(_, _ int) lipgloss.Style { return lipgloss.NewStyle() })
-
-	for i := range 10 {
-		tbl.Row(fmt.Sprintf("item-%d", i), "done", "1.23s")
-	}
+	tbl := newLipglossSimpleBenchTable(60, buildSimpleRows(10, "done"), func(_, _ int) lipgloss.Style {
+		return lipgloss.NewStyle()
+	})
 
 	b.ResetTimer()
 
@@ -101,19 +112,7 @@ func Benchmark_Lipgloss__Table_Small(b *testing.B) {
 // --- Large (11 cols, 50 rows) ---
 
 func Benchmark__Table_Large(b *testing.B) {
-	rows := buildLargeRows()
-
-	tbl := New(largeBenchConfig())
-
-	tbl.SetRows(rows)
-	_ = tbl.Render()
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		tbl.SetRows(rows)
-		_ = tbl.Render()
-	}
+	benchTableNoChange(b)
 }
 
 func Benchmark__Table_Large_FreshRows(b *testing.B) {
@@ -134,51 +133,21 @@ func Benchmark__Table_Large_FreshRows(b *testing.B) {
 
 func Benchmark_Lipgloss__Table_Large_FreshRows(b *testing.B) {
 	rowsA, rowsB := buildFreshLargeRows()
-
-	tbl := lipglosstable.New().
-		Width(120).
-		Border(lipgloss.NormalBorder()).
-		Headers("#", "Icon", "Flake", "Config", "Machine", "Arch", "Status", "Gen", "Date", "NixOS", "Kernel").
-		StyleFunc(func(_, _ int) lipgloss.Style { return lipgloss.NewStyle() })
-
-	for _, row := range rowsA {
-		tbl.Row(string(row[0]), string(row[1]), string(row[2]), string(row[3]), string(row[4]),
-			string(row[5]), string(row[6]), string(row[7]), string(row[8]), string(row[9]), string(row[10]))
-	}
-
+	tbl := newLipglossLargeBenchTable(rowsA)
 	_ = tbl.String()
 
 	b.ResetTimer()
 
 	for b.Loop() {
-		tbl = lipglosstable.New().
-			Width(120).
-			Border(lipgloss.NormalBorder()).
-			Headers("#", "Icon", "Flake", "Config", "Machine", "Arch", "Status", "Gen", "Date", "NixOS", "Kernel").
-			StyleFunc(func(_, _ int) lipgloss.Style { return lipgloss.NewStyle() })
-		for _, row := range rowsA {
-			tbl.Row(string(row[0]), string(row[1]), string(row[2]), string(row[3]), string(row[4]),
-				string(row[5]), string(row[6]), string(row[7]), string(row[8]), string(row[9]), string(row[10]))
-		}
-
+		tbl = newLipglossLargeBenchTable(rowsA)
 		_ = tbl.String()
-
-		tbl = lipglosstable.New().
-			Width(120).
-			Border(lipgloss.NormalBorder()).
-			Headers("#", "Icon", "Flake", "Config", "Machine", "Arch", "Status", "Gen", "Date", "NixOS", "Kernel").
-			StyleFunc(func(_, _ int) lipgloss.Style { return lipgloss.NewStyle() })
-		for _, row := range rowsB {
-			tbl.Row(string(row[0]), string(row[1]), string(row[2]), string(row[3]), string(row[4]),
-				string(row[5]), string(row[6]), string(row[7]), string(row[8]), string(row[9]), string(row[10]))
-		}
-
+		tbl = newLipglossLargeBenchTable(rowsB)
 		_ = tbl.String()
 	}
 }
 
 func Benchmark_Lipgloss__Table_Large(b *testing.B) {
-	tbl := newLipglossBenchTable()
+	tbl := newLipglossLargeBenchTable(buildLargeRows())
 
 	b.ResetTimer()
 
@@ -222,7 +191,7 @@ func Benchmark_Lipgloss__Table_LongContent(b *testing.B) {
 // --- WithColumnStyles (styled columns) ---
 
 func Benchmark__Table_WithColumnStyles(b *testing.B) {
-	cfg := borderedTestConfig(120, "Name", "Status", "Time")
+	cfg := borderedTestConfig(120, simpleBenchHeaders[:]...)
 	cfg.ColumnStyles = []style.Style{
 		style.NewStyle().Foreground(style.Color("#8BE9FD")),
 		style.NewStyle().Foreground(style.Color("#FF5555")),
@@ -240,24 +209,16 @@ func Benchmark__Table_WithColumnStyles(b *testing.B) {
 }
 
 func Benchmark_Lipgloss__Table_WithColumnStyles(b *testing.B) {
-	tbl := lipglosstable.New().
-		Width(120).
-		Border(lipgloss.NormalBorder()).
-		Headers("Name", "Status", "Time").
-		StyleFunc(func(_, col int) lipgloss.Style {
-			switch col {
-			case 0:
-				return lipgloss.NewStyle().Foreground(lipgloss.Color("#8BE9FD"))
-			case 1:
-				return lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555"))
-			default:
-				return lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B"))
-			}
-		})
-
-	for i := range 50 {
-		tbl.Row(fmt.Sprintf("item-%d", i), "running", "1.23s")
-	}
+	tbl := newLipglossSimpleBenchTable(120, buildSimpleRows(50, "running"), func(_, col int) lipgloss.Style {
+		switch col {
+		case 0:
+			return lipgloss.NewStyle().Foreground(lipgloss.Color("#8BE9FD"))
+		case 1:
+			return lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555"))
+		default:
+			return lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B"))
+		}
+	})
 
 	b.ResetTimer()
 
@@ -269,6 +230,12 @@ func Benchmark_Lipgloss__Table_WithColumnStyles(b *testing.B) {
 // --- NoChange (SetRows with identical data — cache hit) ---
 
 func Benchmark__Table_NoChange(b *testing.B) {
+	benchTableNoChange(b)
+}
+
+func benchTableNoChange(b *testing.B) {
+	b.Helper()
+
 	rows := buildLargeRows()
 
 	tbl := New(largeBenchConfig())
@@ -284,25 +251,31 @@ func Benchmark__Table_NoChange(b *testing.B) {
 	}
 }
 
-func newLipglossBenchTable() *lipglosstable.Table {
+func newLipglossLargeBenchTable(rows [][][]byte) *lipglosstable.Table {
+	// Each rebuilt table retains its own header slice.
+	headers := largeBenchHeaders
 	tbl := lipglosstable.New().
-		Width(120).
+		Width(largeBenchWidth).
 		Border(lipgloss.NormalBorder()).
-		Headers("#", "Icon", "Flake", "Config", "Machine", "Arch", "Status", "Gen", "Date", "NixOS", "Kernel").
+		Headers(headers[:]...).
 		StyleFunc(func(_, _ int) lipgloss.Style { return lipgloss.NewStyle() })
 
-	for i := range 50 {
-		tbl.Row(strconv.Itoa(i+1), "✅",
-			fmt.Sprintf("flake-%d", i%5), fmt.Sprintf("config-%d", i%10),
-			fmt.Sprintf("machine-%d", i), "x86_64", "done", "42",
-			"2024-01-01", "24.05", "6.1.0")
+	for _, row := range rows {
+		tbl.Row(string(row[0]), string(row[1]), string(row[2]), string(row[3]), string(row[4]),
+			string(row[5]), string(row[6]), string(row[7]), string(row[8]), string(row[9]), string(row[10]))
 	}
 
 	return tbl
 }
 
 func Benchmark_Lipgloss__Table_NoChange(b *testing.B) {
-	tbl := newLipglossBenchTable()
+	benchLipglossTableNoChange(b)
+}
+
+func benchLipglossTableNoChange(b *testing.B) {
+	b.Helper()
+
+	tbl := newLipglossLargeBenchTable(buildLargeRows())
 	_ = tbl.String()
 
 	b.ResetTimer()
@@ -332,12 +305,5 @@ func Benchmark__Table_SelectionChange(b *testing.B) {
 }
 
 func Benchmark_Lipgloss__Table_SelectionChange(b *testing.B) {
-	tbl := newLipglossBenchTable()
-	_ = tbl.String()
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		_ = tbl.String()
-	}
+	benchLipglossTableNoChange(b)
 }

@@ -73,7 +73,7 @@ func TestNixInstallGuestUsesPlainDebianAndIsAirGapped(t *testing.T) {
 	spec := debianNonixVM.spec()
 	assert.Equal(t, plainDebian, spec.base)
 	assert.Equal(t, "seed-nonix-iso", spec.seedAttr)
-	assert.Equal(t, "user,id=net0,hostfwd=tcp:127.0.0.1:10028-:22,restrict=on", userNetdev(spec.port, spec.network))
+	assert.Equal(t, wantAirGappedNetdev, userNetdev(spec.port, spec.network))
 }
 
 func TestRunPanixDeployToLog(t *testing.T) {
@@ -81,7 +81,8 @@ func TestRunPanixDeployToLog(t *testing.T) {
 	bin := filepath.Join(dir, "fake-panix")
 
 	const script = `#!/bin/sh
-printf '%s\n' "$@"
+IFS= read -r input || exit 18
+printf '%s\n' "$@" "$input"
 printf '%s\n' 'intentional activation failure' >&2
 exit 17
 `
@@ -90,10 +91,23 @@ exit 17
 	require.NoError(t, err)
 	t.Setenv("PANIX_BIN", bin)
 
-	oldLogDir := logDirPath
-	logDirPath = dir
+	const input = "caller stdin"
 
-	t.Cleanup(func() { logDirPath = oldLogDir })
+	inputPath := filepath.Join(dir, "stdin")
+	require.NoError(t, os.WriteFile(inputPath, []byte(input+"\n"), filePerm))
+
+	stdin, err := os.Open(inputPath) //nolint:gosec // test-owned scratch file
+	require.NoError(t, err)
+
+	oldStdin := os.Stdin
+	os.Stdin = stdin
+
+	t.Cleanup(func() {
+		os.Stdin = oldStdin
+
+		closeWithoutErrCheck(stdin)
+	})
+	useTestLogDir(t, dir)
 
 	config := panixConfig{path: filepath.Join(dir, "panix config.nix"), phase: phaseDeploy}
 	outputPath := filepath.Join(dir, "rollback-output.log")
@@ -110,7 +124,7 @@ exit 17
 
 	expected := strings.Join([]string{
 		"deploy", "-c", config.path, "--exit-on-complete", "--log", "--log-file", filepath.Join(dir, "panix-deploy.log"),
-		"--tags", "test-vm-failing", "intentional activation failure", "",
+		"--tags", "test-vm-failing", input, "intentional activation failure", "",
 	}, "\n")
 	assert.Equal(t, expected, string(data))
 

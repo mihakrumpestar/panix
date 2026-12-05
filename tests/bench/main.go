@@ -45,10 +45,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,12 +71,8 @@ type bench struct {
 
 type env struct{ goos, goarch, cpu, benchtime, timestamp string }
 
-// featureGroup holds all variants of a single benchmark feature.
-type featureGroup struct {
-	feature  string
-	variants map[string]bench // variant name → benchmark result
-	order    []string         // variant order for deterministic display
-}
+// packageFeatures indexes benchmarks by feature, then by variant.
+type packageFeatures map[string]map[string]bench
 
 // parseName extracts (feature, variant) from a benchmark name.
 // "Foo__Bar" → (feature="Bar", variant="Foo")
@@ -158,51 +156,27 @@ func parse(data []byte) ([]bench, env, bool) {
 	return benchmarks, envInfo, has
 }
 
-// groupVariants groups benchmarks by (pkg, feature) and collects all variants.
-func groupVariants(benchmarks []bench) (map[string]*featureGroup, []string) {
-	type key struct{ pkg, feature string }
-
-	groups := map[key]*featureGroup{}
-	pkgSeen := map[string]bool{}
-
-	var pkgOrder []string
-
-	// Collect all variants per (pkg, feature)
+func groupVariants(benchmarks []bench) map[string]packageFeatures {
+	groups := map[string]packageFeatures{}
 	for _, bch := range benchmarks {
+		features := groups[bch.pkg]
+		if features == nil {
+			features = packageFeatures{}
+			groups[bch.pkg] = features
+		}
+
 		feature, variant := parseName(bch.name)
-		groupKey := key{bch.pkg, feature}
 
-		if _, ok := groups[groupKey]; !ok {
-			groups[groupKey] = &featureGroup{
-				feature:  feature,
-				variants: map[string]bench{},
-			}
+		variants := features[feature]
+		if variants == nil {
+			variants = map[string]bench{}
+			features[feature] = variants
 		}
 
-		group := groups[groupKey]
-		if _, exists := group.variants[variant]; !exists {
-			group.order = append(group.order, variant)
-		}
-
-		group.variants[variant] = bch
-
-		if !pkgSeen[bch.pkg] {
-			pkgSeen[bch.pkg] = true
-			pkgOrder = append(pkgOrder, bch.pkg)
-		}
+		variants[variant] = bch
 	}
 
-	sort.Strings(pkgOrder)
-
-	// Convert to pkg-keyed map for display
-	result := map[string]*featureGroup{}
-
-	for groupKey, group := range groups {
-		pkgKey := groupKey.pkg + "\x00" + groupKey.feature
-		result[pkgKey] = group
-	}
-
-	return result, pkgOrder
+	return groups
 }
 
 //nolint:mnd
@@ -267,57 +241,23 @@ const (
 )
 
 //nolint:cyclop,gocognit,gocyclo,funlen,maintidx // table formatting is inherently branchy
-func printMultiVariantTable(writer io.Writer, pkg string, groups map[string]*featureGroup) {
-	var features []*featureGroup
-
-	for _, group := range groups {
-		for _, bch := range group.variants {
-			if bch.pkg == pkg {
-				features = append(features, group)
-
-				break
-			}
-		}
-	}
-
-	if len(features) == 0 {
+func printMultiVariantTable(writer io.Writer, pkg string, groups packageFeatures) {
+	if len(groups) == 0 {
 		return
 	}
 
-	sort.Slice(features, func(i, j int) bool {
-		return features[i].feature < features[j].feature
-	})
-
-	variantSet := map[string]bool{}
-
-	for _, group := range features {
-		for _, variant := range group.order {
-			variantSet[variant] = true
-		}
-	}
-
-	allVariants := make([]string, 0, len(variantSet))
-	for variant := range variantSet {
-		allVariants = append(allVariants, variant)
-	}
+	features := slices.Sorted(maps.Keys(groups))
 
 	// Score each variant: totalRatio = sum of (variant_ns / fastest_ns)
 	// across features (lower is better).
-	type variantScore struct {
-		name       string
-		totalRatio float64
-	}
+	scores := map[string]float64{}
 
-	scores := make(map[string]*variantScore, len(allVariants))
-	for _, variant := range allVariants {
-		scores[variant] = &variantScore{name: variant}
-	}
-
-	for _, group := range features {
+	for _, feature := range features {
+		variants := groups[feature]
 		fastestNs := maxDurationNs
 
-		for _, variant := range allVariants {
-			if bch, ok := group.variants[variant]; ok && bch.ns < fastestNs {
+		for _, bch := range variants {
+			if bch.ns < fastestNs {
 				fastestNs = bch.ns
 			}
 		}
@@ -326,145 +266,99 @@ func printMultiVariantTable(writer io.Writer, pkg string, groups map[string]*fea
 			fastestNs = 1
 		}
 
-		for _, variant := range allVariants {
-			bch, ok := group.variants[variant]
-			if !ok {
-				continue
-			}
-
-			scores[variant].totalRatio += bch.ns / fastestNs
+		for variant, bch := range variants {
+			scores[variant] += bch.ns / fastestNs
 		}
 	}
 
+	allVariants := make([]string, 0, len(scores))
+	for variant := range scores {
+		allVariants = append(allVariants, variant)
+	}
+
 	sort.Slice(allVariants, func(i, j int) bool {
-		return scores[allVariants[i]].totalRatio < scores[allVariants[j]].totalRatio
+		return scores[allVariants[i]] < scores[allVariants[j]]
 	})
 
-	// Compute overall multiplier for each variant relative to best.
-	bestRatio := scores[allVariants[0]].totalRatio
+	bestRatio := scores[allVariants[0]]
 	if bestRatio == 0 {
 		bestRatio = 1
 	}
 
-	overallMul := make(map[string]string, len(allVariants))
-	for _, variant := range allVariants {
-		ratio := scores[variant].totalRatio / bestRatio
+	cols := 1 + len(allVariants)
+	hdr := make([]string, cols)
+	widths := make([]int, cols)
+	hdr[0] = "Feature"
+	widths[0] = len(hdr[0])
+
+	for idx, variant := range allVariants {
+		name := displayVariant(variant)
+
+		ratio := scores[variant] / bestRatio
 		switch {
 		case ratio < nearEqualRatio:
-			overallMul[variant] = ""
 		case ratio < slowRatio:
-			overallMul[variant] = fmt.Sprintf(" +%.2f×", ratio-1)
+			name += fmt.Sprintf(" +%.2f×", ratio-1)
 		case ratio < muchSlowerRatio:
-			overallMul[variant] = fmt.Sprintf(" +%.1f×", ratio-1)
+			name += fmt.Sprintf(" +%.1f×", ratio-1)
 		default:
-			overallMul[variant] = fmt.Sprintf(" +%.0f×", ratio-1)
+			name += fmt.Sprintf(" +%.0f×", ratio-1)
 		}
+
+		hdr[idx+1] = name
+		widths[idx+1] = len(name)
 	}
 
-	cols := 1 + len(allVariants)
-	right := make(map[int]bool, cols)
-
-	right[0] = false
-	for i := 1; i < cols; i++ {
-		right[i] = true
-	}
-
-	type row struct{ cells []string }
-
-	var rows []row
-
-	for _, group := range features {
-		fastestNs := maxDurationNs
-
-		for _, variant := range allVariants {
-			if bch, ok := group.variants[variant]; ok && bch.ns < fastestNs {
-				fastestNs = bch.ns
-			}
-		}
-
-		baseNs := float64(0)
-		if bch, ok := group.variants[allVariants[0]]; ok {
-			baseNs = bch.ns
-		}
+	rows := make([][]string, 0, len(features))
+	for _, feature := range features {
+		variants := groups[feature]
+		baseNs := variants[allVariants[0]].ns
 
 		cells := make([]string, cols)
-		cells[0] = group.feature
+		cells[0] = feature
+		widths[0] = max(widths[0], len(feature))
 
 		for idx, variant := range allVariants {
-			bch, ok := group.variants[variant]
-			if !ok {
-				cells[1+idx] = "-"
+			cell := "-"
+			if bch, ok := variants[variant]; ok {
+				cell = fmt.Sprintf("%s (%s, %d)", fmtNs(bch.ns), fmtBytes(bch.bytes), bch.allocs)
 
-				continue
+				if vs := fmtVsBase(baseNs, bch.ns); vs != "" {
+					cell += " " + vs
+				}
 			}
 
-			cell := fmt.Sprintf("%s (%s, %d)", fmtNs(bch.ns), fmtBytes(bch.bytes), bch.allocs)
-
-			vs := fmtVsBase(baseNs, bch.ns)
-			if vs != "" {
-				cell += " " + vs
-			}
-
-			cells[1+idx] = cell
+			cells[idx+1] = cell
+			widths[idx+1] = max(widths[idx+1], len(cell))
 		}
 
-		rows = append(rows, row{cells})
-	}
-
-	// ─── Print ──────────────────────────────────────────────────────
-	hdr := make([]string, cols)
-
-	hdr[0] = "Feature"
-	for idx, variant := range allVariants {
-		hdr[1+idx] = displayVariant(variant) + overallMul[variant]
-	}
-
-	widths := make([]int, len(hdr))
-	for i, h := range hdr {
-		widths[i] = len(h)
-	}
-
-	for _, r := range rows {
-		for i, c := range r.cells {
-			if len(c) > widths[i] {
-				widths[i] = len(c)
-			}
-		}
-	}
-
-	pad := func(s string, n int, r bool) string {
-		if r {
-			return fmt.Sprintf("%*s", n, s)
-		}
-
-		return fmt.Sprintf("%-*s", n, s)
+		rows = append(rows, cells)
 	}
 
 	printRow := func(row []string) {
 		parts := make([]string, len(row))
-		for i, c := range row {
-			parts[i] = pad(c, widths[i], right[i])
+
+		parts[0] = fmt.Sprintf("%-*s", widths[0], row[0])
+		for i, cell := range row[1:] {
+			parts[i+1] = fmt.Sprintf("%*s", widths[i+1], cell)
 		}
 
 		_, _ = fmt.Fprintln(writer, "  "+strings.Join(parts, " │ "))
 	}
 
-	printSep := func() {
-		parts := make([]string, len(widths))
-		for i, n := range widths {
-			parts[i] = strings.Repeat("─", n)
-		}
-
-		_, _ = fmt.Fprintln(writer, "  "+strings.Join(parts, "─┼─"))
-	}
-
 	_, _ = fmt.Fprintf(writer, "\n  %s\n\n", abbrevPkg(pkg))
 
 	printRow(hdr)
-	printSep()
 
-	for _, r := range rows {
-		printRow(r.cells)
+	sep := make([]string, cols)
+	for idx, width := range widths {
+		sep[idx] = strings.Repeat("─", width)
+	}
+
+	_, _ = fmt.Fprintln(writer, "  "+strings.Join(sep, "─┼─"))
+
+	for _, row := range rows {
+		printRow(row)
 	}
 }
 
@@ -559,7 +453,7 @@ func run() error {
 		return nil
 	}
 
-	groups, pkgOrder := groupVariants(benchmarks)
+	groups := groupVariants(benchmarks)
 
 	// Write to both stdout and file
 	var writers = []io.Writer{os.Stdout}
@@ -585,8 +479,8 @@ func run() error {
 
 	writer := io.MultiWriter(writers...)
 
-	for _, pkg := range pkgOrder {
-		printMultiVariantTable(writer, pkg, groups)
+	for _, pkg := range slices.Sorted(maps.Keys(groups)) {
+		printMultiVariantTable(writer, pkg, groups[pkg])
 	}
 
 	printFooter(writer, envInfo)

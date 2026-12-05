@@ -22,52 +22,31 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 )
 
-func TestMain(m *testing.M) {
-	os.Exit(m.Run())
-}
-
 var allPhases = phase.PhasesInOrder()
 
 // View-only benchmarks: Render without Recalculate (measures pure rendering cost).
-func Benchmark__View_1x3x1(b *testing.B)  { benchView(b, 1, 3, 1) }
-func Benchmark__View_1x3x4(b *testing.B)  { benchView(b, 1, 3, 4) }
-func Benchmark__View_2x16x4(b *testing.B) { benchView(b, 2, 16, 4) }
+func Benchmark__View_1x3x1(b *testing.B)  { benchBuildLogs(b, 1, 3, 1, false) }
+func Benchmark__View_1x3x4(b *testing.B)  { benchBuildLogs(b, 1, 3, 4, false) }
+func Benchmark__View_2x16x4(b *testing.B) { benchBuildLogs(b, 2, 16, 4, false) }
 
 // Full-path benchmarks: Recalculate + Render (measures the production TUI frame cost).
-func Benchmark__Full_1x3x1(b *testing.B)  { benchFull(b, 1, 3, 1) }
-func Benchmark__Full_1x3x4(b *testing.B)  { benchFull(b, 1, 3, 4) }
-func Benchmark__Full_2x16x4(b *testing.B) { benchFull(b, 2, 16, 4) }
+func Benchmark__Full_1x3x1(b *testing.B)  { benchBuildLogs(b, 1, 3, 1, true) }
+func Benchmark__Full_1x3x4(b *testing.B)  { benchBuildLogs(b, 1, 3, 4, true) }
+func Benchmark__Full_2x16x4(b *testing.B) { benchBuildLogs(b, 2, 16, 4, true) }
 
-func benchView(b *testing.B, flakesCount, configsCount, machinesN int) {
+func benchBuildLogs(b *testing.B, flakesCount, configsCount, machinesN int, recalculate bool) {
 	b.Helper()
 
 	conf := makeTestConfig(flakesCount, configsCount, machinesN)
 	buildLogs, cachedTree := setupRender(conf)
-	viewportsInst, spinnersInst := buildLogs.viewports, buildLogs.spinners
-
-	b.ResetTimer()
 
 	for b.Loop() {
-		target := buffer.NewLinesBuf()
-		buildLogs.RenderInto(target, cachedTree, viewportsInst, spinnersInst)
-		target.Release()
-	}
-}
-
-func benchFull(b *testing.B, flakesCount, configsCount, machinesN int) {
-	b.Helper()
-
-	conf := makeTestConfig(flakesCount, configsCount, machinesN)
-	buildLogs, cachedTree := setupRender(conf)
-	viewportsInst, spinnersInst := buildLogs.viewports, buildLogs.spinners
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		conf.Fleet.Recalculate(conf.Phases)
+		if recalculate {
+			conf.Fleet.Recalculate(conf.Phases)
+		}
 
 		target := buffer.NewLinesBuf()
-		buildLogs.RenderInto(target, cachedTree, viewportsInst, spinnersInst)
+		buildLogs.RenderInto(target, cachedTree, buildLogs.viewports, buildLogs.spinners)
 		target.Release()
 	}
 }

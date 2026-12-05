@@ -4,7 +4,6 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 const (
 	panixDeploySubcommand  = "deploy"
 	panixSecretsSubcommand = "secrets"
+	panixConfigName        = "panix.nix"
 )
 
 type panixConfig struct {
@@ -55,23 +55,24 @@ func withPanixConfig(inputs panixFixtureInputs, run func(panixConfig) error) err
 		return errors.Wrap(err, "encode e2e fixture inputs")
 	}
 
-	err = os.WriteFile(filepath.Join(dir, "fixture-input.json"), data, filePerm)
-	if err != nil {
-		return errors.Wrap(err, "write e2e fixture inputs")
+	for _, file := range []struct {
+		name string
+		data []byte
+	}{
+		{"fixture-input.json", data},
+		{panixConfigName, panixFixture},
+	} {
+		err = os.WriteFile(filepath.Join(dir, file.name), file.data, filePerm)
+		if err != nil {
+			return errors.Wrapf(err, "stage e2e config file %s", file.name)
+		}
 	}
 
-	path := filepath.Join(dir, "panix.nix")
-
-	err = os.WriteFile(path, panixFixture, filePerm)
-	if err != nil {
-		return errors.Wrap(err, "stage e2e config module")
-	}
-
-	return run(panixConfig{path: path, phase: inputs.Phase})
+	return run(panixConfig{path: filepath.Join(dir, panixConfigName), phase: inputs.Phase})
 }
 
 func runPanixCommandWithArgs(subcommand string, config panixConfig, extraArgs []string) error {
-	return runPanixCommandWithOutput(subcommand, config, extraArgs, os.Stdout, os.Stderr)
+	return config.run(subcommand, extraArgs, nil)
 }
 
 func runPanixDeployToLog(config panixConfig, extraArgs []string, outputPath string) error {
@@ -82,10 +83,10 @@ func runPanixDeployToLog(config panixConfig, extraArgs []string, outputPath stri
 
 	defer closeWithoutErrCheck(output)
 
-	return runPanixCommandWithOutput(panixDeploySubcommand, config, extraArgs, output, output)
+	return config.run(panixDeploySubcommand, extraArgs, output)
 }
 
-func runPanixCommandWithOutput(subcommand string, config panixConfig, extraArgs []string, stdout, stderr io.Writer) error {
+func (config panixConfig) run(subcommand string, extraArgs []string, output *os.File) error {
 	stopSequentialMgr()
 
 	root := findProjectRoot()
@@ -102,9 +103,13 @@ func runPanixCommandWithOutput(subcommand string, config panixConfig, extraArgs 
 	cmd := exec.CommandContext(context.Background(), bin, cmdArgs...) //nolint:gosec
 	cmd.Dir = root
 
+	// Pass the original files to preserve Panix's terminal detection.
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+
+	if output != nil {
+		cmd.Stdout, cmd.Stderr = output, output
+	}
 
 	return errors.Wrap(cmd.Run(), "run panix")
 }
