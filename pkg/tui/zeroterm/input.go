@@ -8,7 +8,7 @@ const x10MouseLen = 6
 // canHaveMoreData indicates that the read buffer was full and more data
 // may be available; incomplete sequences should not be flushed.
 //
-//nolint:mnd
+//nolint:cyclop,mnd // X10 and CSI handle nil messages differently.
 func parseInput(data []byte, canHaveMoreData bool) ([]Msg, int) {
 	var msgs []Msg
 
@@ -20,6 +20,7 @@ func parseInput(data []byte, canHaveMoreData bool) ([]Msg, int) {
 		// consumed here before the CSI parser misinterprets them.
 		//nolint:gosec // G602: safe - bounds check on left ensures pos+N < len(data)
 		if pos+x10MouseLen <= len(data) && data[pos] == '\x1b' && data[pos+1] == '[' && data[pos+2] == 'M' {
+			// Ignored X10 reports still occupy a nil message slot.
 			msgs = append(msgs, parseX10Mouse(data, pos+3))
 			pos += x10MouseLen
 
@@ -28,12 +29,15 @@ func parseInput(data []byte, canHaveMoreData bool) ([]Msg, int) {
 
 		byteVal := data[pos]
 		if byteVal == '\x1b' {
-			extraMsgs, adv := parseEscape(data, pos, canHaveMoreData)
+			msg, adv := parseEscape(data, pos, canHaveMoreData)
 			if adv == pos {
 				return msgs, pos
 			}
 
-			msgs = append(msgs, extraMsgs...)
+			if msg != nil {
+				msgs = append(msgs, msg)
+			}
+
 			pos = adv
 
 			continue
@@ -62,33 +66,24 @@ func parseInput(data []byte, canHaveMoreData bool) ([]Msg, int) {
 	return msgs, pos
 }
 
-// parseEscape handles an ESC byte at data[pos]. It returns messages and
-// the new position. If the sequence is incomplete and more data may arrive,
-// it returns pos unchanged so the caller can return and wait.
-//
-
 var ss3Key = map[byte]string{
 	'P': "f1", 'Q': "f2", 'R': "f3", 'S': "f4",
 }
 
-func parseEscape(data []byte, pos int, canHaveMoreData bool) ([]Msg, int) {
+// parseEscape handles an ESC byte at data[pos], returning a message (if any)
+// and the next offset. A deferred lone ESC stays at pos. For a split CSI, the
+// caller resumes after ESC [ and reads any remaining fields as keys.
+func parseEscape(data []byte, pos int, canHaveMoreData bool) (Msg, int) {
 	if pos+1 >= len(data) {
 		if canHaveMoreData {
 			return nil, pos
 		}
 
-		return []Msg{KeyPressMsg{Key: "esc"}}, pos + 1
+		return KeyPressMsg{Key: "esc"}, pos + 1
 	}
 
 	if data[pos+1] == '[' {
-		msg, adv := parseCSI(data, pos+2, canHaveMoreData)
-
-		var result []Msg
-		if msg != nil {
-			result = []Msg{msg}
-		}
-
-		return result, adv
+		return parseCSI(data, pos+2, canHaveMoreData)
 	}
 
 	if data[pos+1] == 'O' && pos+2 < len(data) {
@@ -97,56 +92,37 @@ func parseEscape(data []byte, pos int, canHaveMoreData bool) ([]Msg, int) {
 			key = "esc"
 		}
 
-		return []Msg{KeyPressMsg{Key: key}}, pos + 3 //nolint:mnd
+		return KeyPressMsg{Key: key}, pos + ss3SequenceLen
 	}
 
-	return []Msg{KeyPressMsg{Key: "esc"}}, pos + 1
+	return KeyPressMsg{Key: "esc"}, pos + 1
 }
 
-//nolint:cyclop,funlen
+var csiKey = map[byte]string{
+	'A': "up", 'B': "down", 'C': "right", 'D': "left", 'H': "home", 'F': "end",
+}
+
+var tildeCodeMap = map[int]string{
+	1: "home", 2: "insert", 3: "delete", 4: "end",
+	5: "pgup", 6: "pgdown",
+	11: "f1", 12: "f2", 13: "f3", 14: "f4", 15: "f5",
+	17: "f6", 18: "f7", 19: "f8", 20: "f9", 21: "f10",
+	23: "f11", 24: "f12",
+}
+
+//nolint:cyclop
 func parseCSI(data []byte, pos int, canHaveMoreData bool) (Msg, int) {
 	start := pos
 
-	var params []int
-
-	currentParam := 0
-	hasParam := false
-
-	// Handle intermediate byte '<' used by SGR mouse mode (1006).
-	// Format: ESC[<Cb;Cx;CyM or ESC[<Cb;Cx;Cym
-	isSGRMouse := false
-	if pos < len(data) && data[pos] == '<' {
-		isSGRMouse = true
+	// SGR mouse reports prefix the fields with '<'.
+	isSGRMouse := pos < len(data) && data[pos] == '<'
+	if isSGRMouse {
 		pos++
 	}
 
-	for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
-		currentParam = currentParam*10 + int(data[pos]-'0') //nolint:mnd
-		hasParam = true
-		pos++
-	}
+	fields, count, pos := scanDecimalFields(data, pos)
 
-	params = append(params, currentParam)
-
-	for pos < len(data) && data[pos] == ';' {
-		pos++
-		currentParam = 0
-		hasParam = false
-
-		for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
-			currentParam = currentParam*10 + int(data[pos]-'0') //nolint:mnd
-			hasParam = true
-			pos++
-		}
-
-		params = append(params, currentParam)
-	}
-
-	if hasParam {
-		params[len(params)-1] = currentParam
-	}
-
-	if pos >= len(data) {
+	if pos == len(data) {
 		if canHaveMoreData {
 			return nil, start
 		}
@@ -158,75 +134,70 @@ func parseCSI(data []byte, pos int, canHaveMoreData bool) (Msg, int) {
 	pos++
 
 	if isSGRMouse {
-		if final == 'M' || final == 'm' {
-			return parseSGRMouse(params, final), pos
+		if final != 'M' || count < len(fields) {
+			return nil, pos
 		}
 
+		mouseX := max(0, decimalValue(fields[1])-1)
+		mouseY := max(0, decimalValue(fields[2])-1)
+
+		return decodeMouseButton(decimalValue(fields[0]), mouseX, mouseY), pos
+	}
+
+	var base string
+
+	switch final {
+	case '~':
+		base = tildeCodeMap[decimalValue(fields[0])]
+	case 'Z':
+		return KeyPressMsg{Key: "backtab"}, pos
+	default:
+		base = csiKey[final]
+	}
+
+	if base == "" {
 		return nil, pos
 	}
 
-	switch final {
-	case 'A':
-		return KeyPressMsg{Key: keyWithMod("up", params)}, pos
-	case 'B':
-		return KeyPressMsg{Key: keyWithMod("down", params)}, pos
-	case 'C':
-		return KeyPressMsg{Key: keyWithMod("right", params)}, pos
-	case 'D':
-		return KeyPressMsg{Key: keyWithMod("left", params)}, pos
-	case 'H':
-		return KeyPressMsg{Key: keyWithMod("home", params)}, pos
-	case 'F':
-		return KeyPressMsg{Key: keyWithMod("end", params)}, pos
-	case '~':
-		return parseTilde(params), pos
-	case 'Z':
-		return KeyPressMsg{Key: "backtab"}, pos
-	}
-
-	_ = start
-
-	return nil, pos
+	return KeyPressMsg{Key: applyModifier(base, decimalValue(fields[1]))}, pos
 }
 
-func parseTilde(params []int) Msg {
-	code := 0
-	if len(params) > 0 {
-		code = params[0]
-	}
+// scanDecimalFields keeps the first three semicolon-separated decimal spans
+// and returns the total field count and next offset. Empty fields count too.
+func scanDecimalFields(data []byte, pos int) ([3][]byte, int, int) {
+	var fields [3][]byte
 
-	mod := 0
-	if len(params) > 1 {
-		mod = params[1]
-	}
+	count := 0
 
-	base := tildeCodeToKey(code)
-	if base == "" {
-		return nil
-	}
+	for {
+		start := pos
+		for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
+			pos++
+		}
 
-	return KeyPressMsg{Key: applyModifier(base, mod)}
+		if count < len(fields) {
+			fields[count] = data[start:pos]
+		}
+
+		count++
+
+		if pos == len(data) || data[pos] != ';' {
+			return fields, count, pos
+		}
+
+		pos++
+	}
 }
 
-var tildeCodeMap = map[int]string{
-	1: "home", 2: "insert", 3: "delete", 4: "end",
-	5: "pgup", 6: "pgdown",
-	11: "f1", 12: "f2", 13: "f3", 14: "f4", 15: "f5",
-	17: "f6", 18: "f7", 19: "f8", 20: "f9", 21: "f10",
-	23: "f11", 24: "f12",
-}
-
-func tildeCodeToKey(code int) string {
-	return tildeCodeMap[code]
-}
-
-func keyWithMod(base string, params []int) string {
-	mod := 0
-	if len(params) > 1 {
-		mod = params[1]
+// decimalValue preserves the input parser's zero for empty fields and int
+// wraparound for oversized fields.
+func decimalValue(digits []byte) int {
+	value := 0
+	for _, digit := range digits {
+		value = value*10 + int(digit-'0') //nolint:mnd
 	}
 
-	return applyModifier(base, mod)
+	return value
 }
 
 //nolint:mnd
@@ -251,30 +222,40 @@ func applyModifier(base string, mod int) string {
 	}
 }
 
-// parseX10Mouse parses an X10 mouse event.
-// Format: ESC[M Cb Cx Cy. Cb, Cx, Cy are single bytes offset by 32.
-// cbPos points to the first byte after 'M' in data.
+// parseX10Mouse decodes the three bytes after ESC[M: each is offset by 32,
+// and the coordinates are one-based.
 //
-// Button field bits (after subtracting 32):
-//   - bits 0-1: button (0=left, 1=middle, 2=right, 3=release)
-//   - bit 2: shift
-//   - bit 3: meta (alt)
-//   - bit 4: ctrl
-//   - bit 5: motion
-//   - bit 6: scroll wheel
-//   - bit 7: additional buttons 8-11
-func parseX10Wheel(btn, mouseX, mouseY int) Msg {
-	switch btn {
-	case 0:
-		return MouseWheelMsg{X: mouseX, Y: mouseY, Button: MouseWheelUp}
-	case 1:
-		return MouseWheelMsg{X: mouseX, Y: mouseY, Button: MouseWheelDown}
-	default:
-		return nil
-	}
+//nolint:mnd
+func parseX10Mouse(data []byte, cbPos int) Msg {
+	return decodeMouseButton(
+		int(data[cbPos])-32, max(0, int(data[cbPos+1])-33), max(0, int(data[cbPos+2])-33),
+	)
 }
 
-func parseX10Click(btn, mouseX, mouseY int) Msg {
+const (
+	bitWheel  = 0b0100_0000
+	bitAdd    = 0b1000_0000
+	bitMotion = 0b0010_0000
+	bitsMask  = 0b0000_0011
+)
+
+func decodeMouseButton(button, mouseX, mouseY int) Msg {
+	btn := button & bitsMask
+	if button&bitWheel != 0 {
+		switch btn {
+		case 0:
+			return MouseWheelMsg{X: mouseX, Y: mouseY, Button: MouseWheelUp}
+		case 1:
+			return MouseWheelMsg{X: mouseX, Y: mouseY, Button: MouseWheelDown}
+		default:
+			return nil
+		}
+	}
+
+	if button&(bitAdd|bitMotion) != 0 {
+		return nil
+	}
+
 	switch btn {
 	case 0:
 		return MouseClickMsg{X: mouseX, Y: mouseY, Button: MouseLeft}
@@ -285,60 +266,6 @@ func parseX10Click(btn, mouseX, mouseY int) Msg {
 	default:
 		return nil
 	}
-}
-
-const (
-	bitWheel  = 0b0100_0000
-	bitAdd    = 0b1000_0000
-	bitMotion = 0b0010_0000
-	bitsMask  = 0b0000_0011
-)
-
-//nolint:mnd
-func parseX10Mouse(data []byte, cbPos int) Msg {
-	clickBtn := int(data[cbPos]) - 32
-	mouseX := max(0, int(data[cbPos+1])-33)
-	mouseY := max(0, int(data[cbPos+2])-33)
-
-	if clickBtn&bitWheel != 0 {
-		return parseX10Wheel(clickBtn&bitsMask, mouseX, mouseY)
-	}
-
-	if clickBtn&(bitAdd|bitMotion) != 0 {
-		return nil
-	}
-
-	return parseX10Click(clickBtn&bitsMask, mouseX, mouseY)
-}
-
-const sgrMouseMinParams = 3
-
-func parseSGRMouse(params []int, final byte) Msg {
-	if len(params) < sgrMouseMinParams {
-		return nil
-	}
-
-	return parseSGRMouseParams(params, final)
-}
-
-func parseSGRMouseParams(params []int, final byte) Msg {
-	if final == 'm' {
-		return nil
-	}
-
-	button := params[0]
-	mouseX := max(0, params[1]-1)
-	mouseY := max(0, params[2]-1)
-
-	if button&bitWheel != 0 {
-		return parseX10Wheel(button&bitsMask, mouseX, mouseY)
-	}
-
-	if button&(bitAdd|bitMotion) != 0 {
-		return nil
-	}
-
-	return parseX10Click(button&bitsMask, mouseX, mouseY)
 }
 
 //nolint:mnd

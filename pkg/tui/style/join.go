@@ -19,14 +19,20 @@ const (
 	Right  Position = 1.0
 )
 
-const maxPadSpaces = 512
+const maxJoinPadCells = 512
 
-var padSpaces = bytes.Repeat([]byte(" "), maxPadSpaces)
+// Unlike layout padding, join padding is never exposed in a returned row.
+var joinPadding = bytes.Repeat([]byte(" "), maxJoinPadCells)
+
+type blockRow struct {
+	line  []byte
+	width int
+}
 
 type blockInfo struct {
-	lines  [][]byte
-	widths []int
-	maxW   int
+	rows      []blockRow
+	maxW      int
+	rowOffset int
 }
 
 // JoinHorizontalBufs places LinesBuf blocks side by side and aligns them
@@ -47,109 +53,53 @@ func JoinHorizontalBufs(buf *buffer.LinesBuf, pos Position, blocks ...*buffer.Li
 	joinScratch := newJoinScratch()
 	defer joinScratch.release()
 
-	infos := joinScratch.allocInfos(len(blocks))
+	infos := allocJoinScratch(&joinScratch.infos, len(blocks))
 	maxHeight := 0
 
-	for i, block := range blocks {
-		infos[i] = linesBufToBlockInfo(joinScratch, block)
-		if len(infos[i].lines) > maxHeight {
-			maxHeight = len(infos[i].lines)
+	for blockIdx, block := range blocks {
+		rows := allocJoinScratch(&joinScratch.rows, block.Len())
+		info := blockInfo{rows: rows}
+
+		for i := range rows {
+			// Snapshot slice bounds before writes that may reuse storage.
+			line := block.Line(i)
+			width := CellWidth(line)
+			rows[i] = blockRow{line: line, width: width}
+			info.maxW = max(info.maxW, width)
+		}
+
+		infos[blockIdx] = info
+		maxHeight = max(maxHeight, len(rows))
+	}
+
+	for i := range infos {
+		if extra := maxHeight - len(infos[i].rows); extra > 0 {
+			infos[i].rowOffset = int(math.Round(float64(extra) * float64(pos)))
 		}
 	}
 
-	mergeBlocks(buf, infos, maxHeight, pos)
+	mergeBlocks(buf, infos, maxHeight)
 }
 
-// linesBufToBlockInfo reads indexed lines and measures their cell widths.
-func linesBufToBlockInfo(s *joinScratch, buf *buffer.LinesBuf) blockInfo {
-	n := buf.Len()
-	lines := s.allocLines(n)
-	widths := s.allocWidths(n)
-	maxW := 0
-
-	for idx := range n {
-		line := buf.Line(idx)
-		lines[idx] = line
-
-		w := CellWidth(line)
-
-		widths[idx] = w
-		if w > maxW {
-			maxW = w
-		}
-	}
-
-	return blockInfo{lines: lines, widths: widths, maxW: maxW}
-}
-
-func rowToLineIdx(row, numLines, maxHeight int, pos Position) int {
-	if numLines >= maxHeight {
-		return row
-	}
-
-	extra := maxHeight - numLines
-
-	switch pos {
-	case Top:
-		if row < numLines {
-			return row
-		}
-
-		return -1
-	case Bottom:
-		idx := row - extra
-		if idx >= 0 {
-			return idx
-		}
-
-		return -1
-	default:
-		split := int(math.Round(float64(extra) * float64(pos)))
-		idx := row - split
-
-		if idx >= 0 && idx < numLines {
-			return idx
-		}
-
-		return -1
-	}
-}
-
-func mergeBlocks(buf *buffer.LinesBuf, infos []blockInfo, maxHeight int, pos Position) {
+func mergeBlocks(buf *buffer.LinesBuf, infos []blockInfo, maxHeight int) {
 	for row := range maxHeight {
 		for blockIdx, info := range infos {
-			lineIdx := rowToLineIdx(row, len(info.lines), maxHeight, pos)
+			var line []byte
 
-			if lineIdx >= 0 {
-				writeBlockLine(buf, blockIdx, info.lines[lineIdx], info.maxW-info.widths[lineIdx])
-			} else {
-				writeBlockLine(buf, blockIdx, nil, info.maxW)
+			pad := info.maxW
+
+			lineIdx := row - info.rowOffset
+			if lineIdx >= 0 && lineIdx < len(info.rows) {
+				line = info.rows[lineIdx].line
+				pad -= info.rows[lineIdx].width
 			}
-		}
-	}
-}
 
-func writeBlockLine(buf *buffer.LinesBuf, blockIdx int, line []byte, pad int) {
-	switch {
-	case line == nil:
-		p := padSpaces[:min(pad, maxPadSpaces)]
-		if blockIdx == 0 {
-			buf.WriteLine(p)
-		} else {
-			buf.AppendToLine(p)
-		}
-	case pad > 0:
-		p := padSpaces[:min(pad, maxPadSpaces)]
-		if blockIdx == 0 {
-			buf.WriteLine(line, p)
-		} else {
-			buf.AppendToLine(line, p)
-		}
-	default:
-		if blockIdx == 0 {
-			buf.WriteLine(line)
-		} else {
-			buf.AppendToLine(line)
+			padding := joinPadding[:min(pad, maxJoinPadCells)]
+			if blockIdx == 0 {
+				buf.WriteLine2(line, padding)
+			} else {
+				buf.AppendToLine(line, padding)
+			}
 		}
 	}
 }

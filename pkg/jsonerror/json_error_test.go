@@ -16,142 +16,117 @@ var (
 	errSpecialChars = errors.New(`message with "quotes" and \backslash\`)
 )
 
-func TestNew(t *testing.T) {
-	t.Parallel()
-
-	jsonErr := New(errTest)
-	require.NotNil(t, jsonErr)
-	assert.ErrorIs(t, jsonErr.Err(), errTest)
-}
-
 func TestNewNil(t *testing.T) {
 	t.Parallel()
 
 	assert.Nil(t, New(nil))
 }
 
-func TestErr(t *testing.T) {
+func TestJSONError(t *testing.T) {
 	t.Parallel()
 
-	jsonErr := New(errTest)
-	require.Error(t, jsonErr.Err())
-	assert.Equal(t, "test error", jsonErr.Err().Error())
-}
+	tests := []struct {
+		name     string
+		input    *JSONError
+		wantErr  error
+		wantText string
+		wantJSON string
+	}{
+		{"wrapped error", New(errTest), errTest, "test error", `"test error"`},
+		{"nil receiver", nil, nil, "", "null"},
+		{"nil inner error", &JSONError{err: nil}, nil, "", "null"},
+	}
 
-func TestErrNilReceiver(t *testing.T) {
-	t.Parallel()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	var jsonErr *JSONError
-	assert.NoError(t, jsonErr.Err())
-}
+			if tt.wantErr == nil {
+				require.NoError(t, tt.input.Err())
+			} else {
+				require.NotNil(t, tt.input)
 
-func TestError(t *testing.T) {
-	t.Parallel()
+				inner := tt.input.Err()
+				require.ErrorIs(t, inner, tt.wantErr)
+				assert.Equal(t, tt.wantText, inner.Error())
+			}
 
-	assert.Equal(t, "test error", New(errTest).Error())
-}
-
-func TestErrorNilReceiver(t *testing.T) {
-	t.Parallel()
-
-	var jsonErr *JSONError
-	assert.Empty(t, jsonErr.Error())
-}
-
-func TestErrorNilInnerErr(t *testing.T) {
-	t.Parallel()
-
-	jsonErr := &JSONError{err: nil}
-	assert.Empty(t, jsonErr.Error())
-}
-
-func TestMarshalJSON(t *testing.T) {
-	t.Parallel()
-
-	data, err := json.Marshal(New(errTest))
-	require.NoError(t, err)
-	assert.Equal(t, `"test error"`, string(data))
-}
-
-func TestMarshalJSONNilReceiver(t *testing.T) {
-	t.Parallel()
-
-	data, err := json.Marshal((*JSONError)(nil))
-	require.NoError(t, err)
-	assert.Equal(t, "null", string(data))
-}
-
-func TestMarshalJSONNilInnerErr(t *testing.T) {
-	t.Parallel()
-
-	data, err := json.Marshal(&JSONError{err: nil})
-	require.NoError(t, err)
-	assert.Equal(t, "null", string(data))
+			assert.Equal(t, tt.wantText, tt.input.Error())
+			data, err := json.Marshal(tt.input)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantJSON, string(data))
+		})
+	}
 }
 
 func TestUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 
-	jsonErr := &JSONError{}
-	err := json.Unmarshal([]byte(`"something went wrong"`), jsonErr)
-	require.NoError(t, err)
-	require.Error(t, jsonErr.Err())
-	assert.Equal(t, "something went wrong", jsonErr.Err().Error())
-}
+	tests := []struct {
+		name     string
+		input    string
+		target   *JSONError
+		wantText string
+		invalid  bool
+	}{
+		{"error message", `"something went wrong"`, &JSONError{}, "something went wrong", false},
+		{"null clears existing error", "null", New(errTest), "", false},
+		{"invalid number", `123`, &JSONError{}, "", true},
+	}
 
-func TestUnmarshalJSONNull(t *testing.T) {
-	t.Parallel()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	jsonErr := New(errTest)
-	err := json.Unmarshal([]byte("null"), jsonErr)
-	require.NoError(t, err)
-	assert.NoError(t, jsonErr.Err())
-}
+			err := json.Unmarshal([]byte(tt.input), tt.target)
+			if tt.invalid {
+				assert.Error(t, err)
 
-func TestUnmarshalJSONInvalid(t *testing.T) {
-	t.Parallel()
+				return
+			}
 
-	jsonErr := &JSONError{}
-	assert.Error(t, json.Unmarshal([]byte(`123`), jsonErr))
+			require.NoError(t, err)
+
+			inner := tt.target.Err()
+			if tt.wantText == "" {
+				assert.NoError(t, inner)
+
+				return
+			}
+
+			require.Error(t, inner)
+			assert.Equal(t, tt.wantText, inner.Error())
+		})
+	}
 }
 
 func TestJSONRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	original := New(errOther)
-	data, err := json.Marshal(original)
-	require.NoError(t, err)
+	tests := []struct {
+		name     string
+		original *JSONError
+		restored *JSONError
+	}{
+		{"error", New(errOther), &JSONError{}},
+		{"null clears existing error", nil, New(errStatic)},
+		{"special characters", New(errSpecialChars), &JSONError{}},
+	}
 
-	restored := &JSONError{}
-	err = json.Unmarshal(data, restored)
-	require.NoError(t, err)
-	assert.Equal(t, original.Error(), restored.Error())
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-func TestJSONRoundTripNull(t *testing.T) {
-	t.Parallel()
+			data, err := json.Marshal(tt.original)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(data, tt.restored))
 
-	var original *JSONError
-
-	data, err := json.Marshal(original)
-	require.NoError(t, err)
-	assert.Equal(t, "null", string(data))
-
-	restored := New(errStatic)
-	err = json.Unmarshal(data, restored)
-	require.NoError(t, err)
-	assert.NoError(t, restored.Err())
-}
-
-func TestMarshalJSONSpecialChars(t *testing.T) {
-	t.Parallel()
-
-	jsonErr := New(errSpecialChars)
-	data, err := json.Marshal(jsonErr)
-	require.NoError(t, err)
-
-	restored := &JSONError{}
-	err = json.Unmarshal(data, restored)
-	require.NoError(t, err)
-	assert.Equal(t, jsonErr.Error(), restored.Error())
+			if tt.original == nil {
+				assert.Equal(t, "null", string(data))
+				assert.NoError(t, tt.restored.Err())
+			} else {
+				assert.Equal(t, tt.original.Error(), tt.restored.Error())
+			}
+		})
+	}
 }

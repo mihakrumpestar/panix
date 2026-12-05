@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/mihakrumpestar/panix/pkg/buffer"
+	"github.com/mihakrumpestar/panix/pkg/tui/internal/selection"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
 	"github.com/mihakrumpestar/panix/pkg/tui/zeroterm"
 )
@@ -33,13 +34,13 @@ type Table struct {
 	selectedIndex int
 	selBgStyle    style.Style
 	zonePrefix    string
-	zoneIDs       []zeroterm.ZoneID
+	rowZones      []zeroterm.ZoneID
 
 	colWidths       []int
 	colWidthsCached bool
 
-	colAlign  []style.Position
-	colANSIOK bool
+	colAlign      []style.Position
+	colAlignValid bool
 
 	outDirty bool
 
@@ -50,24 +51,23 @@ type Table struct {
 	borderVertical      []byte
 	selBgBorderVertical []byte
 
-	zoneStarts [][]byte
-	zoneEnds   [][]byte
-
-	rowCacheBytes     [][]byte
-	rowCacheData      [][][]byte
+	rowCache          []cachedRow
 	rowCacheSel       int
 	rowCacheColWidths []int
 
 	structuralChange bool
 
-	widthsBuf []int
+	flexMedians []int
+}
+
+type cachedRow struct {
+	cells [][]byte
+	bytes []byte
 }
 
 func New(cfg Config) *Table {
 	table := &Table{
 		selectedIndex: -1,
-		outDirty:      true,
-		rowCacheSel:   -2,
 		content:       buffer.NewLinesBuf(),
 		rowBuf:        buffer.NewLineBuf(),
 	}
@@ -113,20 +113,9 @@ func (t *Table) Width(w int) *Table {
 // SetRows replaces all row data, preserving selection. Identical data skips
 // cache invalidation so the common re-render case allocates nothing.
 func (t *Table) SetRows(rows [][][]byte) *Table {
-	if len(t.rows) == len(rows) {
-		anyChanged := false
-
-		for i, row := range rows {
-			if !cellsEqual(t.rows[i], row) {
-				anyChanged = true
-
-				break
-			}
-		}
-
-		if !anyChanged {
-			return t
-		}
+	sameRows := len(rows) > 0 && len(t.rows) == len(rows) && &t.rows[0] == &rows[0]
+	if sameRows || slices.EqualFunc(t.rows, rows, cellsEqual) {
+		return t
 	}
 
 	t.rows = rows
@@ -141,36 +130,17 @@ func (t *Table) SelectedIndex() int {
 }
 
 func (t *Table) Select(idx int) {
-	if idx < -1 {
-		idx = -1
-	}
-
-	if idx >= len(t.rows) {
-		idx = len(t.rows) - 1
-	}
-
-	if t.selectedIndex == idx {
-		return
-	}
-
-	t.selectedIndex = idx
-	t.outDirty = true
+	t.setSelection(min(max(idx, HeaderRow), len(t.rows)-1))
 }
 
 func (t *Table) Deselect() {
-	if t.selectedIndex == -1 {
-		return
-	}
-
-	t.selectedIndex = -1
-	t.outDirty = true
+	t.setSelection(HeaderRow)
 }
 
 func (t *Table) SetZonePrefix(prefix string) *Table {
 	t.zonePrefix = prefix
 	t.outDirty = true
-	t.zoneStarts = nil
-	t.zoneIDs = nil
+	t.rowZones = nil
 
 	return t
 }
@@ -180,53 +150,20 @@ func (t *Table) SetZonePrefix(prefix string) *Table {
 // changed.
 
 func (t *Table) HandleMouseClick(msg zeroterm.MouseClickMsg) bool {
-	if t.zonePrefix == "" || len(t.rows) == 0 || msg.Lines == nil {
+	if t.zonePrefix == "" {
 		return false
 	}
 
-	if msg.Y < 0 || msg.Y >= msg.Lines.Len() {
-		return false
-	}
+	zones := t.rowZones[:min(len(t.rows), len(t.rowZones))]
 
-	clickedID, ok := zeroterm.ZoneIDAtCol(msg.Lines.Line(msg.Y), msg.X)
-	if !ok {
-		return false
-	}
-
-	if idx := t.findClickedRow(clickedID); idx >= 0 {
-		if t.selectedIndex == idx {
-			// Toggle: clicking the already-selected row deselects it.
-			t.selectedIndex = -1
-			t.outDirty = true
-
-			return true
-		}
-
-		t.selectedIndex = idx
-		t.outDirty = true
-
-		return true
-	}
-
-	return false
+	return t.setSelection(selection.Click(t.selectedIndex, zones, msg))
 }
 
 // HandleNavigation processes left/right key navigation. Returns true if
 // the navigation was consumed. Allows initial selection with left/right
 // when nothing is selected.
 func (t *Table) HandleNavigation(key string, hasActiveInnerViewport bool) bool {
-	if hasActiveInnerViewport || len(t.rows) == 0 {
-		return false
-	}
-
-	switch key {
-	case "left":
-		return t.navigateLeft()
-	case "right":
-		return t.navigateRight()
-	}
-
-	return false
+	return t.setSelection(selection.Navigate(t.selectedIndex, len(t.rows), key, hasActiveInnerViewport))
 }
 
 // Render builds the table into the owned content buffer, returning the cached
@@ -249,19 +186,26 @@ func (t *Table) Render() *buffer.LinesBuf {
 	}
 
 	colWidths := t.ensureColWidths(numCols)
-	t.ensureColumnANSI()
-	t.ensureZoneMarkers()
-	t.syncRowCache(colWidths, t.bordered)
-
-	hasContent := len(t.cfg.Headers) > 0 || len(t.rows) > 0
-
-	if hasContent {
-		t.renderTopBorder(colWidths)
-		t.renderHeaders(colWidths)
-		t.renderRows()
-		t.renderBottomBorder(colWidths)
+	if !t.colAlignValid {
+		t.updateColumnAlignment()
 	}
 
+	if t.zonePrefix != "" && len(t.rowZones) != len(t.rows) {
+		t.updateZoneMarkers()
+	}
+
+	t.syncRowCache(colWidths)
+	border := t.cfg.Border
+	t.renderBorder(border.TopLeft, border.TopMid, border.TopRight, colWidths)
+
+	if len(t.cfg.Headers) != 0 {
+		t.buildRow(t.cfg.Headers, colWidths, HeaderRow)
+		t.content.WriteLine1(t.rowBuf.Bytes())
+		t.renderBorder(border.LeftMid, border.MidMid, border.RightMid, colWidths)
+	}
+
+	t.renderRows()
+	t.renderBorder(border.BottomLeft, border.BottomMid, border.BottomRight, colWidths)
 	t.outDirty = false
 
 	return t.content
@@ -273,23 +217,24 @@ func (t *Table) RenderInto(dst *buffer.LinesBuf) {
 	dst.AppendFrom(t.Render())
 }
 
+func (t *Table) setSelection(idx int) bool {
+	if t.selectedIndex == idx {
+		return false
+	}
+
+	t.selectedIndex = idx
+	t.outDirty = true
+
+	return true
+}
+
 // invalidateCaches marks all derived render state stale so the next Render
 // rebuilds it from the current configuration and data.
 func (t *Table) invalidateCaches() {
 	t.colWidthsCached = false
-	t.colANSIOK = false
+	t.colAlignValid = false
 	t.structuralChange = true
 	t.outDirty = true
-}
-
-func (t *Table) findClickedRow(clickedID zeroterm.ZoneID) int {
-	for idx := range len(t.rows) {
-		if idx < len(t.zoneIDs) && t.zoneIDs[idx].Equal(clickedID) {
-			return idx
-		}
-	}
-
-	return -1
 }
 
 func (t *Table) ensureColWidths(numCols int) []int {
@@ -303,308 +248,151 @@ func (t *Table) ensureColWidths(numCols int) []int {
 	return t.colWidths
 }
 
-func (t *Table) ensureColumnANSI() {
-	if !t.colANSIOK {
-		t.updateColumnANSI()
-	}
-}
-
-func (t *Table) ensureZoneMarkers() {
-	if t.zonePrefix != "" && (t.zoneStarts == nil || len(t.zoneStarts) != len(t.rows)) {
-		t.updateZoneMarkers()
-	}
-}
-
-func (t *Table) renderTopBorder(colWidths []int) {
-	if !t.bordered {
-		return
-	}
-
-	t.writeHorizontalBorder(
-		t.cfg.Border.TopLeft, t.cfg.Border.TopMid, t.cfg.Border.TopRight,
-		colWidths,
-	)
-	t.content.WriteLine(t.rowBuf.Bytes())
-}
-
-func (t *Table) renderHeaders(colWidths []int) {
-	if len(t.cfg.Headers) == 0 {
-		return
-	}
-
-	t.buildRow(t.cfg.Headers, colWidths, HeaderRow, t.bordered)
-	t.content.WriteLine(t.rowBuf.Bytes())
-
-	if t.bordered {
-		t.writeHorizontalBorder(
-			t.cfg.Border.LeftMid, t.cfg.Border.MidMid, t.cfg.Border.RightMid,
-			colWidths,
-		)
-		t.content.WriteLine(t.rowBuf.Bytes())
-	}
-}
-
 func (t *Table) renderRows() {
-	for rowIdx, rowBytes := range t.rowCacheBytes {
-		if t.zonePrefix != "" && rowIdx < len(t.zoneStarts) && rowIdx < len(t.zoneEnds) {
-			t.content.WriteLine3(t.zoneStarts[rowIdx], rowBytes, t.zoneEnds[rowIdx])
+	for rowIdx, row := range t.rowCache {
+		if t.zonePrefix != "" && rowIdx < len(t.rowZones) {
+			t.rowZones[rowIdx].MarkLine(row.bytes, t.content)
 		} else {
-			t.content.WriteLine(rowBytes)
+			t.content.WriteLine1(row.bytes)
 		}
 	}
 }
 
-func (t *Table) renderBottomBorder(colWidths []int) {
-	if !t.bordered {
-		return
-	}
-
-	t.writeHorizontalBorder(
-		t.cfg.Border.BottomLeft, t.cfg.Border.BottomMid, t.cfg.Border.BottomRight,
-		colWidths,
-	)
-	t.content.WriteLine(t.rowBuf.Bytes())
-}
-
-func (t *Table) navigateLeft() bool {
-	if t.selectedIndex > 0 {
-		t.selectedIndex--
-		t.outDirty = true
-
-		return true
-	}
-
-	if t.selectedIndex < 0 && len(t.rows) > 0 {
-		t.selectedIndex = 0
-		t.outDirty = true
-
-		return true
-	}
-
-	return false
-}
-
-func (t *Table) navigateRight() bool {
-	if t.selectedIndex < 0 && len(t.rows) > 0 {
-		t.selectedIndex = 0
-		t.outDirty = true
-
-		return true
-	}
-
-	if t.selectedIndex < len(t.rows)-1 {
-		t.selectedIndex++
-		t.outDirty = true
-
-		return true
-	}
-
-	return false
-}
-
-func (t *Table) updateColumnANSI() {
-	numCols := len(t.cfg.ColumnStyles)
-	if numCols == 0 {
-		t.colAlign = t.colAlign[:0]
-		t.colANSIOK = true
-
-		return
-	}
-
-	if cap(t.colAlign) < numCols {
-		t.colAlign = make([]style.Position, numCols)
-	} else {
-		t.colAlign = t.colAlign[:numCols]
-	}
-
+func (t *Table) updateColumnAlignment() {
+	t.colAlign = resizeCache(t.colAlign, len(t.cfg.ColumnStyles))
 	for i, sty := range t.cfg.ColumnStyles {
 		t.colAlign[i] = sty.GetAlign()
 	}
 
-	t.colANSIOK = true
+	t.colAlignValid = true
 }
 
 func (t *Table) updateZoneMarkers() {
-	numRows := len(t.rows)
-	if cap(t.zoneStarts) < numRows {
-		t.zoneStarts = make([][]byte, numRows)
-		t.zoneEnds = make([][]byte, numRows)
-		t.zoneIDs = make([]zeroterm.ZoneID, numRows)
-	} else {
-		t.zoneStarts = t.zoneStarts[:numRows]
-		t.zoneEnds = t.zoneEnds[:numRows]
-		t.zoneIDs = t.zoneIDs[:numRows]
-	}
-
-	var openBuf, closeBuf [16]byte
-
-	for rowIdx := range numRows {
-		id := zeroterm.NewZoneID()
-		t.zoneIDs[rowIdx] = id
-		open := id.FormatOpen(openBuf[:0])
-		t.zoneStarts[rowIdx] = append([]byte(nil), open...)
-		closeMarker := id.FormatClose(closeBuf[:0])
-		t.zoneEnds[rowIdx] = append([]byte(nil), closeMarker...)
+	t.rowZones = resizeCache(t.rowZones, len(t.rows))
+	for rowIdx := range t.rowZones {
+		t.rowZones[rowIdx] = zeroterm.NewZoneID()
 	}
 }
 
-// syncRowCache ensures rowCacheBytes[i] contains the rendered bytes for
+// syncRowCache ensures rowCache[i] contains the rendered bytes for
 // rows[i]. Only rows whose data or selection state changed since the
 // last render are re-rendered; all others reuse their cached bytes.
-func (t *Table) syncRowCache(colWidths []int, hasBorder bool) {
+func (t *Table) syncRowCache(colWidths []int) {
 	numRows := len(t.rows)
-	selChanged := t.rowCacheSel != t.selectedIndex
+	rebuild := t.structuralChange || t.rowCache == nil || len(t.rowCache) != numRows ||
+		!slices.Equal(t.rowCacheColWidths, colWidths)
 
-	// Detect column width changes: even if cell data is unchanged,
-	// different colWidths means every row renders differently.
-	colWidthsChanged := !slices.Equal(t.rowCacheColWidths, colWidths)
+	if rebuild {
+		t.rowCache = resizeCache(t.rowCache, numRows)
+	}
 
-	// Full rebuild: structural change, row count change, or column
-	// width change.
-	if t.structuralChange || t.rowCacheBytes == nil ||
-		len(t.rowCacheBytes) != numRows || len(t.rowCacheData) != numRows ||
-		colWidthsChanged {
-		t.fullRowCacheRebuild(colWidths, numRows, hasBorder)
-
-		// Snapshot colWidths so we can detect changes next time.
-		if cap(t.rowCacheColWidths) >= len(colWidths) {
-			t.rowCacheColWidths = t.rowCacheColWidths[:len(colWidths)]
-		} else {
-			t.rowCacheColWidths = make([]int, len(colWidths))
+	for rowIdx, row := range t.rows {
+		selectedChanged := (rowIdx == t.rowCacheSel) != (rowIdx == t.selectedIndex)
+		if rebuild || selectedChanged || !cellsEqual(t.rowCache[rowIdx].cells, row) {
+			t.cacheRow(rowIdx, row, colWidths)
 		}
+	}
 
+	if rebuild {
+		// Keep a separate snapshot: width calculation reuses t.colWidths.
+		t.rowCacheColWidths = resizeCache(t.rowCacheColWidths, len(colWidths))
 		copy(t.rowCacheColWidths, colWidths)
 		t.structuralChange = false
-	} else {
-		t.incrementalRowCacheUpdate(colWidths, selChanged, hasBorder)
 	}
 
 	t.rowCacheSel = t.selectedIndex
 }
 
-func (t *Table) fullRowCacheRebuild(colWidths []int, numRows int, hasBorder bool) {
-	if cap(t.rowCacheBytes) < numRows {
-		t.rowCacheBytes = make([][]byte, numRows)
-		t.rowCacheData = make([][][]byte, numRows)
-	} else {
-		t.rowCacheBytes = t.rowCacheBytes[:numRows]
-		t.rowCacheData = t.rowCacheData[:numRows]
-	}
-
-	for rowIdx, row := range t.rows {
-		t.cacheRow(rowIdx, row, colWidths, hasBorder)
-	}
-}
-
-func (t *Table) incrementalRowCacheUpdate(colWidths []int, selChanged bool, hasBorder bool) {
-	for rowIdx, row := range t.rows {
-		dirty := !cellsEqual(t.rowCacheData[rowIdx], row)
-
-		if !dirty && selChanged {
-			dirty = rowIdx == t.rowCacheSel || rowIdx == t.selectedIndex
-		}
-
-		if dirty {
-			t.cacheRow(rowIdx, row, colWidths, hasBorder)
-		}
-	}
-}
-
-func (t *Table) cacheRow(rowIdx int, row [][]byte, colWidths []int, hasBorder bool) {
-	t.buildRow(row, colWidths, rowIdx, hasBorder)
+func (t *Table) cacheRow(rowIdx int, row [][]byte, colWidths []int) {
+	t.buildRow(row, colWidths, rowIdx)
 
 	rendered := t.rowBuf.Bytes()
+	target := &t.rowCache[rowIdx]
+	target.bytes = resizeCache(target.bytes, len(rendered))
+	copy(target.bytes, rendered)
+	target.cells = row
+}
 
-	dst := t.rowCacheBytes[rowIdx]
-	if cap(dst) < len(rendered) {
-		dst = make([]byte, len(rendered))
-	} else {
-		dst = dst[:len(rendered)]
+func resizeCache[T any](items []T, size int) []T {
+	if cap(items) < size {
+		return make([]T, size)
 	}
 
-	copy(dst, rendered)
-	t.rowCacheBytes[rowIdx] = dst
-	t.rowCacheData[rowIdx] = row
+	return items[:size]
 }
 
 // buildRow renders a single row into t.rowBuf.
-func (t *Table) buildRow(cells [][]byte, colWidths []int,
-	rowIdx int, hasBorder bool,
-) {
+func (t *Table) buildRow(cells [][]byte, colWidths []int, rowIdx int) {
 	selected := rowIdx >= 0 && rowIdx == t.selectedIndex
+	innerBorder := t.borderVertical
+
+	var padStyle style.Style
+
+	if selected {
+		innerBorder, padStyle = t.selBgBorderVertical, t.selBgStyle
+	}
 
 	t.rowBuf.Reset()
-
-	if hasBorder {
-		t.rowBuf.Write(t.borderVertical)
-	}
+	t.rowBuf.Write(t.borderVertical)
 
 	if selected {
-		t.selBgStyle.AppendStyledLine(t.rowBuf, nil)
+		padStyle.AppendStyledLine(t.rowBuf, nil)
 	}
 
-	innerBv := t.borderVertical
-	if selected {
-		innerBv = t.selBgBorderVertical
-	}
-
-	t.renderRowCells(cells, colWidths, hasBorder, selected, rowIdx, innerBv)
-
-	if selected {
-		t.selBgStyle.AppendStyledLine(t.rowBuf, nil)
-	}
-
-	if hasBorder {
-		t.rowBuf.Write(t.borderVertical)
-	}
-}
-
-func (t *Table) renderRowCells(cells [][]byte, colWidths []int, hasBorder bool, selected bool, rowIdx int, bv []byte) {
 	for colIdx, colWidth := range colWidths {
-		if colIdx > 0 && hasBorder {
-			t.rowBuf.Write(bv)
+		if colIdx > 0 && t.bordered {
+			t.rowBuf.Write(innerBorder)
 
 			if selected {
-				t.selBgStyle.AppendStyledLine(t.rowBuf, nil)
+				padStyle.AppendStyledLine(t.rowBuf, nil)
 			}
 		}
 
-		cell := []byte(nil)
+		var cell []byte
 		if colIdx < len(cells) {
 			cell = cells[colIdx]
 		}
 
-		align := t.cellAlign(rowIdx, colIdx)
-		t.renderCell(cell, colWidth, colIdx, align, selected, rowIdx)
+		sty, align := t.rowCellStyle(rowIdx, colIdx, selected)
+		t.renderCell(cell, colWidth, align, sty, padStyle)
 	}
+
+	if selected {
+		padStyle.AppendStyledLine(t.rowBuf, nil)
+	}
+
+	t.rowBuf.Write(t.borderVertical)
 }
 
-func (t *Table) cellAlign(rowIdx, colIdx int) style.Position {
-	if rowIdx == HeaderRow || colIdx >= len(t.colAlign) {
-		return 0
+func (t *Table) rowCellStyle(rowIdx, colIdx int, selected bool) (style.Style, style.Position) {
+	var (
+		sty   style.Style
+		align style.Position
+	)
+
+	if rowIdx != HeaderRow {
+		sty = t.columnStyle(colIdx)
+		if colIdx < len(t.colAlign) {
+			align = t.colAlign[colIdx]
+		}
 	}
 
-	return t.colAlign[colIdx]
+	if selected {
+		sty = sty.Background(t.cfg.SelectionBackground)
+	}
+
+	return sty, align
 }
 
 // renderCell appends a single cell's content to t.rowBuf, handling alignment,
 // truncation, wrapping, and ANSI sequences.
-func (t *Table) renderCell(cell []byte, colWidth, colIdx int,
-	align style.Position, selected bool, rowIdx int,
-) {
-	if hasNewline(cell) {
-		var sty style.Style
-		if rowIdx == HeaderRow {
-			sty = style.NewStyle()
-		} else {
-			sty = t.columnStyle(colIdx)
+func (t *Table) renderCell(cell []byte, colWidth int, align style.Position, sty, padStyle style.Style) {
+	if bytes.IndexByte(cell, '\n') >= 0 {
+		sty = sty.Width(colWidth)
+		if !t.cfg.Wrap {
+			sty = sty.MaxWidth(colWidth).TruncateEllipsis(true)
 		}
 
-		if selected {
-			sty = sty.Background(t.cfg.SelectionBackground)
-		}
-
-		sty = t.cellStyle(sty, colWidth)
 		tmp := buffer.NewLinesBuf()
 		sty.RenderLineInto(tmp, cell)
 
@@ -621,77 +409,34 @@ func (t *Table) renderCell(cell []byte, colWidth, colIdx int,
 		return
 	}
 
-	sty := t.composedCellStyle(rowIdx, colIdx, selected)
-	cellWidth := style.CellWidth(cell)
-
-	var selBg style.Style
-	if selected {
-		selBg = style.NewStyle().Background(t.cfg.SelectionBackground)
-	}
-
-	t.appendAlignedCell(cell, cellWidth, colWidth, align, sty, selBg)
-}
-
-// composedCellStyle returns the column style, optionally with selection
-// background. AppendStyledLine re-emits the full prefix after every ANSI reset
-// in the content.
-func (t *Table) composedCellStyle(rowIdx, colIdx int, selected bool) style.Style {
-	sty := style.NewStyle()
-	if rowIdx != HeaderRow && colIdx < len(t.cfg.ColumnStyles) {
-		sty = t.cfg.ColumnStyles[colIdx]
-	}
-
-	if selected {
-		sty = sty.Background(t.cfg.SelectionBackground)
-	}
-
-	return sty
+	t.appendAlignedCell(cell, style.CellWidth(cell), colWidth, align, sty, padStyle)
 }
 
 // appendAlignedCell appends the aligned, truncated cell to t.rowBuf. Content
 // goes through AppendStyledLine and padding through AppendStyledPad, avoiding
 // per-cell allocations; selBg styles padding on selected rows.
 func (t *Table) appendAlignedCell(cell []byte, cellWidth, colWidth int, align style.Position, sty, selBg style.Style) {
-	switch {
-	case cellWidth < colWidth:
-		pad := colWidth - cellWidth
-
-		switch {
-		case align >= style.Right:
-			selBg.AppendStyledPad(t.rowBuf, pad)
-			sty.AppendStyledLine(t.rowBuf, cell)
-		case align == style.Center:
-			left := pad / 2
-			right := pad - left
-			selBg.AppendStyledPad(t.rowBuf, left)
-			sty.AppendStyledLine(t.rowBuf, cell)
-			selBg.AppendStyledPad(t.rowBuf, right)
-		default:
-			sty.AppendStyledLine(t.rowBuf, cell)
-			selBg.AppendStyledPad(t.rowBuf, pad)
-		}
-
-	case cellWidth > colWidth:
+	if cellWidth > colWidth {
 		truncated := style.TruncateToWidth(cell, colWidth, !t.cfg.Wrap)
 		sty.AppendStyledLine(t.rowBuf, truncated)
+		selBg.AppendStyledPad(t.rowBuf, colWidth-style.CellWidth(truncated))
 
-		remaining := colWidth - style.CellWidth(truncated)
-		if remaining > 0 {
-			selBg.AppendStyledPad(t.rowBuf, remaining)
-		}
-
-	default:
-		sty.AppendStyledLine(t.rowBuf, cell)
-	}
-}
-
-// cellStyle configures width and truncation for a cell that contains newlines.
-func (t *Table) cellStyle(sty style.Style, colWidth int) style.Style {
-	if t.cfg.Wrap {
-		return sty.Width(colWidth)
+		return
 	}
 
-	return sty.Width(colWidth).MaxWidth(colWidth).TruncateEllipsis(true)
+	pad := colWidth - cellWidth
+	left := 0
+
+	switch {
+	case align >= style.Right:
+		left = pad
+	case align == style.Center:
+		left = pad / 2
+	}
+
+	selBg.AppendStyledPad(t.rowBuf, left)
+	sty.AppendStyledLine(t.rowBuf, cell)
+	selBg.AppendStyledPad(t.rowBuf, pad-left)
 }
 
 func (t *Table) numCols() int {
@@ -714,151 +459,65 @@ func (t *Table) columnStyle(col int) style.Style {
 	return style.NewStyle()
 }
 
-// ensureWidthsBuf guarantees t.widthsBuf has capacity for at least
-// 4*numCols ints and returns it zeroed and sliced to that length.
-// Partition layout:
-//
-//	[0, numCols)           = contentWidths
-//	[numCols, 2*numCols)   = fixedWidths
-//	[2*numCols, 3*numCols) = distributed
-//	[3*numCols, 4*numCols) = medians (for shrinkNonFixedColumns)
-func (t *Table) ensureWidthsBuf(numCols int) {
-	need := numCols * 4 //nolint:mnd
-	if cap(t.widthsBuf) < need {
-		t.widthsBuf = make([]int, need)
-	} else {
-		t.widthsBuf = t.widthsBuf[:need]
-	}
+func (t *Table) contentWidths(dst []int) {
+	clear(dst)
 
-	for i := range t.widthsBuf {
-		t.widthsBuf[i] = 0
-	}
-}
-
-func (t *Table) contentWidths(numCols int, dst []int) {
-	for i := range dst {
-		dst[i] = 0
-	}
-
-	for i, h := range t.cfg.Headers {
-		if i < numCols {
-			w := style.CellWidth(h)
-			if w > dst[i] {
-				dst[i] = w
-			}
-		}
-	}
+	addContentWidths(dst, t.cfg.Headers)
 
 	for _, row := range t.rows {
-		for i, cell := range row {
-			if i < numCols {
-				w := style.CellWidth(cell)
-				if w > dst[i] {
-					dst[i] = w
-				}
-			}
-		}
+		addContentWidths(dst, row)
 	}
 }
 
-// distributeWidths computes column widths that fill the table width exactly,
-// expanding when content is narrow and shrinking the widest columns first
-// (matching lipgloss).
+func addContentWidths(dst []int, cells [][]byte) {
+	for i := range min(len(dst), len(cells)) {
+		dst[i] = max(dst[i], style.CellWidth(cells[i]))
+	}
+}
+
+// distributeWidths adjusts flexible columns to fit the configured width,
+// while leaving fixed widths intact even if they overflow.
 func (t *Table) distributeWidths(numCols int) []int {
 	if numCols == 0 {
 		return nil
 	}
 
-	t.ensureWidthsBuf(numCols)
-	buf := t.widthsBuf
+	t.colWidths = resizeCache(t.colWidths, numCols)
+	t.flexMedians = resizeCache(t.flexMedians, numCols)
 
-	contentWidths := buf[0:numCols]
-	fixedWidths := buf[numCols : 2*numCols]
-	distributed := buf[2*numCols : 3*numCols]
+	widths, medians := t.colWidths, t.flexMedians
+	t.contentWidths(widths)
 
-	t.contentWidths(numCols, contentWidths)
-	t.computeFixedWidths(numCols, fixedWidths)
+	var fixedTotal, flexTotal int
+
+	// A zero median marks a fixed column; flexible medians retain the original
+	// content width's baseline even after the column is resized.
+	for colIdx, contentWidth := range widths {
+		if fixed := t.columnStyle(colIdx).GetWidth(); fixed > 0 {
+			widths[colIdx] = fixed
+			medians[colIdx] = 0
+			fixedTotal += fixed
+		} else {
+			medians[colIdx] = max(contentWidth/2, 1)
+			flexTotal += contentWidth
+		}
+	}
 
 	if t.cfg.Width <= 0 {
-		return t.distributeWidthsNoTableWidth(numCols, contentWidths, fixedWidths)
+		return widths
 	}
 
-	availableWidth := max(t.cfg.Width-t.totalBorderWidth(numCols), 0)
+	available := max(t.cfg.Width-t.totalBorderWidth(numCols), 0)
+	flexAvailable := max(available-fixedTotal, 0)
 
-	copy(distributed, contentWidths)
-
-	fixedTotal, nonFixedContent := t.applyFixedWidths(numCols, distributed, fixedWidths)
-	nonFixedAvailable := max(availableWidth-fixedTotal, 0)
-
-	return t.resolveDistributedWidths(numCols, buf, distributed, contentWidths, fixedWidths, nonFixedAvailable, nonFixedContent)
-}
-
-func (t *Table) computeFixedWidths(numCols int, fixedWidths []int) {
-	for i := range numCols {
-		fw := t.columnStyle(i).GetWidth()
-		if fw > 0 {
-			fixedWidths[i] = fw
-		}
-	}
-}
-
-func (t *Table) applyFixedWidths(numCols int, distributed, fixedWidths []int) (int, int) {
-	fixedTotal := 0
-	nonFixedContent := 0
-
-	for i := range numCols {
-		if fixedWidths[i] > 0 {
-			distributed[i] = fixedWidths[i]
-			fixedTotal += fixedWidths[i]
-		} else {
-			nonFixedContent += distributed[i]
-		}
+	switch {
+	case flexTotal < flexAvailable:
+		growFlexColumns(widths, medians, flexAvailable-flexTotal)
+	case flexTotal > flexAvailable:
+		shrinkFlexColumns(widths, medians, flexAvailable, flexTotal-flexAvailable)
 	}
 
-	return fixedTotal, nonFixedContent
-}
-
-func (t *Table) resolveDistributedWidths(
-	numCols int, buf, distributed, contentWidths, fixedWidths []int,
-	nonFixedAvailable, nonFixedContent int,
-) []int {
-	if nonFixedContent != nonFixedAvailable {
-		if nonFixedContent < nonFixedAvailable {
-			t.growNonFixedColumns(distributed, fixedWidths, nonFixedAvailable)
-		} else {
-			medians := buf[3*numCols : 4*numCols]
-			t.shrinkNonFixedColumns(distributed, contentWidths, fixedWidths, medians, nonFixedAvailable)
-		}
-	}
-
-	if cap(t.colWidths) < numCols {
-		t.colWidths = make([]int, numCols)
-	} else {
-		t.colWidths = t.colWidths[:numCols]
-	}
-
-	copy(t.colWidths, distributed)
-
-	return t.colWidths
-}
-
-// distributeWidthsNoTableWidth returns column widths when no table width is set.
-func (t *Table) distributeWidthsNoTableWidth(numCols int, contentWidths, fixedWidths []int) []int {
-	if cap(t.colWidths) < numCols {
-		t.colWidths = make([]int, numCols)
-	} else {
-		t.colWidths = t.colWidths[:numCols]
-	}
-
-	for i := range numCols {
-		if fixedWidths[i] > 0 {
-			t.colWidths[i] = fixedWidths[i]
-		} else {
-			t.colWidths[i] = contentWidths[i]
-		}
-	}
-
-	return t.colWidths
+	return widths
 }
 
 func (t *Table) totalBorderWidth(numCols int) int {
@@ -872,167 +531,68 @@ func (t *Table) totalBorderWidth(numCols int) int {
 	return 2 + numCols - 1
 }
 
-// growNonFixedColumns distributes surplus width to the shortest non-fixed columns
-// until the total reaches nonFixedAvailable.
-func (t *Table) growNonFixedColumns(distributed, fixedWidths []int, nonFixedAvailable int) {
-	for {
-		total := 0
-
-		for i := range distributed {
-			if fixedWidths[i] == 0 {
-				total += distributed[i]
+func growFlexColumns(widths, medians []int, surplus int) {
+	for ; surplus > 0; surplus-- {
+		shortest, shortestWidth := -1, 0
+		for i, w := range widths {
+			if medians[i] > 0 && (shortest < 0 || w < shortestWidth) {
+				shortest, shortestWidth = i, w
 			}
 		}
 
-		if total >= nonFixedAvailable {
-			break
+		if shortest < 0 {
+			return
 		}
 
-		shortestIdx := -1
-		shortestW := 0
+		widths[shortest]++
+	}
+}
 
-		for i, w := range distributed {
-			if fixedWidths[i] == 0 {
-				if shortestIdx < 0 || w < shortestW {
-					shortestW = w
-					shortestIdx = i
+func shrinkFlexColumns(widths, medians []int, available, excess int) {
+	// Shrink the widest columns through the half-width threshold, then by
+	// positive deviation from the original median, then by width alone.
+	for _, phase := range [...]struct {
+		minWidth int
+		byMedian bool
+	}{
+		{minWidth: max(available/2, 1)},
+		{minWidth: 1, byMedian: true},
+		{minWidth: 1},
+	} {
+		for ; excess > 0; excess-- {
+			best, bestScore := -1, 0
+
+			for colIdx, w := range widths {
+				if w < phase.minWidth || medians[colIdx] == 0 {
+					continue
+				}
+
+				score := w
+				if phase.byMedian {
+					score -= medians[colIdx]
+				}
+
+				if score > bestScore {
+					best, bestScore = colIdx, score
 				}
 			}
-		}
 
-		if shortestIdx < 0 {
-			break
-		}
-
-		distributed[shortestIdx]++
-	}
-}
-
-func (t *Table) shrinkNonFixedColumns(distributed, contentWidths, fixedWidths, medians []int, availableWidth int) {
-	t.shrinkWideColumns(distributed, fixedWidths, availableWidth)
-	t.computeMedians(medians, contentWidths, fixedWidths)
-	t.shrinkByMedianDeviation(distributed, fixedWidths, medians, availableWidth)
-	t.shrinkAnyRemaining(distributed, fixedWidths, availableWidth)
-}
-
-func (t *Table) shrinkWideColumns(distributed, fixedWidths []int, availableWidth int) {
-	for {
-		total := nonFixedTotal(distributed, fixedWidths)
-		if total <= availableWidth {
-			break
-		}
-
-		bigIdx := biggestNonFixedAtLeastHalf(distributed, fixedWidths, availableWidth)
-		if bigIdx < 0 || distributed[bigIdx] == 0 {
-			break
-		}
-
-		distributed[bigIdx]--
-	}
-}
-
-func (t *Table) computeMedians(medians, contentWidths, fixedWidths []int) {
-	for i := range medians {
-		if fixedWidths[i] == 0 {
-			medians[i] = max(contentWidths[i]/2, 1)
-		}
-	}
-}
-
-func (t *Table) shrinkByMedianDeviation(distributed, fixedWidths, medians []int, availableWidth int) {
-	for {
-		total := nonFixedTotal(distributed, fixedWidths)
-		if total <= availableWidth {
-			break
-		}
-
-		bigDiffIdx := biggestMedianDeviation(distributed, fixedWidths, medians)
-		if bigDiffIdx < 0 || distributed[bigDiffIdx] == 0 {
-			break
-		}
-
-		distributed[bigDiffIdx]--
-	}
-}
-
-func (t *Table) shrinkAnyRemaining(distributed, fixedWidths []int, availableWidth int) {
-	for {
-		total := nonFixedTotal(distributed, fixedWidths)
-		if total <= availableWidth {
-			break
-		}
-
-		bigIdx := biggestNonFixed(distributed, fixedWidths)
-		if bigIdx < 0 || distributed[bigIdx] == 0 {
-			break
-		}
-
-		distributed[bigIdx]--
-	}
-}
-
-func nonFixedTotal(distributed, fixedWidths []int) int {
-	total := 0
-
-	for i, w := range distributed {
-		if fixedWidths[i] == 0 {
-			total += w
-		}
-	}
-
-	return total
-}
-
-func biggestNonFixedAtLeastHalf(distributed, fixedWidths []int, availableWidth int) int {
-	bigIdx := -1
-	bigW := -1
-
-	for i, w := range distributed {
-		if fixedWidths[i] == 0 && w >= availableWidth/2 && w > bigW {
-			bigW = w
-			bigIdx = i
-		}
-	}
-
-	return bigIdx
-}
-
-func biggestMedianDeviation(distributed, fixedWidths, medians []int) int {
-	bigDiffIdx := -1
-	bigDiff := -1
-
-	for i, w := range distributed {
-		if fixedWidths[i] == 0 {
-			diff := w - medians[i]
-			if diff > 0 && diff > bigDiff {
-				bigDiff = diff
-				bigDiffIdx = i
+			if best < 0 {
+				break
 			}
+
+			widths[best]--
 		}
 	}
-
-	return bigDiffIdx
 }
 
-func biggestNonFixed(distributed, fixedWidths []int) int {
-	bigIdx := -1
-	bigW := -1
-
-	for i, w := range distributed {
-		if fixedWidths[i] == 0 && w > bigW {
-			bigW = w
-			bigIdx = i
-		}
-	}
-
-	return bigIdx
-}
-
-// writeHorizontalBorder builds a horizontal border line into t.rowBuf. Glyphs
+// renderBorder writes a horizontal border line. Glyphs
 // are single-cell by registry invariant, so each advances one column.
-func (t *Table) writeHorizontalBorder(left, mid, right []byte,
-	colWidths []int,
-) {
+func (t *Table) renderBorder(left, mid, right []byte, colWidths []int) {
+	if !t.bordered {
+		return
+	}
+
 	styledLeft := t.cfg.BorderStyle.RenderLine(left)
 
 	t.rowBuf.Reset()
@@ -1046,21 +606,13 @@ func (t *Table) writeHorizontalBorder(left, mid, right []byte,
 		}
 
 		if colWidth > 0 {
-			horizBytes := appendRepeatBytes(nil, t.cfg.Border.Horizontal, colWidth)
+			horizBytes := bytes.Repeat(t.cfg.Border.Horizontal, colWidth)
 			t.rowBuf.Write(t.cfg.BorderStyle.RenderLine(horizBytes))
 		}
 	}
 
 	t.rowBuf.Write(t.cfg.BorderStyle.RenderLine(right))
-}
-
-func appendRepeatBytes(buf []byte, b []byte, n int) []byte {
-	for n > 0 {
-		buf = append(buf, b...)
-		n--
-	}
-
-	return buf
+	t.content.WriteLine1(t.rowBuf.Bytes())
 }
 
 func cellsEqual(left, right [][]byte) bool {
@@ -1075,8 +627,4 @@ func cellsEqual(left, right [][]byte) bool {
 	}
 
 	return true
-}
-
-func hasNewline(b []byte) bool {
-	return slices.Contains(b, '\n')
 }

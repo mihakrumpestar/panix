@@ -46,12 +46,17 @@ func (id ZoneID) FormatClose(dst []byte) []byte {
 // Equal reports whether two zone IDs are the same.
 func (id ZoneID) Equal(other ZoneID) bool { return id.id == other.id }
 
+// MarkLine appends one line wrapped in the zone's markers.
+func (id ZoneID) MarkLine(line []byte, dst *buffer.LinesBuf) {
+	dst.WriteLine3(id.open, line, id.close)
+}
+
 // MarkBuf wraps each line of view (split by \n) with zone open/close
 // markers and appends the resulting lines to dst.
 // An empty view still produces one zone-marked empty line.
 func (id ZoneID) MarkBuf(view []byte, dst *buffer.LinesBuf) {
 	if len(view) == 0 {
-		dst.WriteLine3(id.open, nil, id.close)
+		id.MarkLine(nil, dst)
 
 		return
 	}
@@ -59,12 +64,12 @@ func (id ZoneID) MarkBuf(view []byte, dst *buffer.LinesBuf) {
 	for len(view) > 0 {
 		idx := bytes.IndexByte(view, '\n')
 		if idx < 0 {
-			dst.WriteLine3(id.open, view, id.close)
+			id.MarkLine(view, dst)
 
 			return
 		}
 
-		dst.WriteLine3(id.open, view[:idx], id.close)
+		id.MarkLine(view[:idx], dst)
 		view = view[idx+1:]
 	}
 }
@@ -75,13 +80,13 @@ func (id ZoneID) MarkBuf(view []byte, dst *buffer.LinesBuf) {
 func (id ZoneID) MarkLines(src *buffer.LinesBuf, dst *buffer.LinesBuf) {
 	length := src.Len()
 	if length == 0 {
-		dst.WriteLine3(id.open, nil, id.close)
+		id.MarkLine(nil, dst)
 
 		return
 	}
 
 	for i := range length {
-		dst.WriteLine3(id.open, src.Line(i), id.close)
+		id.MarkLine(src.Line(i), dst)
 	}
 }
 

@@ -29,6 +29,15 @@ type MouseClickMsg struct {
 	Lines  *buffer.LinesBufDiff
 }
 
+// ZoneID returns the zone at the click, if the frame has one there.
+func (m MouseClickMsg) ZoneID() (ZoneID, bool) {
+	if m.Lines == nil {
+		return ZoneID{}, false
+	}
+
+	return ZoneIDAtCol(m.Lines.Line(m.Y), m.X)
+}
+
 type MouseWheelMsg struct {
 	X      int
 	Y      int

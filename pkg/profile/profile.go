@@ -24,19 +24,15 @@ type Profile struct {
 type StopFunc func()
 
 func Start(conf Profile) (StopFunc, error) {
-	var stops []func()
-
-	stopFunc := func() {
-		for _, stop := range stops {
-			stop()
-		}
-	}
+	var stops []StopFunc
 
 	if conf.CPU != "" {
-		err := startCPU(conf.CPU, &stops)
+		stop, err := startCPU(conf.CPU)
 		if err != nil {
 			return nil, err
 		}
+
+		stops = append(stops, stop)
 	}
 
 	if conf.Mem != "" {
@@ -59,40 +55,42 @@ func Start(conf Profile) (StopFunc, error) {
 		stops = append(stops, stopRuntimeProfile("goroutine", conf.Goroutine, nil))
 	}
 
-	return stopFunc, nil
+	return func() {
+		for _, stop := range stops {
+			stop()
+		}
+	}, nil
 }
 
-func startCPU(path string, stops *[]func()) error {
+func startCPU(path string) (StopFunc, error) {
 	err := mkdirForFile(path)
 	if err != nil {
-		return errors.Wrap(err, "failed to create directory for CPU profile")
+		return nil, errors.Wrap(err, "failed to create directory for CPU profile")
 	}
 
 	file, err := os.Create(path) //nolint:gosec // Path comes from controlled configuration flag
 	if err != nil {
-		return errors.Wrap(err, "failed to create CPU profile file")
+		return nil, errors.Wrap(err, "failed to create CPU profile file")
 	}
 
 	err = pprof.StartCPUProfile(file)
 	if err != nil {
 		_ = file.Close()
 
-		return errors.Wrap(err, "failed to start CPU profile")
+		return nil, errors.Wrap(err, "failed to start CPU profile")
 	}
 
-	*stops = append(*stops, func() {
+	return func() {
 		pprof.StopCPUProfile()
 
 		closeErr := file.Close()
 		if closeErr != nil {
 			log.Error().Err(closeErr).Msg("failed to close CPU profile file")
 		}
-	})
-
-	return nil
+	}, nil
 }
 
-func stopMem(path string) func() {
+func stopMem(path string) StopFunc {
 	return func() {
 		runtime.GC()
 
@@ -123,7 +121,7 @@ func stopMem(path string) func() {
 	}
 }
 
-func stopRuntimeProfile(name, path string, disable func()) func() {
+func stopRuntimeProfile(name, path string, disable func()) StopFunc {
 	return func() {
 		if disable != nil {
 			disable()

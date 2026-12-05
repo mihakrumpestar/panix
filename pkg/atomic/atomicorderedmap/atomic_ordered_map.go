@@ -25,11 +25,7 @@ type AtomicOrderedMap[K comparable, V any] struct {
 }
 
 func New[K comparable, V any]() *AtomicOrderedMap[K, V] {
-	return &AtomicOrderedMap[K, V]{
-		keys:   make([]K, 0),
-		index:  make(map[K]int),
-		values: make(map[K]V),
-	}
+	return NewWithCap[K, V](0)
 }
 
 // NewWithCap creates a new AtomicOrderedMap with pre-allocated capacity.
@@ -46,23 +42,13 @@ func (m *AtomicOrderedMap[K, V]) Set(key K, value V) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.index == nil {
-		m.index = make(map[K]int)
+	m.initLocked()
+
+	if _, ok := m.index[key]; !ok {
+		m.index[key] = len(m.keys)
+		m.keys = append(m.keys, key)
 	}
 
-	if m.values == nil {
-		m.values = make(map[K]V)
-	}
-
-	_, ok := m.index[key]
-	if ok {
-		m.values[key] = value
-
-		return
-	}
-
-	m.index[key] = len(m.keys)
-	m.keys = append(m.keys, key)
 	m.values[key] = value
 }
 
@@ -120,14 +106,7 @@ func (m *AtomicOrderedMap[K, V]) Clear() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.keys = m.keys[:0]
-	for k := range m.index {
-		delete(m.index, k)
-	}
-
-	for k := range m.values {
-		delete(m.values, k)
-	}
+	m.clearLocked()
 }
 
 // Pairs returns all key-value pairs in insertion order.
@@ -215,9 +194,9 @@ func (m *AtomicOrderedMap[K, V]) DeleteFunc(pred func(K, V) bool) {
 // Last returns the last pair in insertion order.
 // Nil-safe: returns zero value and false if nil or empty.
 func (m *AtomicOrderedMap[K, V]) Last() (Pair[K, V], bool) {
-	if m == nil {
-		var zero Pair[K, V]
+	var zero Pair[K, V]
 
+	if m == nil {
 		return zero, false
 	}
 
@@ -225,8 +204,6 @@ func (m *AtomicOrderedMap[K, V]) Last() (Pair[K, V], bool) {
 	defer m.mu.RUnlock()
 
 	if len(m.keys) == 0 {
-		var zero Pair[K, V]
-
 		return zero, false
 	}
 
@@ -258,22 +235,8 @@ func (m *AtomicOrderedMap[K, V]) UnmarshalJSON(data []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.index == nil {
-		m.index = make(map[K]int)
-	}
-
-	if m.values == nil {
-		m.values = make(map[K]V)
-	}
-
-	m.keys = m.keys[:0]
-	for k := range m.index {
-		delete(m.index, k)
-	}
-
-	for k := range m.values {
-		delete(m.values, k)
-	}
+	m.initLocked()
+	m.clearLocked()
 
 	for _, p := range pairs {
 		m.index[p.Key] = len(m.keys)
@@ -282,4 +245,25 @@ func (m *AtomicOrderedMap[K, V]) UnmarshalJSON(data []byte) error {
 	}
 
 	return nil
+}
+
+func (m *AtomicOrderedMap[K, V]) initLocked() {
+	if m.index == nil {
+		m.index = make(map[K]int)
+	}
+
+	if m.values == nil {
+		m.values = make(map[K]V)
+	}
+}
+
+func (m *AtomicOrderedMap[K, V]) clearLocked() {
+	m.keys = m.keys[:0]
+	for k := range m.index {
+		delete(m.index, k)
+	}
+
+	for k := range m.values {
+		delete(m.values, k)
+	}
 }

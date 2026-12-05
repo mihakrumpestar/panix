@@ -101,3 +101,31 @@ func TestJoinHorizontalBufs_EmptyBlocks(t *testing.T) {
 	buf.Release()
 	single.Release()
 }
+
+//nolint:paralleltest // appending to a rendered padding row can touch shared padding
+func TestJoinHorizontalBufs_OwnPadding(t *testing.T) {
+	pad := PaddingBytes(2)
+	original := pad[1]
+
+	t.Cleanup(func() { pad[1] = original })
+
+	line := NewStyle().Width(1).PaddingTop(1).RenderLine([]byte("x"))
+	assert.Equal(t, " !", string(append(line, '!')))
+
+	dst := newTestLines(t)
+	JoinHorizontalBufs(dst, Top, newTestLines(t, "abc", "a"), newTestLines(t, "R", "R"))
+	assertRows(t, dst, "abcR", "a  R")
+}
+
+func TestJoinHorizontalBufs_AliasedRowOffsets(t *testing.T) {
+	t.Parallel()
+
+	dst := newTestLines(t, "x", "y")
+	dst.Grow(2, 8)
+	alias := *dst
+
+	// Writing into dst can overwrite alias's offsets, but row lengths were
+	// captured before the first write.
+	JoinHorizontalBufs(dst, Top, newTestLines(t, "AA", "BBB"), &alias)
+	assertRows(t, dst, "AA A", "BBBA")
+}

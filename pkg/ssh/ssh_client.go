@@ -214,17 +214,17 @@ func (sC *SSHClient) applyDefaults() {
 
 // hostKeySSHArgs returns SSH arguments for host key verification settings.
 func (sC SSHClient) hostKeySSHArgs() []string {
+	if sC.DisableStrictKeyChecking {
+		return []string{"-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no"}
+	}
+
 	var sshArgs []string
 
-	switch {
-	case sC.DisableStrictKeyChecking:
-		sshArgs = append(sshArgs, "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no")
-	case sC.KnownHostsFile != "":
+	if sC.KnownHostsFile != "" {
 		sshArgs = append(sshArgs, "-o", "UserKnownHostsFile="+string(sC.KnownHostsFile))
-		if !sC.DisableAutoAddHostKey {
-			sshArgs = append(sshArgs, "-o", "StrictHostKeyChecking=accept-new")
-		}
-	case !sC.DisableAutoAddHostKey:
+	}
+
+	if !sC.DisableAutoAddHostKey {
 		sshArgs = append(sshArgs, "-o", "StrictHostKeyChecking=accept-new")
 	}
 

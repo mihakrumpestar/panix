@@ -14,15 +14,9 @@ func TestWrap_Equivalence(t *testing.T) {
 	t.Parallel()
 
 	sty := NewStyle().Foreground(Color("#8BE9FD"))
-	ansi := newANSIStyle(sty)
 
 	ansiInput := func(s string) string {
-		b := buffer.NewLinesBuf()
-		ansi.render(b, [][]byte{[]byte(s)})
-		line := string(b.Line(0))
-		b.Release()
-
-		return line
+		return string(sty.RenderLine([]byte(s)))
 	}
 
 	cases := []struct {
@@ -52,25 +46,13 @@ func TestWrap_Equivalence(t *testing.T) {
 
 			expected := lipgloss.Wrap(testCase.input, testCase.width, testCase.breakpoints)
 
-			inputLines := strings.Split(testCase.input, "\n")
-
-			contentBuf := buffer.NewLinesBuf()
-			for _, l := range inputLines {
-				contentBuf.WriteLine([]byte(l))
-			}
-
+			contentBuf := testTextBuf(testCase.input)
 			buf := buffer.NewLinesBuf()
 			WrapBuf(buf, contentBuf, testCase.width, testCase.breakpoints)
 
-			gotStrs := make([]string, buf.Len())
-			for i := range buf.Len() {
-				gotStrs[i] = string(buf.Line(i))
-			}
-
+			got := buffer.LinesBufToStringForTests(buf)
 			buf.Release()
 			contentBuf.Release()
-
-			got := strings.Join(gotStrs, "\n")
 
 			assert.Equal(t, expected, got, "Mismatch for %s", testCase.name)
 		})

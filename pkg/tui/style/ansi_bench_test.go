@@ -69,12 +69,12 @@ func benchmarkRender(b *testing.B, workload renderBenchCase) {
 		sty = sty.Bold(true)
 	}
 
-	ansi := newANSIStyle(sty)
-	input := bytesFromLines(strings.Split(workload.input, "\n"))
+	input := testTextBuf(workload.input)
+	defer input.Release()
 
 	for b.Loop() {
 		buf := buffer.NewLinesBuf()
-		ansi.render(buf, input)
+		sty.RenderIntoBuf(buf, input)
 		buf.Release()
 	}
 }
@@ -107,6 +107,16 @@ func Benchmark__RenderLine_NoStyle(b *testing.B) {
 
 func Benchmark__RenderLine_ColoredBold(b *testing.B) {
 	benchmarkRenderLine(b, NewStyle().Foreground(Color(benchPink)).Bold(true), "📋 flake1  (0.50s)")
+}
+
+func Benchmark__RenderLine_Layout(b *testing.B) {
+	sty := NewStyle().Foreground(Color(benchPink)).Padding(1, 1).Border(NormalBorder())
+	benchmarkRenderLine(b, sty, benchRenderBuildLabel)
+}
+
+func Benchmark__RenderLine_ANSIRestyle(b *testing.B) {
+	colored := NewStyle().Foreground(Color(benchPink)).RenderLine([]byte(benchRenderLongLine.input))
+	benchmarkRenderLine(b, NewStyle().Faint(true), string(colored))
 }
 
 func benchmarkRenderLine(b *testing.B, sty Style, input string) {

@@ -1,6 +1,7 @@
 package viewport
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -15,17 +16,6 @@ func strLines(lines ...string) *buffer.LinesBuf {
 	content := buffer.NewLinesBuf()
 	for _, line := range lines {
 		content.WriteString(line)
-	}
-
-	return content
-}
-
-func splitLines(text string) *buffer.LinesBuf {
-	content := buffer.NewLinesBuf(len(text))
-	if text != "" {
-		for line := range strings.SplitSeq(text, "\n") {
-			content.WriteString(line)
-		}
 	}
 
 	return content
@@ -75,6 +65,40 @@ func testViewport(tb testing.TB, width, height int, content *buffer.LinesBuf, op
 	return vp
 }
 
+// viewportWithOptionalLines leaves content unset when lines is nil.
+func viewportWithOptionalLines(t *testing.T, width, height int, lines []string, options ...Option) Viewport {
+	t.Helper()
+
+	mdl := New(append([]Option{WithWidth(width), WithHeight(height)}, options...)...)
+	if lines != nil {
+		setTestContent(t, &mdl, strLines(lines...))
+	}
+
+	return mdl
+}
+
+func assertViewSize(t *testing.T, rows *buffer.LinesBuf, width, height int, stage string) {
+	t.Helper()
+
+	require.Equal(t, height, rows.Len(), "%s: rendered row count", stage)
+
+	for i := range rows.Len() {
+		row := rows.Line(i)
+		assert.NotContains(t, string(row), "\n", "%s: row %d contains a line break", stage, i)
+		assert.Equal(t, width, style.CellWidth(row), "%s: row %d: %q", stage, i, row)
+	}
+}
+
+func assertViewRows(t *testing.T, rows *buffer.LinesBuf, want ...string) {
+	t.Helper()
+
+	require.Equal(t, len(want), rows.Len(), "rendered row count")
+
+	for i, line := range want {
+		assert.Equal(t, line, string(rows.Line(i)), "rendered row %d", i)
+	}
+}
+
 func TestNew(t *testing.T) {
 	t.Parallel()
 
@@ -90,12 +114,12 @@ func TestSetContentBuf(t *testing.T) {
 
 	assert.Equal(t, 3, mdl.TotalLineCount())
 
-	view := buffer.LinesBufToStringForTests(mdl.Render())
+	rows := mdl.Render()
+	assertViewSize(t, rows, 80, 10, "new content")
 
-	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
-	assert.Equal(t, "a", strings.TrimSpace(lines[0]))
-	assert.Equal(t, "b", strings.TrimSpace(lines[1]))
-	assert.Equal(t, "c", strings.TrimSpace(lines[2]))
+	for i, want := range []string{"a", "b", "c"} {
+		assert.Equal(t, want, strings.TrimSpace(string(rows.Line(i))), "content row %d", i)
+	}
 }
 
 func TestSetContentBufKeepsScroll(t *testing.T) {
@@ -111,26 +135,126 @@ func TestSetContentBufKeepsScroll(t *testing.T) {
 	assert.Equal(t, 0, mdl.YOffset(), "YOffset should be 0 after shrink")
 }
 
-func TestView(t *testing.T) {
+func TestWrappedViewportRefreshesChangedRows(t *testing.T) {
 	t.Parallel()
 
-	mdl := testViewport(t, 80, 3, strLines("line1", "line2", "line3", "line4", "line5"))
-	view := buffer.LinesBufToStringForTests(mdl.Render())
+	for _, tt := range []struct {
+		name   string
+		change func(*buffer.LinesBuf)
+		want   []string
+	}{
+		{
+			name:   "replace first row in place",
+			change: func(content *buffer.LinesBuf) { content.SetLine(0, []byte("new")) },
+			want:   []string{"new   ", "two   "},
+		},
+		{
+			name: "trim front and append back to the same length",
+			change: func(content *buffer.LinesBuf) {
+				content.TrimFront(1)
+				content.WriteString("last")
+			},
+			want: []string{"two   ", "three "},
+		},
+		{
+			name:   "restyle second row without changing its cell width",
+			change: func(content *buffer.LinesBuf) { content.SetLine(1, []byte("\x1b[31mtwo\x1b[m")) },
+			want:   []string{"first ", "\x1b[31mtwo\x1b[m   "},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
-	assert.Len(t, lines, 3)
-	assert.Equal(t, "line1", strings.TrimSpace(lines[0]))
+			content := strLines("first", "two", "three", "four", "five")
+			defer content.Release()
+
+			mdl := New(WithWidth(6), WithHeight(2))
+			require.NoError(t, mdl.SetContentBuf(content))
+			assertViewRows(t, mdl.Render(), "first ", "two   ")
+
+			tt.change(content)
+			require.NoError(t, mdl.SetContentBuf(content))
+			assertViewRows(t, mdl.Render(), tt.want...)
+		})
+	}
 }
 
-func TestViewPaddedToWidth(t *testing.T) {
+func normalizedMkfsProgressLines() []string {
+	return []string{
+		"mke2fs 1.47.3 (8-Jul-2025)",
+		"Creating filesystem with 2620672 4k blocks and 655360 inodes",
+		"Filesystem UUID: 54043d88-d299-4c12-a1e0-58fd38c381d0",
+		"Superblock backups stored on blocks:",
+		"Allocating group tables: done                            ",
+		"Writing inode tables: done                            ",
+		"Creating journal (16384 blocks): done",
+		"Writing superblocks and filesystem accounting information: done",
+		"",
+		"Discarding device blocks: done                            ",
+	}
+}
+
+func TestRenderedSize(t *testing.T) {
 	t.Parallel()
 
-	mdl := testViewport(t, 20, 3, strLines("short", "a bit longer line", "x"))
-	view := buffer.LinesBufToStringForTests(mdl.Render())
+	overflow := []string{"l1", "l2", "l3", "l4", "l5"}
 
-	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
-	for i, line := range lines {
-		assert.Equal(t, 20, style.CellWidth([]byte(line)), "line %d visible width", i)
+	for _, tt := range []struct {
+		name          string
+		width, height int
+		lines         []string
+		options       []Option
+	}{
+		{"padded_content", 20, 3, []string{"short", "a bit longer line", "x"}, nil},
+		{"ansi_content", 20, 3, []string{"\x1b[31mred\x1b[0m", "plain", "\x1b[1mbold\x1b[0m"}, nil},
+		{"plain_overflow", 20, 3, overflow, nil},
+		{"scrollbar_overflow", 20, 3, overflow, []Option{testScrollbar()}},
+		{"border", 10, 4, []string{"line1", "line2"}, []Option{WithBorder("")}},
+		{"border_and_scrollbar", 12, 5, []string{"a", "b", "c", "d", "e", "f", "g", "h"}, []Option{WithBorder(""), testScrollbar()}},
+		{
+			name:    "reserved_scrollbar_wide_content",
+			width:   20,
+			height:  5,
+			lines:   []string{strings.Repeat("x", 20), "short", strings.Repeat("y", 20), ""},
+			options: []Option{testScrollbar(), WithScrollbarReserve()},
+		},
+		// The terminal processor strips backspaces and expands tabs to four spaces
+		// before the viewport receives these lines.
+		{
+			name:    "terminal_normalized/mkfs_progress",
+			width:   80,
+			height:  12,
+			lines:   normalizedMkfsProgressLines(),
+			options: []Option{WithBorder(""), testScrollbar()},
+		},
+		{
+			name:   "terminal_normalized/backspace_progress",
+			width:  60,
+			height: 8,
+			lines: []string{
+				"normal line without backspaces",
+				"progress: done                            ",
+				"another normal line",
+				"Writing tables: done                            ",
+				"short",
+				"end",
+			},
+			options: []Option{WithBorder("")},
+		},
+		{
+			name:    "terminal_normalized/expanded_tabs",
+			width:   40,
+			height:  5,
+			lines:   []string{"    indented with tab", "normal line", "prefix    suffix"},
+			options: []Option{WithBorder("")},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mdl := testViewport(t, tt.width, tt.height, strLines(tt.lines...), tt.options...)
+			assertViewSize(t, mdl.Render(), tt.width, tt.height, tt.name)
+		})
 	}
 }
 
@@ -139,18 +263,13 @@ func TestViewHeightChanges(t *testing.T) {
 
 	mdl := testViewport(t, 80, 3, strLines("l1", "l2", "l3", "l4", "l5"))
 
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	assert.Equal(t, 2, strings.Count(view, "\n"), "height 3 should have 2 newlines (3 lines)")
+	assertViewSize(t, mdl.Render(), 80, 3, "initial height")
 
 	mdl.SetHeight(2)
-
-	view = buffer.LinesBufToStringForTests(mdl.Render())
-	assert.Equal(t, 1, strings.Count(view, "\n"), "height 2 should have 1 newline (2 lines)")
+	assertViewSize(t, mdl.Render(), 80, 2, "after shrinking")
 
 	mdl.SetHeight(10)
-
-	view = buffer.LinesBufToStringForTests(mdl.Render())
-	assert.Equal(t, 10, strings.Count(view, "\n")+1, "height 10 should have 10 lines")
+	assertViewSize(t, mdl.Render(), 80, 10, "after growing")
 }
 
 func TestScrollPercent(t *testing.T) {
@@ -170,138 +289,102 @@ func TestScrollPercent(t *testing.T) {
 	assert.True(t, pct > 0 && pct < 1, "ScrollPercent mid = %f, want between 0 and 1", pct)
 }
 
-func TestScrollPercentShortContent(t *testing.T) {
+func TestScrollPercentWithoutOverflow(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(10))
-	setTestContent(t, &mdl, strLines("a", "b"))
+	for _, tt := range []struct {
+		name  string
+		lines []string
+	}{
+		{"short_content", []string{"a", "b"}},
+		{"empty_content", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.InEpsilon(t, float64(1), mdl.ScrollPercent(), 0.001, "short content ScrollPercent")
+			mdl := testViewport(t, 80, 10, strLines(tt.lines...))
+			assert.InEpsilon(t, float64(1), mdl.ScrollPercent(), 0.001, "ScrollPercent without overflow")
+		})
+	}
 }
 
-func TestScrollPercentEmpty(t *testing.T) {
+func TestRenderedScrollPosition(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(10))
-	setTestContent(t, &mdl, strLines())
+	for _, tt := range []struct {
+		name                string
+		move                func(*Viewport)
+		wantFirst, wantLast string
+	}{
+		{"initial_view", nil, "line1", ""},
+		{"GotoBottom", (*Viewport).GotoBottom, "line3", "line5"},
+		{"SetYOffset", func(mdl *Viewport) { mdl.SetYOffset(2) }, "line3", "line5"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.InEpsilon(t, float64(1), mdl.ScrollPercent(), 0.001, "empty ScrollPercent")
-}
+			mdl := testViewport(t, 80, 3, strLines("line1", "line2", "line3", "line4", "line5"))
+			if tt.move != nil {
+				tt.move(&mdl)
+			}
 
-func TestGotoBottom(t *testing.T) {
-	t.Parallel()
+			rows := mdl.Render()
+			assertViewSize(t, rows, 80, 3, tt.name)
+			assert.Equal(t, tt.wantFirst, strings.TrimSpace(string(rows.Line(0))), "first visible line")
 
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("line1", "line2", "line3", "line4", "line5"))
-	mdl.GotoBottom()
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
-	assert.Equal(t, "line3", strings.TrimSpace(lines[0]), "first visible line after GotoBottom")
-	assert.Equal(t, "line5", strings.TrimSpace(lines[2]), "last visible line")
-}
-
-func TestGotoBottomShorterContent(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(80), WithHeight(10))
-	setTestContent(t, &mdl, strLines("a", "b"))
-	mdl.GotoBottom()
-
-	assert.Equal(t, 0, mdl.YOffset(), "short content GotoBottom")
-}
-
-func TestSetYOffset(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("line1", "line2", "line3", "line4", "line5"))
-	mdl.SetYOffset(2)
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
-	assert.Equal(t, "line3", strings.TrimSpace(lines[0]), "first line")
-}
-
-func TestSetYOffsetClamped(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("line1", "line2", "line3", "line4", "line5"))
-
-	mdl.SetYOffset(100)
-
-	assert.Equal(t, 2, mdl.YOffset(), "YOffset after clamp")
-
-	mdl.SetYOffset(-5)
-
-	assert.Equal(t, 0, mdl.YOffset(), "YOffset after negative clamp")
+			if tt.wantLast != "" {
+				assert.Equal(t, tt.wantLast, strings.TrimSpace(string(rows.Line(2))), "last visible line")
+			}
+		})
+	}
 }
 
 func TestContentShorterThanViewport(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(10))
-	setTestContent(t, &mdl, strLines("line1", "line2"))
+	mdl := testViewport(t, 80, 10, strLines("line1", "line2"))
+	rows := mdl.Render()
 
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	count := strings.Count(view, "\n") + 1
-	assert.Equal(t, 10, count)
-	assert.True(t, strings.HasPrefix(view, "line1"), "content incorrect: %q", view)
+	assertViewSize(t, rows, 80, 10, "short content")
+	assert.True(t, strings.HasPrefix(string(rows.Line(0)), "line1"), "first row: %q", rows.Line(0))
 }
 
 func TestEmptyContent(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(10))
-	setTestContent(t, &mdl, strLines())
-
+	mdl := testViewport(t, 80, 10, strLines())
 	assert.Equal(t, 0, mdl.TotalLineCount(), "TotalLineCount for empty")
 }
 
 func TestEmptyView(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(10))
-	setTestContent(t, &mdl, strLines())
+	for _, tt := range []struct {
+		name  string
+		width int
+		lines []string // nil leaves the content unset.
+	}{
+		{"empty_content", 80, []string{}},
+		{"uninitialized", 80, nil},
+		{"zero_width", 0, []string{"a", "b"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	assert.Empty(t, view, "empty view")
-}
-
-func TestViewNoContentYet(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(80), WithHeight(10))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	assert.Empty(t, view, "uninitialized view")
+			mdl := viewportWithOptionalLines(t, tt.width, 10, tt.lines)
+			assert.Equal(t, 0, mdl.Render().Len(), "expected no rendered rows")
+		})
+	}
 }
 
 func TestSetWidthPreservesContent(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(10))
-	setTestContent(t, &mdl, strLines("a", "b", "c"))
-
+	mdl := testViewport(t, 80, 10, strLines("a", "b", "c"))
 	mdl.SetWidth(40)
 
 	assert.Equal(t, 3, mdl.TotalLineCount(), "after width change, TotalLineCount")
 	assert.Equal(t, 40, mdl.Width())
-}
-
-func TestSetWidthResetsScrollIfNeeded(t *testing.T) {
-	t.Parallel()
-
-	mdl := testViewport(t, 80, 3, strLines("l1", "l2", "l3", "l4", "l5"))
-	mdl.SetYOffset(2)
-
-	setTestContent(t, &mdl, strLines("a", "b", "c", "d", "e"))
-
-	assert.Equal(t, 2, mdl.YOffset())
 }
 
 func TestViewAtBottomWithResize(t *testing.T) {
@@ -315,34 +398,7 @@ func TestViewAtBottomWithResize(t *testing.T) {
 	assert.Equal(t, 2, mdl.YOffset(), "YOffset = %d, want 2 (was at bottom)", mdl.YOffset())
 
 	mdl.SetHeight(3)
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
-	assert.Len(t, lines, 3)
-}
-
-func TestViewBeyondContent(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("line1", "line2"))
-	mdl.SetYOffset(10)
-
-	assert.Equal(t, 0, mdl.YOffset(), "offset clamped to %d, want 0", mdl.YOffset())
-}
-
-func TestViewWithANSI(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(20), WithHeight(3))
-	setTestContent(t, &mdl, strLines("\x1b[31mred\x1b[0m", "plain", "\x1b[1mbold\x1b[0m"))
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	lines := strings.Split(strings.TrimSuffix(view, "\n"), "\n")
-	for i, line := range lines {
-		visibleLen := style.CellWidth([]byte(line))
-		assert.Equal(t, 20, visibleLen, "line %d visible width", i)
-	}
+	assertViewSize(t, mdl.Render(), 80, 3, "after restoring height at bottom")
 }
 
 func TestStringWidth(t *testing.T) {
@@ -374,99 +430,68 @@ func TestStringWidth(t *testing.T) {
 	}
 }
 
-func TestViewWidthZero(t *testing.T) {
+func TestScrollOffsets(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(0), WithHeight(10))
-	setTestContent(t, &mdl, strLines("a", "b"))
+	type step struct {
+		move  func(*Viewport)
+		want  int
+		after string
+	}
 
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	assert.Empty(t, view, "zero-width view")
-}
+	withArg := func(move func(*Viewport, int), n int) func(*Viewport) {
+		return func(mdl *Viewport) { move(mdl, n) }
+	}
+	setOffset := func(n int) func(*Viewport) { return withArg((*Viewport).SetYOffset, n) }
+	lines := []string{"l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10", "l11", "l12", "l13", "l14", "l15"}
+	longLabels := []string{"line1", "line2", "line3", "line4", "line5"}
 
-func TestScrollDown(t *testing.T) {
-	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		height int
+		lines  []string
+		start  func(*Viewport)
+		steps  []step
+	}{
+		{"line_down", 3, lines[:5], setOffset(0), []step{
+			{withArg((*Viewport).ScrollDown, 1), 1, "scrolling down one line"},
+			{withArg((*Viewport).ScrollDown, 10), 2, "scrolling down ten lines (clamped)"},
+		}},
+		{"line_up", 3, lines[:5], setOffset(2), []step{
+			{withArg((*Viewport).ScrollUp, 1), 1, "scrolling up one line"},
+			{withArg((*Viewport).ScrollUp, 10), 0, "scrolling up ten lines (clamped)"},
+		}},
+		{"PageDown", 3, lines[:10], setOffset(0), []step{{(*Viewport).PageDown, 3, "PageDown from 0"}}},
+		{"PageUp", 3, lines[:10], setOffset(5), []step{{(*Viewport).PageUp, 2, "PageUp from 5"}}},
+		{"HalfPageDown", 10, lines, setOffset(0), []step{{(*Viewport).HalfPageDown, 5, "HalfPageDown from 0"}}},
+		{"HalfPageUp", 10, lines, setOffset(5), []step{{(*Viewport).HalfPageUp, 0, "HalfPageUp from 5"}}},
+		{"GotoBottom_short_content", 10, []string{"a", "b"}, nil, []step{{(*Viewport).GotoBottom, 0, "GotoBottom"}}},
+		{"SetYOffset_clamped", 3, longLabels, nil, []step{
+			{setOffset(100), 2, "positive offset clamp"},
+			{setOffset(-5), 0, "negative offset clamp"},
+		}},
+		{"SetYOffset_beyond_content", 3, longLabels[:2], nil, []step{{setOffset(10), 0, "setting offset beyond content"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
+			mdl := testViewport(t, 80, tt.height, strLines(tt.lines...))
+			if tt.start != nil {
+				tt.start(&mdl)
+			}
 
-	mdl.ScrollDown(1)
-
-	assert.Equal(t, 1, mdl.YOffset(), "YOffset after ScrollDown(1)")
-
-	mdl.ScrollDown(10)
-
-	assert.Equal(t, 2, mdl.YOffset(), "YOffset after ScrollDown(10) (clamped)")
-}
-
-func TestScrollUp(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
-	mdl.SetYOffset(2)
-
-	mdl.ScrollUp(1)
-
-	assert.Equal(t, 1, mdl.YOffset(), "YOffset after ScrollUp(1)")
-
-	mdl.ScrollUp(10)
-
-	assert.Equal(t, 0, mdl.YOffset(), "YOffset after ScrollUp(10) (clamped)")
-}
-
-func TestPageDown(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10"))
-
-	mdl.PageDown()
-
-	assert.Equal(t, 3, mdl.YOffset(), "YOffset after PageDown")
-}
-
-func TestPageUp(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10"))
-	mdl.SetYOffset(5)
-
-	mdl.PageUp()
-
-	assert.Equal(t, 2, mdl.YOffset(), "YOffset after PageUp")
-}
-
-func TestHalfPageDown(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(80), WithHeight(10))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10", "l11", "l12", "l13", "l14", "l15"))
-
-	mdl.HalfPageDown()
-
-	assert.Equal(t, 5, mdl.YOffset(), "YOffset after HalfPageDown")
-}
-
-func TestHalfPageUp(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(80), WithHeight(10))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10", "l11", "l12", "l13", "l14", "l15"))
-	mdl.SetYOffset(5)
-
-	mdl.HalfPageUp()
-
-	assert.Equal(t, 0, mdl.YOffset(), "YOffset after HalfPageUp")
+			for _, step := range tt.steps {
+				step.move(&mdl)
+				assert.Equal(t, step.want, mdl.YOffset(), "YOffset after %s", step.after)
+			}
+		})
+	}
 }
 
 func TestAtTopAtBottom(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(80), WithHeight(3))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
-
+	mdl := testViewport(t, 80, 3, strLines("l1", "l2", "l3", "l4", "l5"))
 	assert.True(t, mdl.AtTop(), "should be at top initially")
 
 	mdl.GotoBottom()
@@ -478,435 +503,240 @@ func TestAtTopAtBottom(t *testing.T) {
 	assert.False(t, mdl.AtTop() || mdl.AtBottom(), "should be neither top nor bottom in the middle")
 }
 
-// ---- Comprehensive scrollbar tests ----
+// assertUnborderedScrollbar checks each row; the track glyph doubles as a border glyph.
+func assertUnborderedScrollbar(t *testing.T, rows *buffer.LinesBuf, width, height int, visible bool, stage string) {
+	t.Helper()
 
-func TestScrollbarVisibleWidthWithOverflow(t *testing.T) {
-	t.Parallel()
+	assertViewSize(t, rows, width, height, stage)
 
-	vpWidth := 20
-	mdl := New(WithWidth(vpWidth), WithHeight(3), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "line %d", idx)
+	for i := range rows.Len() {
+		line := string(rows.Line(i))
+		hasScrollbar := strings.Contains(line, "█") || strings.Contains(line, "│")
+		assert.Equal(t, visible, hasScrollbar, "%s: scrollbar visibility in row %d: %q", stage, i, line)
 	}
 }
 
-func TestScrollbarContentWidthSmallerThanTotal(t *testing.T) {
-	t.Parallel()
+func scrollbarThumbRows(rows *buffer.LinesBuf) []int {
+	var thumbRows []int
 
-	vpWidth := 10
-	mdl := New(WithWidth(vpWidth), WithHeight(3), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("hi", "there", "x", "overflow1", "overflow2"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	for idx, line := range viewLines {
-		visibleW := style.CellWidth([]byte(line))
-		assert.Equal(t, vpWidth, visibleW, "line %d", idx)
-
-		contentPart := stripScrollbar(line)
-		contentVisibleW := style.CellWidth([]byte(contentPart))
-		assert.Equal(t, vpWidth-scrollbarColWidth, contentVisibleW,
-			"line %d: content visible width: content=%q full=%q", idx, contentPart, line)
-	}
-}
-
-func TestScrollbarHiddenContentFits(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 20
-	mdl := New(WithWidth(vpWidth), WithHeight(10), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "line %d (no scrollbar)", idx)
-		assert.False(t, strings.Contains(line, "█") || strings.Contains(line, "│"),
-			"line %d: scrollbar chars should not appear when content fits: %q", idx, line)
-	}
-}
-
-func TestScrollbarNoScrollbarOption(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 20
-	mdl := New(WithWidth(vpWidth), WithHeight(3))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "line %d", idx)
-	}
-}
-
-func TestScrollbarThumbAtTop(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 20
-	vpHeight := 3
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	thumbLine := -1
-
-	for idx, line := range viewLines {
-		if strings.Contains(line, "█") {
-			thumbLine = idx
-
-			break
+	for i := range rows.Len() {
+		if strings.Contains(string(rows.Line(i)), "█") {
+			thumbRows = append(thumbRows, i)
 		}
 	}
 
-	assert.Equal(t, 0, thumbLine, "at top, thumb should be at line 0, got line %d", thumbLine)
+	return thumbRows
 }
 
-func TestScrollbarThumbAtBottom(t *testing.T) {
-	t.Parallel()
+func assertScrollbarFrame(t *testing.T, rows *buffer.LinesBuf, width, height int, stage string) {
+	t.Helper()
 
-	vpWidth := 20
-	vpHeight := 3
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9"))
-	mdl.GotoBottom()
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	thumbLine := -1
-
-	for idx, line := range viewLines {
-		if strings.Contains(line, "█") {
-			thumbLine = idx
-		}
-	}
-
-	assert.Equal(t, vpHeight-1, thumbLine, "at bottom, thumb should be at line %d, got line %d", vpHeight-1, thumbLine)
+	assertViewSize(t, rows, width, height, stage)
+	assert.Contains(t, buffer.LinesBufToStringForTests(rows), "█", "%s: missing scrollbar thumb", stage)
 }
 
-func TestScrollbarThumbSizeProportional(t *testing.T) {
+func TestScrollbarThumb(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(20), WithHeight(3), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	thumbCount := 0
-
-	for _, line := range viewLines {
-		if strings.Contains(line, "█") {
-			thumbCount++
-		}
+	numbered := func() *buffer.LinesBuf {
+		return strLines("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9")
 	}
 
-	assert.Equal(t, 1, thumbCount, "thumb count (9 lines, height 3)")
+	for _, tt := range []struct {
+		name                  string
+		height                int
+		content               func() *buffer.LinesBuf
+		atBottom              bool
+		want, wantAfterScroll []int
+	}{
+		{"top", 3, numbered, false, []int{0}, nil},
+		{"bottom", 3, numbered, true, []int{2}, nil},
+		{"taller_view", 10, func() *buffer.LinesBuf { return repeatLine("line", 30) }, false, []int{0, 1, 2}, nil},
+		{"moves_after_scroll", 5, func() *buffer.LinesBuf { return repeatLine("line", 20) }, false, []int{0}, []int{1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	mdl2 := New(WithWidth(20), WithHeight(10), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl2, repeatLine("line", 30))
+			mdl := testViewport(t, 20, tt.height, tt.content(), testScrollbar())
+			if tt.atBottom {
+				mdl.GotoBottom()
+			}
 
-	view = buffer.LinesBufToStringForTests(mdl2.Render())
-	viewLines = strings.Split(view, "\n")
+			assert.Equal(t, tt.want, scrollbarThumbRows(mdl.Render()), "thumb rows at starting position")
 
-	thumbCount = 0
-
-	for _, line := range viewLines {
-		if strings.Contains(line, "█") {
-			thumbCount++
-		}
+			if tt.wantAfterScroll != nil {
+				mdl.SetYOffset(5)
+				assert.Equal(t, tt.wantAfterScroll, scrollbarThumbRows(mdl.Render()), "thumb rows after scrolling to offset 5")
+			}
+		})
 	}
-
-	assert.Equal(t, 3, thumbCount, "thumb count (30 lines, height 10)")
 }
 
 func TestScrollbarWithANSIStyles(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(20), WithHeight(3), WithScrollbar("█", "│", style.Color("1"), style.Color("4")))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
+	mdl := testViewport(t, 20, 3, strLines("l1", "l2", "l3", "l4", "l5"), WithScrollbar("█", "│", "1", "4"))
+	rows := mdl.Render()
+	assertViewSize(t, rows, 20, 3, "styled scrollbar")
 
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	for idx, line := range viewLines {
-		visibleW := style.CellWidth([]byte(line))
-		assert.Equal(t, 20, visibleW, "line %d: visible width (styled scrollbar)", idx)
-	}
-
-	assert.True(t, strings.Contains(viewLines[0], "█") && strings.Contains(viewLines[0], "\x1b["),
-		"line 0 should have styled red thumb: %q", viewLines[0])
-	assert.True(t, strings.Contains(viewLines[1], "│") && strings.Contains(viewLines[1], "\x1b["),
-		"line 1 should have styled blue track: %q", viewLines[1])
+	thumb, track := string(rows.Line(0)), string(rows.Line(1))
+	assert.True(t, strings.Contains(thumb, "█") && strings.Contains(thumb, "\x1b["), "row 0 missing styled red thumb: %q", thumb)
+	assert.True(t, strings.Contains(track, "│") && strings.Contains(track, "\x1b["), "row 1 missing styled blue track: %q", track)
 }
 
-func TestScrollbarFillLinesAlsoGetScrollbar(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(10), WithHeight(5), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	require.Len(t, viewLines, 5, "expected 5 lines")
-
-	for idx, line := range viewLines {
-		hasScrollbar := strings.Contains(line, "█") || strings.Contains(line, "│")
-		assert.True(t, hasScrollbar, "line %d: missing scrollbar in fill line: %q", idx, line)
-
-		visibleW := style.CellWidth([]byte(line))
-		assert.Equal(t, 10, visibleW, "line %d", idx)
-	}
-}
-
-func TestScrollbarNoScrollbarWhenContentFitsExactly(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(20), WithHeight(5), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	assert.False(t, strings.Contains(view, "█") || strings.Contains(view, "│"),
-		"scrollbar should not appear when content fits exactly: %q", view)
-
-	viewLines := strings.Split(view, "\n")
-	for idx, line := range viewLines {
-		assert.Equal(t, 20, style.CellWidth([]byte(line)), "line %d (no scrollbar)", idx)
-	}
-}
-
-func TestScrollbarContentWidth(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(20), WithHeight(3), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("a", "b"))
-
-	assert.Equal(t, 20, mdl.ContentWidth(), "ContentWidth no overflow")
-
-	mdl2 := New(WithWidth(20), WithHeight(3), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl2, strLines("a", "b", "c", "d", "e"))
-
-	assert.Equal(t, 18, mdl2.ContentWidth(), "ContentWidth with overflow")
-
-	mdl3 := New(WithWidth(20), WithHeight(3))
-	assert.Equal(t, 20, mdl3.ContentWidth(), "ContentWidth without scrollbar")
-}
-
-func TestScrollbarExactLineComposition(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 10
-	mdl := New(WithWidth(vpWidth), WithHeight(3), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("hi", "there", "x", "y", "z"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	contentW := vpWidth - scrollbarColWidth
-
-	for idx, line := range viewLines {
-		scrollbarStart := strings.LastIndex(line, " ")
-		if !assert.GreaterOrEqual(t, scrollbarStart, 0, "line %d: no space before scrollbar: %q", idx, line) {
-			continue
-		}
-
-		contentPart := line[:scrollbarStart]
-		scrollbarPart := line[scrollbarStart:]
-
-		contentVisibleW := style.CellWidth([]byte(contentPart))
-		assert.Equal(t, contentW, contentVisibleW, "line %d: content part visible width: content=%q", idx, contentPart)
-
-		assert.True(t, scrollbarPart == " █" || scrollbarPart == " │",
-			"line %d: unexpected scrollbar part %q", idx, scrollbarPart)
-	}
-}
-
-func TestScrollbarScrollingMovesThumb(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(WithWidth(20), WithHeight(5), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, repeatLine("line", 20))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	viewLines := strings.Split(view, "\n")
-	assert.Contains(t, viewLines[0], "█", "at top, line 0 should have thumb")
-
-	mdl.SetYOffset(5)
-	view = buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines = strings.Split(view, "\n")
-
-	assert.NotContains(t, viewLines[0], "█", "after scrolling, line 0 should not have thumb anymore")
-
-	thumbFound := false
-
-	for _, line := range viewLines {
-		if strings.Contains(line, "█") {
-			thumbFound = true
-
-			break
-		}
-	}
-
-	assert.True(t, thumbFound, "thumb should be visible somewhere after scrolling")
-}
-
-// stripScrollbar removes the trailing " │" or " █" from a line,
-// handling both plain and ANSI-styled scrollbar chars.
-func stripScrollbar(line string) string {
-	for _, suffix := range []string{" │", " █"} {
-		if strings.HasSuffix(line, suffix) {
-			return line[:len(line)-len(suffix)]
-		}
-	}
-
-	for _, char := range []string{"█", "│"} {
-		target := char + "\x1b[0m"
-
-		idx := strings.LastIndex(line, target)
-		if idx >= 0 {
-			styleStart := idx
-			for styleStart > 0 && line[styleStart-1] != ' ' {
-				styleStart--
-			}
-
-			return line[:styleStart]
-		}
-	}
-
-	return line
-}
-
-func TestBorderBasic(t *testing.T) {
-	t.Parallel()
-
-	mdl := testViewport(t, 6, 3, strLines("AB"), WithBorder(style.Color("")))
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	expected := "╭────╮\n│AB  │\n╰────╯"
-	assert.Equal(t, expected, view, "bordered view")
-}
-
-func TestEmptyMainViewportRows(t *testing.T) {
+func TestScrollbarVisibility(t *testing.T) {
 	t.Parallel()
 
 	for _, tt := range []struct {
-		name string
-		opts []Option
-		want string
+		name          string
+		width, height int
+		lines         []string
+		visible       bool
 	}{
-		{"unbordered", nil, "      \n      \n      \n      "},
-		{"bordered", []Option{WithBorder("")}, "╭────╮\n│    │\n│    │\n╰────╯"},
+		{"overflow_with_fill_lines", 10, 5, []string{"l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8"}, true},
+		{"fits_three_lines", 20, 10, []string{"l1", "l2", "l3"}, false},
+		{"fits_two_lines", 20, 10, []string{"a", "b"}, false},
+		{"exact_fit", 20, 5, []string{"l1", "l2", "l3", "l4", "l5"}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts := append([]Option{WithWidth(6), WithHeight(4), WithMain(), testScrollbar(), WithScrollbarReserve()}, tt.opts...)
-			vp := New(opts...)
-			assert.Equal(t, tt.want, buffer.LinesBufToStringForTests(vp.Render()))
+			mdl := testViewport(t, tt.width, tt.height, strLines(tt.lines...), testScrollbar())
+			assertUnborderedScrollbar(t, mdl.Render(), tt.width, tt.height, tt.visible, tt.name)
 		})
 	}
 }
 
-func TestBorderOutputSize(t *testing.T) {
+func TestRenderedRows(t *testing.T) {
 	t.Parallel()
 
-	width := 10
-	height := 4
-	mdl := testViewport(t, width, height, strLines("line1", "line2"), WithBorder(""))
-	view := buffer.LinesBufToStringForTests(mdl.Render())
+	lines := []string{"line1", "line2", "line3", "line4"}
 
-	lines := strings.Split(view, "\n")
-	assert.Len(t, lines, height, "bordered view has %d lines, want %d", len(lines), height)
+	for _, tt := range []struct {
+		name          string
+		width, height int
+		lines         []string
+		options       []Option
+		want          []string
+	}{
+		{"border_basic", 6, 3, []string{"AB"}, []Option{WithBorder("")},
+			[]string{"╭────╮", "│AB  │", "╰────╯"}},
+		{"bordered_scrollbar/exact_fit", 12, 5, lines[:3], []Option{WithBorder(""), testScrollbar()},
+			[]string{"╭──────────╮", "│line1     │", "│line2     │", "│line3     │", "╰──────────╯"}},
+		{"bordered_scrollbar/overflows_by_one", 12, 5, lines, []Option{WithBorder(""), testScrollbar()},
+			[]string{"╭──────────╮", "│line1    █│", "│line2    █│", "│line3    ││", "╰──────────╯"}},
+		{"empty_main/unbordered", 6, 4, nil, []Option{WithMain(), testScrollbar(), WithScrollbarReserve()},
+			[]string{"      ", "      ", "      ", "      "}},
+		{"empty_main/bordered", 6, 4, nil, []Option{WithMain(), testScrollbar(), WithScrollbarReserve(), WithBorder("")},
+			[]string{"╭────╮", "│    │", "│    │", "╰────╯"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	for i, line := range lines {
-		assert.Equal(t, width, style.CellWidth([]byte(line)), "line %d visible width", i)
+			mdl := viewportWithOptionalLines(t, tt.width, tt.height, tt.lines, tt.options...)
+			rows := mdl.Render()
+			assertViewSize(t, rows, tt.width, tt.height, tt.name)
+			assertViewRows(t, rows, tt.want...)
+		})
 	}
 }
 
-func TestBorderWithOverflowAndScrollbar(t *testing.T) {
+func TestContentWidth(t *testing.T) {
 	t.Parallel()
 
-	width := 12
-	height := 5
-	mdl := testViewport(t, width, height, strLines("a", "b", "c", "d", "e", "f", "g", "h"), WithBorder(""), testScrollbar())
-	view := buffer.LinesBufToStringForTests(mdl.Render())
+	fits := []string{"a", "b"}
+	border := []Option{WithBorder("")}
+	scrollbar := []Option{testScrollbar()}
+	both := []Option{WithBorder(""), testScrollbar()}
 
-	lines := strings.Split(view, "\n")
-	assert.Len(t, lines, height, "bordered+scrollbar view has %d lines, want %d", len(lines), height)
+	for _, tt := range []struct {
+		name          string
+		width, height int
+		lines         []string
+		options       []Option
+		want          int
+	}{
+		{"plain", 20, 3, nil, nil, 20},
+		{"plain_scrollbar_fits", 20, 3, fits, scrollbar, 20},
+		{"plain_scrollbar_overflows", 20, 3, []string{"a", "b", "c", "d", "e"}, scrollbar, 18},
+		{"bordered", 10, 3, nil, border, 8},
+		{"bordered_scrollbar_fits", 10, 5, fits, both, 8},
+		{"bordered_scrollbar_overflows", 10, 5, []string{"a", "b", "c", "d", "e", "f"}, both, 6},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	for i, line := range lines {
-		assert.Equal(t, width, style.CellWidth([]byte(line)), "line %d visible width", i)
+			mdl := viewportWithOptionalLines(t, tt.width, tt.height, tt.lines, tt.options...)
+			assert.Equal(t, tt.want, mdl.ContentWidth(), "ContentWidth")
+		})
 	}
 }
 
-func TestBorderContentWidth(t *testing.T) {
+func TestScrollbarLineComposition(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(10), WithHeight(3), WithBorder(style.Color("")))
-	assert.Equal(t, 8, mdl.ContentWidth(), "bordered ContentWidth")
+	const width, height = 10, 3
 
-	mdl2 := New(WithWidth(10), WithHeight(5), WithBorder(style.Color("")), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl2, strLines("a", "b"))
+	for _, tt := range []struct {
+		name  string
+		lines []string
+	}{
+		{"long_overflow_rows", []string{"hi", "there", "x", "overflow1", "overflow2"}},
+		{"short_overflow_rows", []string{"hi", "there", "x", "y", "z"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.Equal(t, 8, mdl2.ContentWidth(), "bordered+scrollbar (fits) ContentWidth")
+			mdl := testViewport(t, width, height, strLines(tt.lines...), testScrollbar())
+			rows := mdl.Render()
+			assertViewSize(t, rows, width, height, "content and scrollbar")
 
-	mdl3 := New(WithWidth(10), WithHeight(5), WithBorder(style.Color("")), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl3, strLines("a", "b", "c", "d", "e", "f"))
+			for rowIndex := range rows.Len() {
+				line := string(rows.Line(rowIndex))
+				start := strings.LastIndex(line, " ")
 
-	assert.Equal(t, 6, mdl3.ContentWidth(), "bordered+scrollbar (overflows) ContentWidth")
+				if assert.GreaterOrEqual(t, start, 0, "row %d has no scrollbar separator: %q", rowIndex, line) {
+					content, bar := line[:start], line[start:]
+					assert.Equal(t, width-scrollbarColWidth, style.CellWidth([]byte(content)), "row %d: content=%q full=%q", rowIndex, content, line)
+					assert.True(t, bar == " █" || bar == " │", "row %d has unexpected scrollbar cell %q", rowIndex, bar)
+				}
+			}
+		})
+	}
 }
 
 func TestBorderScrolling(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(8), WithHeight(5), WithBorder(style.Color("")))
-	setTestContent(t, &mdl, strLines("a", "b", "c", "d", "e", "f"))
-
+	mdl := testViewport(t, 8, 5, strLines("a", "b", "c", "d", "e", "f"), WithBorder(""))
 	assert.False(t, mdl.AtBottom(), "should not be at bottom")
 
 	mdl.ScrollDown(3)
 
 	assert.True(t, mdl.AtBottom(), "should be at bottom after scrolling 3, yOffset=%d, maxYOffset=%d", mdl.YOffset(), mdl.linesLen-3)
 
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	lines := strings.Split(view, "\n")
-
-	assert.Contains(t, lines[1], "d", "expected line 1 to contain 'd', got %q", lines[1])
+	rows := mdl.Render()
+	assertViewSize(t, rows, 8, 5, "after scrolling to bottom")
+	assert.Equal(t, "│d     │", string(rows.Line(1)), "first content row after scrolling")
 }
 
 func TestBorderStyled(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(6), WithHeight(3), WithBorder(style.Color("1")))
-	setTestContent(t, &mdl, strLines("AB"))
-	view := buffer.LinesBufToStringForTests(mdl.Render())
+	mdl := testViewport(t, 6, 3, strLines("AB"), WithBorder("1"))
+	rows := mdl.Render()
+	assertViewSize(t, rows, 6, 3, "styled border")
 
-	assert.True(t, strings.Contains(view, "\x1b[") && strings.Contains(view, "╭"),
-		"border top-left should be styled")
-	assert.True(t, strings.Contains(view, "\x1b[") && strings.Contains(view, "│"),
-		"border sides should be styled")
-	assert.True(t, strings.Contains(view, "\x1b[") && strings.Contains(view, "╰"),
-		"border bottom-left should be styled")
+	for i, glyph := range []string{"╭", "│", "╰"} {
+		line := string(rows.Line(i))
+		assert.True(t, strings.HasPrefix(line, "\x1b[") && strings.Contains(line, glyph), "row %d missing styled %q: %q", i, glyph, line)
+	}
 }
 
 func TestBorderIsBordered(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(WithWidth(10), WithHeight(3), WithBorder(style.Color("")))
+	mdl := New(WithWidth(10), WithHeight(3), WithBorder(""))
 	assert.True(t, mdl.IsBordered(), "IsBordered should be true")
 
 	mdl2 := New(WithWidth(10), WithHeight(3))
@@ -919,457 +749,183 @@ func TestBorderOverheadFunc(t *testing.T) {
 	assert.Equal(t, 2, BorderOverhead())
 }
 
-// ---- Scrollbar reservation and consistency tests ----
-
-func TestScrollbarAlwaysReservesWidth(t *testing.T) {
+func TestScrollbarWidthWhenContentChanges(t *testing.T) {
 	t.Parallel()
 
-	vpWidth := 20
-	vpHeight := 10
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-
-	setTestContent(t, &mdl, strLines("short", "content"))
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	viewLines := strings.Split(view, "\n")
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "content-fits line %d", idx)
-	}
+	mdl := testViewport(t, 20, 10, strLines("short", "content"), testScrollbar())
+	assertViewSize(t, mdl.Render(), 20, 10, "content fits")
 
 	setTestContent(t, &mdl, strLines("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10", "l11", "l12"))
-	view = buffer.LinesBufToStringForTests(mdl.Render())
+	assertViewSize(t, mdl.Render(), 20, 10, "content overflows")
+}
 
-	viewLines = strings.Split(view, "\n")
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "content-overflows line %d", idx)
+func TestScrollbarFrame(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name          string
+		width, height int
+		line          string
+		lineCount     int
+		bordered      bool
+		allOffsets    bool
+	}{
+		{"every_offset/plain", 20, 5, "line", 30, false, true},
+		{"every_offset/bordered", 16, 6, "x", 20, true, true},
+		{"ends/plain_lines", 20, 5, "line", 20, false, false},
+		{"ends/bordered_lines", 14, 6, "x", 20, true, false},
+		{"ends/plain_wrapped", 10, 3, strings.Repeat("abcdefghij", 5), 1, false, false},
+		{"ends/bordered_wrapped", 14, 6, strings.Repeat("x", 50), 1, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			options := []Option{testScrollbar()}
+			if tt.bordered {
+				options = append(options, WithBorder(""))
+			}
+
+			mdl := testViewport(t, tt.width, tt.height, repeatLine(tt.line, tt.lineCount), options...)
+			if !tt.allOffsets {
+				contentHeight := tt.height
+				if tt.bordered {
+					contentHeight -= 2
+				}
+
+				require.Greater(t, mdl.TotalLineCount(), contentHeight, "expected content to overflow")
+				assertScrollbarFrame(t, mdl.Render(), tt.width, tt.height, "at top")
+
+				mdl.GotoBottom()
+				assertScrollbarFrame(t, mdl.Render(), tt.width, tt.height, "at bottom")
+
+				return
+			}
+
+			for offset := 0; offset <= mdl.maxYOffset(); offset++ {
+				mdl.SetYOffset(offset)
+
+				rows := mdl.Render()
+				stage := fmt.Sprintf("yOffset=%d", offset)
+				assertScrollbarFrame(t, rows, tt.width, tt.height, stage)
+
+				if tt.bordered {
+					top, bottom := rows.Line(0), rows.Line(tt.height-1)
+					assert.True(t, strings.HasPrefix(string(top), "╭"), "%s: missing top-left border in %q", stage, top)
+					assert.True(t, strings.HasPrefix(string(bottom), "╰"), "%s: missing bottom-left border in %q", stage, bottom)
+				}
+			}
+		})
 	}
 }
 
-func TestScrollbarVisibleAtBottom(t *testing.T) {
+func TestScrollbarWrapping(t *testing.T) {
 	t.Parallel()
 
-	vpWidth := 20
-	vpHeight := 5
+	for _, tt := range []struct {
+		name                string
+		width, height       int
+		line                string
+		wantMaxWrappedWidth int // Zero means the line fits without wrapping.
+		options             []Option
+	}{
+		{"fits/plain", 10, 3, "abcdefghij", 0, nil},
+		{"fits/bordered", 14, 6, strings.Repeat("x", 12), 0, []Option{WithBorder("")}},
+		{"overflows/plain", 10, 3, strings.Repeat("abcdefghij", 5), 8, nil},
+		{"overflows/bordered", 14, 6, strings.Repeat("x", 60), 10, []Option{WithBorder("")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, repeatLine("line", 20))
+			mdl := testViewport(t, tt.width, tt.height, strLines(tt.line), append([]Option{testScrollbar()}, tt.options...)...)
+			if tt.wantMaxWrappedWidth == 0 {
+				assert.Equal(t, 1, mdl.TotalLineCount(), "short content should not rewrap")
 
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	assert.True(t, strings.Contains(view, "█") || strings.Contains(view, "│"),
-		"at top: scrollbar should be visible\n%q", view)
+				return
+			}
 
-	mdl.GotoBottom()
+			assert.GreaterOrEqual(t, mdl.TotalLineCount(), 5, "long content should wrap at scrollbar width")
 
-	view = buffer.LinesBufToStringForTests(mdl.Render())
-	assert.True(t, strings.Contains(view, "█") || strings.Contains(view, "│"),
-		"at bottom: scrollbar should be visible\n%q", view)
+			for i := range mdl.TotalLineCount() {
+				line := mdl.line(i)
+				assert.LessOrEqual(t, style.CellWidth(line), tt.wantMaxWrappedWidth, "wrapped line %d: %q", i, line)
+			}
 
-	viewLines := strings.Split(view, "\n")
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "at-bottom line %d", idx)
+			assertViewSize(t, mdl.Render(), tt.width, tt.height, "wrapped content")
+		})
 	}
-}
-
-func TestScrollbarVisibleAtEveryScrollPosition(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 20
-	vpHeight := 5
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, repeatLine("line", 30))
-
-	for offset := 0; offset <= mdl.maxYOffset(); offset++ {
-		mdl.SetYOffset(offset)
-
-		view := buffer.LinesBufToStringForTests(mdl.Render())
-		assert.True(t, strings.Contains(view, "█") || strings.Contains(view, "│"),
-			"at yOffset=%d: scrollbar should be visible\n%q", offset, view)
-
-		viewLines := strings.Split(view, "\n")
-		for idx, line := range viewLines {
-			assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "yOffset=%d line %d", offset, idx)
-		}
-	}
-}
-
-func TestScrollbarColumnIsSpacesWhenContentFits(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 20
-	vpHeight := 10
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("a", "b"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	assert.False(t, strings.Contains(view, "█") || strings.Contains(view, "│"),
-		"when content fits, no scrollbar chars should appear\n%q", view)
-
-	viewLines := strings.Split(view, "\n")
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "line %d", idx)
-	}
-}
-
-func TestBorderedScrollbarWidthConsistency(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 16
-	vpHeight := 6
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithBorder(style.Color("")), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, repeatLine("x", 20))
-
-	for offset := 0; offset <= mdl.maxYOffset(); offset++ {
-		mdl.SetYOffset(offset)
-		view := buffer.LinesBufToStringForTests(mdl.Render())
-		viewLines := strings.Split(view, "\n")
-
-		assert.Len(t, viewLines, vpHeight, "yOffset=%d", offset)
-
-		for idx, line := range viewLines {
-			assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "yOffset=%d line %d", offset, idx)
-		}
-
-		assert.True(t, strings.HasPrefix(viewLines[0], "╭"),
-			"yOffset=%d: missing top-left border", offset)
-		assert.True(t, strings.HasPrefix(viewLines[vpHeight-1], "╰"),
-			"yOffset=%d: missing bottom-left border", offset)
-	}
-}
-
-func TestBorderedScrollbarVisibleAtBottom(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 14
-	vpHeight := 6
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithBorder(style.Color("")), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, repeatLine("x", 20))
-
-	mdl.GotoBottom()
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	assert.True(t, strings.Contains(view, "█") || strings.Contains(view, "│"),
-		"at bottom: scrollbar should be visible in bordered viewport\n%q", view)
-
-	viewLines := strings.Split(view, "\n")
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "at-bottom line %d", idx)
-	}
-}
-
-func TestSetContentWrapsAtScrollbarWidth(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 10
-	vpHeight := 3
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("abcdefghij"))
-
-	assert.Equal(t, 1, mdl.TotalLineCount(), "short content should not rewrap, got %d lines", mdl.TotalLineCount())
-
-	mdl2 := New(WithWidth(vpWidth), WithHeight(vpHeight), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl2, strLines(strings.Repeat("abcdefghij", 5)))
-
-	assert.GreaterOrEqual(t, mdl2.TotalLineCount(), 5, "long content should wrap at narrow width, got %d lines", mdl2.TotalLineCount())
-
-	view := buffer.LinesBufToStringForTests(mdl2.Render())
-
-	viewLines := strings.Split(view, "\n")
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "line %d", idx)
-	}
-}
-
-func TestBorderedSetContentWrapsCorrectly(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 14
-	vpHeight := 6
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithBorder(style.Color("")), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	fullContentWidth := vpWidth - 2
-	narrowContentWidth := vpWidth - 2 - 2
-
-	longContent := strings.Repeat("x", 60)
-	setTestContent(t, &mdl, strLines(longContent))
-
-	for idx := range mdl.linesLen {
-		line := mdl.line(idx)
-		assert.LessOrEqual(t, style.CellWidth(line), narrowContentWidth,
-			"wrapped line %d: width = %d, want <= %d", idx, style.CellWidth(line), narrowContentWidth)
-	}
-
-	mdl2 := New(WithWidth(vpWidth), WithHeight(vpHeight), WithBorder(style.Color("")), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	shortContent := strings.Repeat("x", fullContentWidth)
-	setTestContent(t, &mdl2, strLines(shortContent))
-
-	assert.LessOrEqual(t, mdl2.TotalLineCount(), 1, "short content should not wrap, got %d lines", mdl2.TotalLineCount())
 }
 
 func TestScrollbarNoScrollbarOptionStillFullWidth(t *testing.T) {
 	t.Parallel()
 
-	vpWidth := 20
-	vpHeight := 5
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight))
-	setTestContent(t, &mdl, repeatLine(strings.Repeat("x", vpWidth), 20))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-
-	viewLines := strings.Split(view, "\n")
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "no-scrollbar line %d", idx)
-	}
+	mdl := testViewport(t, 20, 5, repeatLine(strings.Repeat("x", 20), 20))
+	assertViewSize(t, mdl.Render(), 20, 5, "full-width rows without scrollbar")
 }
 
-func TestBorderedScrollbarFitsContentFitsExactly(t *testing.T) {
+func TestScrollbarOnLogRows(t *testing.T) {
 	t.Parallel()
 
-	vpWidth := 12
-	vpHeight := 5
+	const width, height = 80, 10
 
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithBorder(style.Color("")), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("line1", "line2", "line3"))
+	for _, tt := range []struct {
+		name          string
+		title, detail string
+		options       []Option
+	}{
+		{
+			name:   "plain",
+			title:  "=== Build Logs ===",
+			detail: strings.Repeat("y", width-6),
+		},
+		{
+			name:    "ansi_reserved",
+			title:   "\x1b[1m=== Build Logs ===\x1b[0m",
+			detail:  "\x1b[1mentity\x1b[0m" + strings.Repeat("y", width-20),
+			options: []Option{WithScrollbarReserve()},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
+			content := repeatLine(strings.Repeat("x", width-2), 3)
+			content.WriteString(tt.title)
+			content.EmptyLine()
 
-	assert.Len(t, viewLines, vpHeight, "lines = %d, want %d", len(viewLines), vpHeight)
+			for range 5 {
+				content.WriteString(tt.detail)
+			}
 
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "line %d", idx)
-	}
+			tail := strings.Repeat("z", width-2)
+			for range 20 {
+				content.WriteString(tail)
+			}
 
-	assert.NotContains(t, view, "█",
-		"scrollbar thumb should not appear when content fits exactly\n%q", view)
-}
+			content.EmptyLine()
 
-func TestBorderedScrollbarContentOverflowsByOne(t *testing.T) {
-	t.Parallel()
+			mdl := New(append([]Option{WithWidth(width), WithHeight(height), testScrollbar()}, tt.options...)...)
+			mdl.SetWidth(width)
+			mdl.SetHeight(height)
+			setTestContent(t, &mdl, content)
 
-	vpWidth := 12
-	vpHeight := 5
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithBorder(style.Color("")), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-	setTestContent(t, &mdl, strLines("line1", "line2", "line3", "line4"))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	assert.True(t, strings.Contains(view, "█") || strings.Contains(view, "│"),
-		"scrollbar should appear when content overflows by 1\n%q", view)
-
-	viewLines := strings.Split(view, "\n")
-	for idx, line := range viewLines {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "line %d", idx)
-	}
-}
-
-func TestSetContentScrollbarAtTopAndBottom(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 10
-	vpHeight := 3
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-
-	setTestContent(t, &mdl, strLines(strings.Repeat("abcdefghij", 5)))
-
-	require.Greater(t, mdl.TotalLineCount(), vpHeight, "expected content to overflow, got %d lines <= %d height", mdl.TotalLineCount(), vpHeight)
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	assert.Contains(t, view, "█", "at top: scrollbar thumb should be visible\n%q", view)
-
-	for i, line := range strings.Split(view, "\n") {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "at top line %d", i)
-	}
-
-	mdl.GotoBottom()
-
-	view = buffer.LinesBufToStringForTests(mdl.Render())
-	assert.True(t, strings.Contains(view, "█") || strings.Contains(view, "│"),
-		"at bottom: scrollbar should be visible\n%q", view)
-
-	for i, line := range strings.Split(view, "\n") {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "at bottom line %d", i)
-	}
-}
-
-func TestBorderedSetContentScrollbarAtTopAndBottom(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 14
-	vpHeight := 6
-
-	mdl := New(WithWidth(vpWidth), WithHeight(vpHeight), WithBorder(style.Color("")), WithScrollbar("█", "│", style.Color(""), style.Color("")))
-
-	setTestContent(t, &mdl, strLines(strings.Repeat("x", 50)))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	for i, line := range strings.Split(view, "\n") {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "line %d", i)
-	}
-
-	mdl.GotoBottom()
-
-	view = buffer.LinesBufToStringForTests(mdl.Render())
-	for i, line := range strings.Split(view, "\n") {
-		assert.Equal(t, vpWidth, style.CellWidth([]byte(line)), "at bottom line %d", i)
-	}
-
-	assert.Contains(t, view, "█",
-		"at bottom: scrollbar thumb should be visible\n%q", view)
-}
-
-func TestMainViewportScrollbarOnAllLines(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 80
-	vpHeight := 10
-
-	mdl := New(
-		WithWidth(vpWidth),
-		WithHeight(vpHeight),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-	)
-
-	var content strings.Builder
-	for range 3 {
-		content.WriteString(strings.Repeat("x", vpWidth-2))
-		content.WriteString("\n")
-	}
-
-	content.WriteString("=== Build Logs ===\n")
-	content.WriteString("\n")
-
-	for range 5 {
-		content.WriteString(strings.Repeat("y", vpWidth-6))
-		content.WriteString("\n")
-	}
-
-	for range 20 {
-		content.WriteString(strings.Repeat("z", vpWidth-2))
-		content.WriteString("\n")
-	}
-
-	setTestContent(t, &mdl, splitLines(content.String()))
-
-	require.Greater(t, mdl.TotalLineCount(), vpHeight, "expected overflow, got %d lines <= %d height", mdl.TotalLineCount(), vpHeight)
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	for idx, line := range viewLines {
-		visibleW := style.CellWidth([]byte(line))
-		assert.Equal(t, vpWidth, visibleW, "line %d", idx)
-
-		hasScrollbarTrack := strings.Contains(line, "│")
-		hasScrollbarThumb := strings.Contains(line, "█")
-		assert.True(t, hasScrollbarTrack || hasScrollbarThumb,
-			"line %d: MISSING scrollbar (width=%d): %q", idx, visibleW, line)
-	}
-}
-
-func TestMainViewportScrollbarWithANSIContent(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 80
-	vpHeight := 10
-
-	mdl := New(
-		WithWidth(vpWidth),
-		WithHeight(vpHeight),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-		WithScrollbarReserve(),
-	)
-
-	ansiBold := "\x1b[1m"
-	ansiReset := "\x1b[0m"
-
-	var content strings.Builder
-	for range 3 {
-		content.WriteString(strings.Repeat("x", vpWidth-2))
-		content.WriteString("\n")
-	}
-
-	content.WriteString(ansiBold + "=== Build Logs ===" + ansiReset + "\n")
-	content.WriteString("\n")
-
-	for range 5 {
-		content.WriteString(ansiBold + "entity" + ansiReset + strings.Repeat("y", vpWidth-20))
-		content.WriteString("\n")
-	}
-
-	for range 20 {
-		content.WriteString(strings.Repeat("z", vpWidth-2))
-		content.WriteString("\n")
-	}
-
-	mdl.SetWidth(vpWidth)
-	mdl.SetHeight(vpHeight)
-	setTestContent(t, &mdl, splitLines(content.String()))
-
-	t.Logf("TotalLineCount=%d contentH=%d ContentWidth=%d", mdl.TotalLineCount(), vpHeight, mdl.ContentWidth())
-
-	require.Greater(t, mdl.TotalLineCount(), vpHeight, "expected overflow, got %d lines <= %d height", mdl.TotalLineCount(), vpHeight)
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	for idx, line := range viewLines {
-		visibleW := style.CellWidth([]byte(line))
-		hasTrack := strings.Contains(line, "│")
-		hasThumb := strings.Contains(line, "█")
-
-		assert.Equal(t, vpWidth, visibleW, "line %d: width=%d want %d track=%v thumb=%v", idx, visibleW, vpWidth, hasTrack, hasThumb)
-		assert.True(t, hasTrack || hasThumb, "line %d: MISSING scrollbar (width=%d)", idx, visibleW)
+			t.Logf("TotalLineCount=%d contentH=%d ContentWidth=%d", mdl.TotalLineCount(), height, mdl.ContentWidth())
+			require.Greater(t, mdl.TotalLineCount(), height, "expected log content to overflow")
+			assertUnborderedScrollbar(t, mdl.Render(), width, height, true, "log view")
+		})
 	}
 }
 
 func TestScrollbarReserveContentFits(t *testing.T) {
 	t.Parallel()
 
-	vpWidth := 20
-	vpHeight := 10
-
-	mdl := New(
-		WithWidth(vpWidth),
-		WithHeight(vpHeight),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-		WithScrollbarReserve(),
-	)
-
-	setTestContent(t, &mdl, strLines("short content"))
-
-	require.LessOrEqual(t, mdl.TotalLineCount(), vpHeight, "content should fit, got %d lines", mdl.TotalLineCount())
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	for idx, line := range viewLines {
-		visibleW := style.CellWidth([]byte(line))
-		assert.Equal(t, vpWidth, visibleW, "line %d", idx)
-	}
+	mdl := testViewport(t, 20, 10, strLines("short content"), testScrollbar(), WithScrollbarReserve())
+	require.LessOrEqual(t, mdl.TotalLineCount(), 10, "content should fit")
+	assertViewSize(t, mdl.Render(), 20, 10, "reserved scrollbar, fitting content")
 }
 
 func TestScrollbarReserveWidthMatchesOverflow(t *testing.T) {
 	t.Parallel()
 
-	vpWidth := 20
-	vpHeight := 3
-
-	mdl := New(
-		WithWidth(vpWidth),
-		WithHeight(vpHeight),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-		WithScrollbarReserve(),
-	)
-
-	setTestContent(t, &mdl, strLines("short"))
+	mdl := testViewport(t, 20, 3, strLines("short"), testScrollbar(), WithScrollbarReserve())
 	cwFits := mdl.ContentWidth()
 
 	setTestContent(t, &mdl, strLines(strings.Repeat("x", 200)))
@@ -1378,90 +934,37 @@ func TestScrollbarReserveWidthMatchesOverflow(t *testing.T) {
 	assert.Equal(t, cwFits, cwOverflows, "ContentWidth changed: fits=%d overflows=%d, should be same with scrollbarReserve", cwFits, cwOverflows)
 }
 
-func TestScrollbarReserveWithWideContent(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 20
-	vpHeight := 5
-
-	mdl := New(
-		WithWidth(vpWidth),
-		WithHeight(vpHeight),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-		WithScrollbarReserve(),
-	)
-
-	content := strings.Repeat("x", vpWidth) + "\nshort\n" + strings.Repeat("y", vpWidth) + "\n"
-	setTestContent(t, &mdl, splitLines(content))
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	for idx, line := range viewLines {
-		visibleW := style.CellWidth([]byte(line))
-		assert.Equal(t, vpWidth, visibleW, "line %d", idx)
-	}
-}
-
 func TestScrollbarReserveSyncItemSequence(t *testing.T) {
 	t.Parallel()
 
-	vpWidth := 20
-	vpHeight := 5
+	const width, height = 20, 5
 
-	mdl := New(
-		WithWidth(vpWidth),
-		WithHeight(vpHeight),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-		WithScrollbarReserve(),
-	)
+	mdl := New(WithWidth(width), WithHeight(height), testScrollbar(), WithScrollbarReserve())
+	replaceItem := func(content *buffer.LinesBuf) *buffer.LinesBuf {
+		t.Helper()
 
-	content := "line1\nline2\nline3\n"
+		mdl.SetWidth(width)
+		mdl.SetHeight(height)
+		setTestContent(t, &mdl, content)
+		mdl.SetHeight(height)
 
-	mdl.SetWidth(vpWidth)
-	mdl.SetHeight(vpHeight)
-	setTestContent(t, &mdl, splitLines(content))
-	mdl.SetHeight(vpHeight)
-
-	view := buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines := strings.Split(view, "\n")
-
-	t.Logf("ContentWidth=%d TotalLines=%d contentH=%d", mdl.ContentWidth(), mdl.TotalLineCount(), vpHeight)
-
-	for idx, line := range viewLines {
-		visibleW := style.CellWidth([]byte(line))
-		assert.Equal(t, vpWidth, visibleW, "line %d", idx)
+		return mdl.Render()
 	}
 
-	longContent := repeatLine(strings.Repeat("z", vpWidth-2), 20)
+	rows := replaceItem(strLines("line1", "line2", "line3", ""))
+
+	t.Logf("ContentWidth=%d TotalLines=%d contentH=%d", mdl.ContentWidth(), mdl.TotalLineCount(), height)
+	assertViewSize(t, rows, width, height, "initial item")
+
+	longContent := repeatLine(strings.Repeat("z", width-2), 20)
 	longContent.EmptyLine()
-
-	mdl.SetWidth(vpWidth)
-	mdl.SetHeight(vpHeight)
-	setTestContent(t, &mdl, longContent)
-	mdl.SetHeight(vpHeight)
-
-	view = buffer.LinesBufToStringForTests(mdl.Render())
-	viewLines = strings.Split(view, "\n")
-
-	for idx, line := range viewLines {
-		visibleW := style.CellWidth([]byte(line))
-		hasTrack := strings.Contains(line, "│")
-		hasThumb := strings.Contains(line, "█")
-
-		assert.Equal(t, vpWidth, visibleW, "overflow line %d: width=%d want %d", idx, visibleW, vpWidth)
-		assert.True(t, hasTrack || hasThumb, "overflow line %d: MISSING scrollbar", idx)
-	}
+	assertUnborderedScrollbar(t, replaceItem(longContent), width, height, true, "overflow item")
 }
 
 func TestNonMainViewportRetainsCallerOwnership(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(
-		WithWidth(20),
-		WithHeight(5),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-	)
+	mdl := New(WithWidth(20), WithHeight(5), testScrollbar())
 
 	content := strLines(strings.Repeat("x", 500))
 	defer content.Release()
@@ -1471,62 +974,64 @@ func TestNonMainViewportRetainsCallerOwnership(t *testing.T) {
 	assert.Equal(t, 1, content.Len(), "wrapping must not change the caller's line count")
 }
 
-func TestSyncFixedHeight(t *testing.T) {
+func TestSyncDimensions(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(
-		WithWidth(20),
-		WithHeight(5),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-	)
+	for _, tt := range []struct {
+		name          string
+		initialHeight int
+		width, height int
+		lines         []string
+		options       []Option
+		wantHeight    int
+		wantOffset    int
+	}{
+		{
+			name:          "fixed_height",
+			initialHeight: 5,
+			width:         24,
+			height:        5,
+			lines:         []string{"line1", "line2", "line3"},
+			wantHeight:    5,
+			wantOffset:    0,
+		},
+		{
+			name:          "auto_below_max",
+			initialHeight: 1,
+			width:         20,
+			lines:         []string{"line1", "line2"},
+			options:       []Option{WithMaxHeight(3), WithBorder("")},
+			wantHeight:    4, // Two content rows plus the border.
+			wantOffset:    0,
+		},
+		{
+			name:          "auto_clamped_to_max",
+			initialHeight: 1,
+			width:         20,
+			lines:         []string{"line1", "line2", "line3", "line4", "line5"},
+			options:       []Option{WithMaxHeight(2), WithBorder("")},
+			wantHeight:    4, // At most two content rows plus the border.
+			wantOffset:    3,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	syncTestContent(t, &mdl, strLines("line1", "line2", "line3"), 24, 5)
+			opts := append([]Option{WithWidth(20), WithHeight(tt.initialHeight), testScrollbar()}, tt.options...)
+			mdl := New(opts...)
+			syncTestContent(t, &mdl, strLines(tt.lines...), tt.width, tt.height)
 
-	assert.Equal(t, 24, mdl.Width())
-	assert.Equal(t, 5, mdl.Height())
-	assert.Equal(t, 0, mdl.YOffset())
-}
-
-func TestSyncAutoHeightWithMaxHeight(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(
-		WithWidth(20),
-		WithHeight(1),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-		WithMaxHeight(3),
-		WithBorder(style.Color("")),
-	)
-
-	syncTestContent(t, &mdl, strLines("line1", "line2"), 20, 0)
-
-	assert.Equal(t, 4, mdl.Height(), "Height=%d want 4 (2 lines + border)", mdl.Height())
-}
-
-func TestSyncAutoHeightClampedByMaxHeight(t *testing.T) {
-	t.Parallel()
-
-	mdl := New(
-		WithWidth(20),
-		WithHeight(1),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-		WithMaxHeight(2),
-		WithBorder(style.Color("")),
-	)
-
-	syncTestContent(t, &mdl, strLines("line1", "line2", "line3", "line4", "line5"), 20, 0)
-
-	assert.Equal(t, 4, mdl.Height(), "Height=%d want 4 (maxHeight=2 + border)", mdl.Height())
+			assert.Equal(t, tt.width, mdl.Width(), "width after Sync")
+			assert.Equal(t, tt.wantHeight, mdl.Height(), "height after Sync with %d content rows", len(tt.lines))
+			assert.Equal(t, tt.wantOffset, mdl.YOffset(), "YOffset after Sync")
+		})
+	}
 }
 
 func TestSyncAutoScrollToBottom(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(
-		WithWidth(20),
-		WithHeight(3),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-	)
+	mdl := New(WithWidth(20), WithHeight(3), testScrollbar())
 
 	syncTestContent(t, &mdl, strLines("line1", "line2", "line3", "line4", "line5"), 20, 0)
 	assert.InEpsilon(t, float64(1), mdl.ScrollPercent(), 0.001, "should be at bottom after initial Sync, got %.2f", mdl.ScrollPercent())
@@ -1536,68 +1041,60 @@ func TestSyncAutoScrollToBottom(t *testing.T) {
 	assert.InEpsilon(t, float64(1), mdl.ScrollPercent(), 0.001, "should stay at bottom after Sync, got %.2f", mdl.ScrollPercent())
 }
 
-func TestSyncAutoHeightHoldsShrinkUntilAllowed(t *testing.T) {
-	t.Parallel()
+func autoHeightWithPendingShrink(t *testing.T) Viewport {
+	t.Helper()
 
-	mdl := autoHeightViewport()
-
+	mdl := New(WithWidth(20), testScrollbar(), WithMaxHeight(5), WithBorder(""))
 	syncTestContent(t, &mdl, strLines("line1", "line2", "line3"), 20, 0)
 	assert.Equal(t, 5, mdl.Height(), "3 content lines + border")
 	assert.False(t, mdl.PendingShrink(), "no shrink is pending while content fills the box")
 
 	syncTestContent(t, &mdl, strLines("line1"), 20, 0)
 	assert.Equal(t, 5, mdl.Height(), "auto height must hold while a shrink is not allowed")
-	assert.True(t, mdl.PendingShrink(), "a smaller content must be reported as a pending shrink")
+	require.True(t, mdl.PendingShrink(), "smaller content must be reported as a pending shrink")
 
-	mdl.AllowShrink()
-	syncTestContent(t, &mdl, strLines("line1"), 20, 0)
-	assert.Equal(t, 3, mdl.Height(), "1 content line + border after the shrink is allowed")
-	assert.False(t, mdl.PendingShrink(), "released height must no longer be pending")
+	return mdl
 }
 
-func TestSyncAutoHeightPendingShrinkCancelledOnGrowth(t *testing.T) {
+func TestSyncAutoHeightShrink(t *testing.T) {
 	t.Parallel()
 
-	mdl := autoHeightViewport()
+	t.Run("allowed", func(t *testing.T) {
+		t.Parallel()
 
-	syncTestContent(t, &mdl, strLines("line1", "line2", "line3"), 20, 0)
-	syncTestContent(t, &mdl, strLines("line1"), 20, 0)
-	require.True(t, mdl.PendingShrink())
+		mdl := autoHeightWithPendingShrink(t)
+		mdl.AllowShrink()
 
-	syncTestContent(t, &mdl, strLines("line1", "line2", "line3"), 20, 0)
-	assert.Equal(t, 5, mdl.Height())
-	assert.False(t, mdl.PendingShrink(), "growing back to the held height must cancel the pending shrink")
-}
+		syncTestContent(t, &mdl, strLines("line1"), 20, 0)
+		assert.Equal(t, 3, mdl.Height(), "1 content line + border after the shrink is allowed")
+		assert.False(t, mdl.PendingShrink(), "released height must no longer be pending")
+	})
 
-func TestSyncExplicitHeightReleasesAutoHold(t *testing.T) {
-	t.Parallel()
+	t.Run("cancelled_by_growth", func(t *testing.T) {
+		t.Parallel()
 
-	mdl := autoHeightViewport()
+		mdl := autoHeightWithPendingShrink(t)
+		syncTestContent(t, &mdl, strLines("line1", "line2", "line3"), 20, 0)
+		assert.Equal(t, 5, mdl.Height(), "height after growing back to the held size")
+		assert.False(t, mdl.PendingShrink(), "growing back to the held height must cancel the pending shrink")
+	})
 
-	syncTestContent(t, &mdl, strLines("line1", "line2", "line3"), 20, 0)
-	syncTestContent(t, &mdl, strLines("line1"), 20, 0)
-	require.True(t, mdl.PendingShrink())
+	t.Run("explicit_height_restarts_auto", func(t *testing.T) {
+		t.Parallel()
 
-	syncTestContent(t, &mdl, strLines("line1"), 20, 2)
-	assert.Equal(t, 2, mdl.Height(), "explicit height wins over the auto hold")
+		mdl := autoHeightWithPendingShrink(t)
+		syncTestContent(t, &mdl, strLines("line1"), 20, 2)
+		assert.Equal(t, 2, mdl.Height(), "explicit height wins over the auto hold")
 
-	syncTestContent(t, &mdl, strLines("line1"), 20, 0)
-	assert.Equal(t, 3, mdl.Height(), "auto height starts fresh after an explicit size")
-}
-
-func autoHeightViewport() Viewport {
-	return New(WithWidth(20), testScrollbar(), WithMaxHeight(5), WithBorder(""))
+		syncTestContent(t, &mdl, strLines("line1"), 20, 0)
+		assert.Equal(t, 3, mdl.Height(), "auto height starts fresh after an explicit size")
+	})
 }
 
 func TestSyncMainNoAutoScroll(t *testing.T) {
 	t.Parallel()
 
-	mdl := New(
-		WithWidth(20),
-		WithHeight(3),
-		WithMain(),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-	)
+	mdl := New(WithWidth(20), WithHeight(3), WithMain(), testScrollbar())
 	t.Cleanup(mdl.releaseLinesBuf)
 
 	initial := strLines("line1", "line2", "line3")
@@ -1609,7 +1106,10 @@ func TestSyncMainNoAutoScroll(t *testing.T) {
 	require.NoError(t, mdl.SyncBuf(strLines("line1", "updated line2", "line3", "line4", "line5"), 20, 3))
 
 	assert.Equal(t, 0, mdl.YOffset(), "main viewport should not auto-scroll, got yOffset=%d", mdl.YOffset())
-	assert.Contains(t, string(mdl.Render().Line(1)), "updated line2")
+
+	rows := mdl.Render()
+	assertViewSize(t, rows, 20, 3, "main view after Sync")
+	assert.Contains(t, string(rows.Line(1)), "updated line2", "updated content at the original offset")
 }
 
 func activationLogLines() *buffer.LinesBuf {
@@ -1624,139 +1124,34 @@ func activationLogLines() *buffer.LinesBuf {
 	)
 }
 
-func verifyViewportResize(t *testing.T, longContent *buffer.LinesBuf, startWidth, targetWidth int) {
-	t.Helper()
-
-	mdl := New(WithWidth(startWidth), WithHeight(15), WithBorder(""), testScrollbar())
-	require.NoError(t, mdl.SetContentBuf(longContent))
-	_ = mdl.Render()
-
-	require.NoError(t, mdl.SyncBuf(longContent, targetWidth, 15), "SyncBuf startW=%d targetW=%d", startWidth, targetWidth)
-
-	rendered := mdl.Render()
-	for i := range rendered.Len() {
-		assert.Equal(t, targetWidth, style.CellWidth(rendered.Line(i)), "startW=%d targetW=%d line %d", startWidth, targetWidth, i)
-	}
-}
-
 func TestResizeWrappingPreservesLineWidth(t *testing.T) {
 	t.Parallel()
 
-	longContent := activationLogLines()
-	defer longContent.Release()
+	for _, tt := range []struct {
+		name     string
+		from, to []int
+	}{
+		{"80_to_62", []int{80}, []int{62}},
+		{"sweep", []int{50, 60, 70, 80}, []int{40, 50, 55, 60, 62, 65, 70, 75, 80}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	verifyViewportResize(t, longContent, 80, 62)
-}
+			content := activationLogLines()
+			defer content.Release()
 
-func TestResizeWrappingSweep(t *testing.T) {
-	t.Parallel()
+			for _, startWidth := range tt.from {
+				for _, targetWidth := range tt.to {
+					stage := fmt.Sprintf("resize from %d to %d", startWidth, targetWidth)
+					mdl := New(WithWidth(startWidth), WithHeight(15), WithBorder(""), testScrollbar())
+					require.NoError(t, mdl.SetContentBuf(content), "%s: initial content", stage)
+					_ = mdl.Render()
 
-	longContent := activationLogLines()
-	defer longContent.Release()
-
-	// Sweep: create at width startW, resize to targetW, verify all lines.
-	for _, startW := range []int{50, 60, 70, 80} {
-		for _, targetW := range []int{40, 50, 55, 60, 62, 65, 70, 75, 80} {
-			verifyViewportResize(t, longContent, startW, targetW)
-		}
-	}
-}
-
-func TestBackspaceProgressLines(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 80
-	vpHeight := 12
-
-	mdl := New(
-		WithWidth(vpWidth),
-		WithHeight(vpHeight),
-		WithBorder(style.Color("")),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-	)
-
-	// Simulate mkfs.ext4-style output after terminal processor strips \b
-	// and expands \t (this is what the viewport actually receives).
-	content := strLines(
-		"mke2fs 1.47.3 (8-Jul-2025)",
-		"Creating filesystem with 2620672 4k blocks and 655360 inodes",
-		"Filesystem UUID: 54043d88-d299-4c12-a1e0-58fd38c381d0",
-		"Superblock backups stored on blocks:",
-		"Allocating group tables: done                            ",
-		"Writing inode tables: done                            ",
-		"Creating journal (16384 blocks): done",
-		"Writing superblocks and filesystem accounting information: done",
-		"",
-		"Discarding device blocks: done                            ",
-	)
-
-	setTestContent(t, &mdl, content)
-	rendered := mdl.Render()
-
-	for i := range rendered.Len() {
-		line := rendered.Line(i)
-		cw := style.CellWidth(line)
-		assert.Equal(t, vpWidth, cw, "line %d: visible width %d, want %d", i, cw, vpWidth)
-	}
-}
-
-func TestBackspaceBorderConsistency(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 60
-	vpHeight := 8
-
-	mdl := New(
-		WithWidth(vpWidth),
-		WithHeight(vpHeight),
-		WithBorder(style.Color("")),
-	)
-
-	content := strLines(
-		"normal line without backspaces",
-		"progress: done                            ",
-		"another normal line",
-		"Writing tables: done                            ",
-		"short",
-		"end",
-	)
-
-	setTestContent(t, &mdl, content)
-	rendered := mdl.Render()
-
-	for i := range rendered.Len() {
-		line := rendered.Line(i)
-		cw := style.CellWidth(line)
-		assert.Equal(t, vpWidth, cw, "line %d: visible width %d, want %d", i, cw, vpWidth)
-	}
-}
-
-func TestTabWidthInViewport(t *testing.T) {
-	t.Parallel()
-
-	vpWidth := 40
-	vpHeight := 5
-
-	mdl := New(
-		WithWidth(vpWidth),
-		WithHeight(vpHeight),
-		WithBorder(style.Color("")),
-	)
-
-	// After terminal processor expands \t to 4 spaces.
-	content := strLines(
-		"    indented with tab",
-		"normal line",
-		"prefix    suffix",
-	)
-
-	setTestContent(t, &mdl, content)
-	rendered := mdl.Render()
-
-	for i := range rendered.Len() {
-		line := rendered.Line(i)
-		cw := style.CellWidth(line)
-		assert.Equal(t, vpWidth, cw, "line %d: visible width %d, want %d", i, cw, vpWidth)
+					require.NoError(t, mdl.SyncBuf(content, targetWidth, 15), "%s: SyncBuf", stage)
+					assertViewSize(t, mdl.Render(), targetWidth, 15, stage)
+				}
+			}
+		})
 	}
 }
 
@@ -1765,54 +1160,25 @@ func TestTabWidthInViewport(t *testing.T) {
 func TestViewportContentOverrideConsistency(t *testing.T) {
 	t.Parallel()
 
-	vpWidth := 80
-	vpHeight := 8
+	var original, replacement []string
+	for i, ordinal := range []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"} {
+		original = append(original, "line "+ordinal+" that is here")
 
-	mdl := New(
-		WithWidth(vpWidth),
-		WithHeight(vpHeight),
-		WithBorder(style.Color("")),
-		WithScrollbar("█", "│", style.Color(""), style.Color("")),
-	)
+		line := "REPLACED line " + ordinal
+		if i < 2 {
+			line += " xx"
+		}
+
+		replacement = append(replacement, line)
+	}
 
 	// Frame 1: content that overflows (scrollbar active).
-	frame1 := strLines(
-		"line one that is here",
-		"line two that is here",
-		"line three that is here",
-		"line four that is here",
-		"line five that is here",
-		"line six that is here",
-		"line seven that is here",
-		"line eight that is here",
-		"line nine that is here",
-		"line ten that is here",
-	)
-	setTestContent(t, &mdl, frame1)
+	mdl := testViewport(t, 80, 8, strLines(original...), WithBorder(""), testScrollbar())
 	_ = mdl.Render()
 
 	// Frame 2: replace the content with the same line count.
-	frame2 := strLines(
-		"REPLACED line one xx",
-		"REPLACED line two xx",
-		"REPLACED line three",
-		"REPLACED line four",
-		"REPLACED line five",
-		"REPLACED line six",
-		"REPLACED line seven",
-		"REPLACED line eight",
-		"REPLACED line nine",
-		"REPLACED line ten",
-	)
-	setTestContent(t, &mdl, frame2)
+	setTestContent(t, &mdl, strLines(replacement...))
 	rendered := mdl.Render()
-	assert.Contains(t, buffer.LinesBufToStringForTests(rendered), "REPLACED line one xx")
-
-	for i := range rendered.Len() {
-		line := rendered.Line(i)
-		cw := style.CellWidth(line)
-		assert.Equal(t, vpWidth, cw,
-			"line %d: visible width %d, want %d (stale padding from frame 1?)",
-			i, cw, vpWidth)
-	}
+	assertViewSize(t, rendered, 80, 8, "replacement frame (stale padding from frame 1?)")
+	assert.Contains(t, string(rendered.Line(1)), "REPLACED line one xx", "first replaced content row")
 }

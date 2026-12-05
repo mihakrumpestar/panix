@@ -68,6 +68,12 @@ type treeStyle struct {
 	indLast  []byte // spaces (continuation line indent after last child), styled
 }
 
+// renderPrefix is stack scratch for accumulated indents and per-depth end offsets.
+type renderPrefix struct {
+	buf [maxPrefixBytes]byte
+	end [32]int
+}
+
 // Glyphs carries the single-cell connector glyphs a theme supplies. Prefixes
 // are composed from them so rendered width always equals the indent step.
 type Glyphs struct {
@@ -145,36 +151,29 @@ func (n *Node) Child(childXp xpath.Xpath, version uint64, calculate func(depthWi
 	childDepth := n.depth + 1
 	depthWidth := n.depth * n.step
 
-	prev := n.prevChildren
-	reuseIdx := n.reuseIdx
+	child := n.takePreviousChild(childXp)
+	fresh := child == nil
 
-	// Fast path: stable structure matches positionally in O(1).
-	if reuseIdx < len(prev) && prev[reuseIdx] != nil && prev[reuseIdx].xpath == childXp {
-		free := prev[reuseIdx]
-		prev[reuseIdx] = nil
-		n.reuseIdx = reuseIdx + 1
-
-		return n.reuseNode(free, childDepth, version, state, depthWidth, calculate)
+	if fresh {
+		child = nodePool.Get().(*Node) //nolint:forcetypeassert // pool always returns *Node
+		child.resetForReuse()
+		child.xpath = childXp
+		child.step = n.step
+		child.treeStyle = n.treeStyle
+		child.state = state
 	}
 
-	for reuseIdx < len(prev) && prev[reuseIdx] == nil {
-		reuseIdx++
+	child.depth = childDepth
+	if fresh || child.contentVersion != version || child.cacheGen != state.invalidateGen || child.depthWidth != depthWidth {
+		child.content = calculate(depthWidth, child.content)
+		child.contentVersion = version
+		child.cacheGen = state.invalidateGen
+		child.depthWidth = depthWidth
 	}
 
-	// Slow path: linear scan after a structural change.
-	for i := reuseIdx; i < len(prev); i++ {
-		if prev[i] != nil && prev[i].xpath == childXp {
-			free := prev[i]
-			prev[i] = nil
-			n.reuseIdx = reuseIdx
+	n.children = append(n.children, child)
 
-			return n.reuseNode(free, childDepth, version, state, depthWidth, calculate)
-		}
-	}
-
-	n.reuseIdx = reuseIdx
-
-	return n.allocateNode(childXp, childDepth, version, state, depthWidth, calculate)
+	return child
 }
 
 // Render renders this node's subtree into the shared tree render buffer and
@@ -205,31 +204,17 @@ func (n *Node) WriteRenderTo(target *buffer.LinesBuf) {
 
 	treeSty := n.treeStyle
 
-	// Stack-allocated prefix buffer; avoids per-render allocation.
-	// pfxBuf accumulates the indent prefix bytes (│, spaces) at each depth.
-	// pfxEnd tracks the end offset for each depth level.
-	var (
-		pfxBuf [maxPrefixBytes]byte
-		pfxEnd [32]int
-	)
+	var prefix renderPrefix
 
 	// Root children ("flakes") render without prefix; tree starts at their children.
 	for _, flake := range n.children {
-		writeLines(flake.content, target, nil, nil, nil, nil, 0)
-
-		for childIdx, child := range flake.children {
-			isLast := childIdx == len(flake.children)-1
-
-			childConn, childInd := treeSty.connMid, treeSty.indMid
-			if isLast {
-				childConn, childInd = treeSty.connLast, treeSty.indLast
-			}
-
-			off := pfxEnd[0]
-			copy(pfxBuf[off:], childInd)
-			pfxEnd[1] = off + len(childInd)
-			child.renderNode(target, pfxBuf[:], pfxEnd[:], 1, childConn, isLast, 0)
+		if flake.content.Len() == 0 {
+			target.EmptyLine()
+		} else {
+			target.AppendFrom(flake.content)
 		}
+
+		treeSty.renderChildren(flake.children, target, &prefix, 0, 0)
 	}
 }
 
@@ -268,28 +253,24 @@ func (n *Node) InvalidateCache() {
 	state := n.state
 	state.invalidateGen++
 
-	releaseCacheEntries(n.children)
-
-	releasePrevCacheEntries(n.prevChildren)
+	releaseCacheEntries(n.children, false)
+	releaseCacheEntries(n.prevChildren, true)
 }
 
-// releasePrevCacheEntries recursively releases cache entries from dormant
-// nodes stored in prevChildren slices.
-func releasePrevCacheEntries(prev []*Node) {
-	for _, node := range prev {
-		if node != nil {
-			releaseCacheEntry(node)
-			releaseCacheEntries(node.children)
-			releasePrevCacheEntries(node.prevChildren)
+// releaseCacheEntries follows children as active and descends into prevChildren
+// only from dormant nodes, whose slice can contain holes.
+func releaseCacheEntries(nodes []*Node, dormant bool) {
+	for _, node := range nodes {
+		if dormant && node == nil {
+			continue
 		}
-	}
-}
 
-// releaseCacheEntries recursively releases cache entries in the subtree.
-func releaseCacheEntries(children []*Node) {
-	for _, child := range children {
-		releaseCacheEntry(child)
-		releaseCacheEntries(child.children)
+		releaseCacheEntry(node)
+		releaseCacheEntries(node.children, false)
+
+		if dormant {
+			releaseCacheEntries(node.prevChildren, true)
+		}
 	}
 }
 
@@ -320,112 +301,80 @@ func (n *Node) beginFrameRecursive() {
 	}
 }
 
-// reuseNode prepares a previously-used node for its new position. Content is
-// recalculated only when version, cache generation, or depth width changed.
-func (n *Node) reuseNode(
-	free *Node,
-	childDepth int,
-	version uint64,
-	state *treeState,
-	depthWidth int,
-	calculate func(int, *buffer.LinesBuf) *buffer.LinesBuf,
-) *Node {
-	free.depth = childDepth
+func (n *Node) takePreviousChild(childXp xpath.Xpath) *Node {
+	prev := n.prevChildren
+	reuseIdx := n.reuseIdx
 
-	// Recalculate when the version, generation, or depth width changed.
-	if free.contentVersion != version || free.cacheGen != state.invalidateGen || free.depthWidth != depthWidth {
-		// Pass the old buffer so calculate can Reset and refill in place.
-		free.content = calculate(depthWidth, free.content)
-		free.contentVersion = version
-		free.cacheGen = state.invalidateGen
-		free.depthWidth = depthWidth
+	// Fast path: stable structure matches positionally in O(1).
+	if reuseIdx < len(prev) && prev[reuseIdx] != nil && prev[reuseIdx].xpath == childXp {
+		child := prev[reuseIdx]
+		prev[reuseIdx] = nil
+		n.reuseIdx = reuseIdx + 1
+
+		return child
 	}
 
-	n.children = append(n.children, free)
+	for reuseIdx < len(prev) && prev[reuseIdx] == nil {
+		reuseIdx++
+	}
 
-	return free
+	n.reuseIdx = reuseIdx
+
+	// Slow path: linear scan after a structural change.
+	for i := reuseIdx; i < len(prev); i++ {
+		if prev[i] != nil && prev[i].xpath == childXp {
+			child := prev[i]
+			prev[i] = nil
+
+			return child
+		}
+	}
+
+	return nil
 }
 
-// allocateNode creates a new node from the pool and populates it.
-func (n *Node) allocateNode(
-	childXp xpath.Xpath,
-	childDepth int,
-	version uint64,
-	state *treeState,
-	depthWidth int,
-	calculate func(int, *buffer.LinesBuf) *buffer.LinesBuf,
-) *Node {
-	node := nodePool.Get().(*Node) //nolint:forcetypeassert // pool always returns *Node
-	node.resetForReuse()
-	node.xpath = childXp
-	node.content = calculate(depthWidth, nil)
-	node.contentVersion = version
-	node.depth = childDepth
-	node.depthWidth = depthWidth
-	node.step = n.step
-	node.cacheGen = state.invalidateGen
-	node.treeStyle = n.treeStyle
-	node.state = state
+// renderChildren extends the prefix for each child and its continuation lines.
+func (s *treeStyle) renderChildren(
+	children []*Node,
+	buf *buffer.LinesBuf,
+	prefix *renderPrefix,
+	depth int,
+	prefixKey uint64,
+) {
+	off := prefix.end[depth]
 
-	n.children = append(n.children, node)
+	for idx, child := range children {
+		conn, indent := s.connMid, s.indMid
+		fullKey := prefixKey << 1
 
-	return node
+		if idx == len(children)-1 {
+			conn, indent = s.connLast, s.indLast
+			fullKey |= 1
+		}
+
+		copy(prefix.buf[off:], indent)
+		prefix.end[depth+1] = off + len(indent)
+		child.renderNode(buf, prefix, depth+1, conn, fullKey)
+	}
 }
 
 // renderNode renders this node and its subtree, applying the indent and
-// connector prefix at each level. Leaves with state go through the per-leaf
-// cache. prefixKey is the path from root as a bitmask of isLastChild flags and
-// changes whenever the node's prefix changes.
-func (n *Node) renderNode(
-	buf *buffer.LinesBuf,
-	pfxBuf []byte, pfxEnd []int,
-	depth int, conn []byte,
-	isLastChild bool,
-	prefixKey uint64,
-) {
-	pfx := pfxBuf[:pfxEnd[depth-1]]
-
+// connector prefix at each level. Leaves with state cache by content version
+// and fullKey, the path's bitmask of last-child flags.
+func (n *Node) renderNode(buf *buffer.LinesBuf, prefix *renderPrefix, depth int, conn []byte, fullKey uint64) {
 	if len(n.children) == 0 && n.state != nil {
-		fullKey := (prefixKey << 1) | btoi(isLastChild)
-		n.renderLeaf(buf, pfx, conn, pfxBuf, pfxEnd, depth, fullKey)
+		n.renderLeaf(buf, prefix, depth, conn, fullKey)
 
 		return
 	}
 
-	writeLines(n.content, buf, pfx, conn, pfxBuf, pfxEnd, depth)
-
-	if len(n.children) == 0 {
-		return
-	}
-
-	treeSty := n.treeStyle
-	childPrefixKey := (prefixKey << 1) | btoi(isLastChild)
-
-	for childIdx, child := range n.children {
-		isLast := childIdx == len(n.children)-1
-
-		childConn, childInd := treeSty.connMid, treeSty.indMid
-		if isLast {
-			childConn, childInd = treeSty.connLast, treeSty.indLast
-		}
-
-		off := pfxEnd[depth]
-		copy(pfxBuf[off:], childInd)
-		pfxEnd[depth+1] = off + len(childInd)
-		child.renderNode(buf, pfxBuf, pfxEnd, depth+1, childConn, isLast, childPrefixKey)
-	}
+	writeLines(n.content, buf, prefix, depth, conn)
+	n.treeStyle.renderChildren(n.children, buf, prefix, depth, fullKey)
 }
 
 // renderLeaf renders a leaf through its cache, keyed by contentVersion and
-// fullKey ((prefixKey << 1) | isLastChild, the full path from root). A hit
-// appends the pre-rendered content; a miss re-renders and caches it.
-func (n *Node) renderLeaf(
-	buf *buffer.LinesBuf,
-	pfx, conn []byte,
-	pfxBuf []byte, pfxEnd []int,
-	depth int,
-	fullKey uint64,
-) {
+// fullKey. A hit appends the pre-rendered content; a miss re-renders and caches it.
+func (n *Node) renderLeaf(buf *buffer.LinesBuf, prefix *renderPrefix, depth int, conn []byte, fullKey uint64) {
 	entry := n.cacheEntry
 
 	if entry != nil && entry.version == n.contentVersion && entry.fullKey == fullKey {
@@ -442,29 +391,17 @@ func (n *Node) renderLeaf(
 	}
 
 	entry.content = buffer.NewLinesBuf()
-	writeLines(n.content, entry.content, pfx, conn, pfxBuf, pfxEnd, depth)
+	writeLines(n.content, entry.content, prefix, depth, conn)
 	entry.version = n.contentVersion
 	entry.fullKey = fullKey
 	buf.AppendFrom(entry.content)
 }
 
-// writeLines writes src into buf. A nil pfx (root children) writes content
-// directly; otherwise the first line gets the indent and connector and the
-// rest get the indent only.
-func writeLines(src *buffer.LinesBuf, buf *buffer.LinesBuf, pfx, conn, pfxBuf []byte, pfxEnd []int, depth int) {
+// writeLines writes prefixed content into buf. The first line gets a connector;
+// continuation lines get only the indent.
+func writeLines(src, buf *buffer.LinesBuf, prefix *renderPrefix, depth int, conn []byte) {
 	nLines := src.Len()
-
-	if pfx == nil {
-		if nLines == 0 {
-			buf.EmptyLine()
-
-			return
-		}
-
-		buf.AppendFrom(src)
-
-		return
-	}
+	pfx := prefix.buf[:prefix.end[depth-1]]
 
 	if nLines == 0 {
 		buf.WriteLine2(pfx, conn)
@@ -475,40 +412,18 @@ func writeLines(src *buffer.LinesBuf, buf *buffer.LinesBuf, pfx, conn, pfxBuf []
 	buf.WriteLine3(pfx, conn, src.Line(0))
 
 	if nLines > 1 {
-		contPfx := pfxBuf[:pfxEnd[depth]]
+		contPfx := prefix.buf[:prefix.end[depth]]
 		for idx := 1; idx < nLines; idx++ {
 			buf.WriteLine2(contPfx, src.Line(idx))
 		}
 	}
 }
 
-// btoi converts a bool to uint64 (1 or 0). Used for prefixKey bitmask.
-func btoi(b bool) uint64 {
-	if b {
-		return 1
-	}
-
-	return 0
-}
-
 // releaseNodes recursively releases content and cache entries in the subtree.
 func releaseNodes(children []*Node) {
 	for _, child := range children {
 		releaseNodes(child.children)
-
-		if child.content != nil {
-			child.content.Release()
-			child.content = nil
-		}
-
-		if child.cacheEntry != nil {
-			if child.cacheEntry.content != nil {
-				child.cacheEntry.content.Release()
-				child.cacheEntry.content = nil
-			}
-
-			child.cacheEntry = nil
-		}
+		child.releaseContent()
 	}
 }
 
@@ -522,50 +437,26 @@ func drainNodePrevChildren(node *Node) {
 	for _, child := range node.prevChildren {
 		if child != nil {
 			drainNodePrevChildren(child)
-			releaseNodeAndPool(child)
+			child.releaseContent()
+			nodePool.Put(child)
 		}
 	}
 
 	node.prevChildren = node.prevChildren[:0]
 }
 
-// releaseNodeAndPool releases a single node's resources and returns it to the pool.
-func releaseNodeAndPool(node *Node) {
-	if node.content != nil {
-		node.content.Release()
-		node.content = nil
+func (n *Node) releaseContent() {
+	if n.content != nil {
+		n.content.Release()
+		n.content = nil
 	}
 
-	if node.cacheEntry != nil {
-		if node.cacheEntry.content != nil {
-			node.cacheEntry.content.Release()
-			node.cacheEntry.content = nil
-		}
-
-		node.cacheEntry = nil
-	}
-
-	nodePool.Put(node)
+	releaseCacheEntry(n)
 }
 
-// resetForReuse clears every per-life and per-frame field so a pooled node
-// behaves like a fresh one. Stale depth, xpath, children, versions or style
-// pointers must never leak into a new node or shift a new tree's depths; slice
-// capacity is preserved so reuse stays allocation free.
+// resetForReuse zeros a pooled node while preserving its child slice capacities.
 func (n *Node) resetForReuse() {
-	n.content = nil
-	n.cacheEntry = nil
-	n.xpath = xpath.Xpath{}
-	n.contentVersion = 0
-	n.cacheGen = 0
-	n.depth = 0
-	n.depthWidth = 0
-	n.step = 0
-	n.treeStyle = nil
-	n.state = nil
-	n.children = n.children[:0]
-	n.prevChildren = n.prevChildren[:0]
-	n.reuseIdx = 0
+	*n = Node{children: n.children[:0], prevChildren: n.prevChildren[:0]}
 }
 
 // renderOneLine renders a single-line style and returns the first line as []byte.

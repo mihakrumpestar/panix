@@ -13,9 +13,9 @@ import (
 //	\x1b[y;1H  <line content with \r stripped>  \x1b[0m\x1b[K
 //
 // Always uses explicit cursor positioning to avoid misalignment from
-// line-wrapping or cursor tracking drift. After all changed lines,
-// clears below if the frame shrank.
-func RenderLines(buf []byte, diffs []int, cur *buffer.LinesBufDiff, prevLineCount int, terminalHeight int) []byte {
+// line-wrapping or cursor tracking drift. Clears any terminal rows below the
+// frame. The previous line count is not needed.
+func RenderLines(buf []byte, diffs []int, cur *buffer.LinesBufDiff, _ int, terminalHeight int) []byte {
 	lineCount := cur.Len()
 
 	for _, lineIdx := range diffs {
@@ -38,14 +38,10 @@ func RenderLines(buf []byte, diffs []int, cur *buffer.LinesBufDiff, prevLineCoun
 		buf = append(buf, "\x1b[0m\x1b[K"...)
 	}
 
-	contentEnd := min(lineCount, terminalHeight)
-	if contentEnd < prevLineCount || contentEnd < terminalHeight {
-		clearFrom := contentEnd
-		if clearFrom < terminalHeight {
-			buf = append(buf, "\x1b["...)
-			buf = buffer.AppendInt(buf, clearFrom+1)
-			buf = append(buf, ";1H\x1b[J"...)
-		}
+	if lineCount < terminalHeight {
+		buf = append(buf, "\x1b["...)
+		buf = buffer.AppendInt(buf, lineCount+1)
+		buf = append(buf, ";1H\x1b[J"...)
 	}
 
 	return buf

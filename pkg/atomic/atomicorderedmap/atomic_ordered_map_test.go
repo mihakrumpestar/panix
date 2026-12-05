@@ -2,11 +2,22 @@ package atomicorderedmap
 
 import (
 	"encoding/json"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// orderedMapWithKeys assigns values 1, 2, ... in the supplied key order.
+func orderedMapWithKeys(keys ...string) *AtomicOrderedMap[string, int] {
+	orderedMap := New[string, int]()
+	for idx, key := range keys {
+		orderedMap.Set(key, idx+1)
+	}
+
+	return orderedMap
+}
 
 func TestNew(t *testing.T) {
 	t.Parallel()
@@ -19,25 +30,16 @@ func TestNew(t *testing.T) {
 func TestSetGetExists(t *testing.T) {
 	t.Parallel()
 
-	orderedMap := New[string, int]()
+	keys := []string{"a", "b", "c"}
+	orderedMap := orderedMapWithKeys(keys...)
 
-	orderedMap.Set("a", 1)
-	orderedMap.Set("b", 2)
-	orderedMap.Set("c", 3)
+	for idx, key := range keys {
+		val, ok := orderedMap.Get(key)
+		assert.True(t, ok, "Get(%q) ok", key)
+		assert.Equal(t, idx+1, val, "Get(%q) value", key)
+	}
 
-	val, ok := orderedMap.Get("a")
-	assert.True(t, ok, "Get(a) ok")
-	assert.Equal(t, 1, val, "Get(a) value")
-
-	val, ok = orderedMap.Get("b")
-	assert.True(t, ok, "Get(b) ok")
-	assert.Equal(t, 2, val, "Get(b) value")
-
-	val, ok = orderedMap.Get("c")
-	assert.True(t, ok, "Get(c) ok")
-	assert.Equal(t, 3, val, "Get(c) value")
-
-	_, ok = orderedMap.Get("d")
+	_, ok := orderedMap.Get("d")
 	assert.False(t, ok, "Get(d) should not be found")
 
 	assert.True(t, orderedMap.Exists("a"), "Exists(a) should be true")
@@ -59,54 +61,27 @@ func TestSetOverwrite(t *testing.T) {
 	assert.True(t, ok, "Get(a) ok")
 	assert.Equal(t, 3, val, "Get(a) value after overwrite")
 
-	assert.Len(t, orderedMap.Pairs(), 1)
-}
-
-func TestOrderPreservation(t *testing.T) {
-	t.Parallel()
-
-	orderedMap := New[string, int]()
-
-	keys := []string{"first", "second", "third", "fourth"}
-	for idx, k := range keys {
-		orderedMap.Set(k, idx+1)
-	}
-
-	pairs := orderedMap.Pairs()
-	require.Len(t, pairs, len(keys), "Pairs() length")
-
-	for idx, pair := range pairs {
-		assert.Equal(t, keys[idx], pair.Key, "Pairs()[%d].Key", idx)
-		assert.Equal(t, idx+1, pair.Value, "Pairs()[%d].Value", idx)
-	}
+	assert.Equal(t, []Pair[string, int]{{Key: "a", Value: 3}}, orderedMap.Pairs(), "Pairs() after overwrite")
 }
 
 func TestDel(t *testing.T) {
 	t.Parallel()
 
-	orderedMap := New[string, int]()
-	orderedMap.Set("a", 1)
-	orderedMap.Set("b", 2)
-	orderedMap.Set("c", 3)
-
+	orderedMap := orderedMapWithKeys("a", "b", "c")
 	orderedMap.Del("b")
 
 	assert.Equal(t, 2, orderedMap.Len(), "Len() after Del")
 	assert.False(t, orderedMap.Exists("b"), "Exists(b) after Del")
-
-	pairs := orderedMap.Pairs()
-	require.Len(t, pairs, 2, "Pairs() length")
-
-	assert.Equal(t, "a", pairs[0].Key, "Pairs()[0].Key")
-	assert.Equal(t, "c", pairs[1].Key, "Pairs()[1].Key")
+	assert.Equal(t, []Pair[string, int]{
+		{Key: "a", Value: 1},
+		{Key: "c", Value: 3},
+	}, orderedMap.Pairs(), "Pairs() after Del")
 }
 
 func TestDelNonExistent(t *testing.T) {
 	t.Parallel()
 
-	orderedMap := New[string, int]()
-	orderedMap.Set("a", 1)
-
+	orderedMap := orderedMapWithKeys("a")
 	orderedMap.Del("nonexistent")
 
 	assert.Equal(t, 1, orderedMap.Len(), "Len() after Del non-existent")
@@ -115,31 +90,20 @@ func TestDelNonExistent(t *testing.T) {
 func TestDelIndexReordering(t *testing.T) {
 	t.Parallel()
 
-	orderedMap := New[string, int]()
-	orderedMap.Set("a", 1)
-	orderedMap.Set("b", 2)
-	orderedMap.Set("c", 3)
-	orderedMap.Set("d", 4)
-
+	orderedMap := orderedMapWithKeys("a", "b", "c", "d")
 	orderedMap.Del("b")
 
-	pairs := orderedMap.Pairs()
-	require.Len(t, pairs, 3, "Pairs() length")
-
-	expected := []string{"a", "c", "d"}
-	for idx, p := range pairs {
-		assert.Equal(t, expected[idx], p.Key, "Pairs()[%d].Key", idx)
-	}
+	assert.Equal(t, []Pair[string, int]{
+		{Key: "a", Value: 1},
+		{Key: "c", Value: 3},
+		{Key: "d", Value: 4},
+	}, orderedMap.Pairs(), "Pairs() after Del shifts multiple entries")
 }
 
 func TestClear(t *testing.T) {
 	t.Parallel()
 
-	orderedMap := New[string, int]()
-	orderedMap.Set("a", 1)
-	orderedMap.Set("b", 2)
-	orderedMap.Set("c", 3)
-
+	orderedMap := orderedMapWithKeys("a", "b", "c")
 	orderedMap.Clear()
 
 	assert.Equal(t, 0, orderedMap.Len(), "Len() after Clear")
@@ -150,42 +114,35 @@ func TestClear(t *testing.T) {
 func TestPairs(t *testing.T) {
 	t.Parallel()
 
-	orderedMap := New[string, int]()
-	orderedMap.Set("a", 1)
-	orderedMap.Set("b", 2)
+	orderedMap := orderedMapWithKeys("a", "b")
+	assert.Equal(t, []Pair[string, int]{
+		{Key: "a", Value: 1},
+		{Key: "b", Value: 2},
+	}, orderedMap.Pairs(), "Pairs() for two keys")
 
-	pairs := orderedMap.Pairs()
-	require.Len(t, pairs, 2, "Pairs() length")
-
-	assert.Equal(t, Pair[string, int]{Key: "a", Value: 1}, pairs[0], "Pairs()[0]")
-	assert.Equal(t, Pair[string, int]{Key: "b", Value: 2}, pairs[1], "Pairs()[1]")
+	nonLexicographicMap := orderedMapWithKeys("first", "second", "third", "fourth")
+	assert.Equal(t, []Pair[string, int]{
+		{Key: "first", Value: 1},
+		{Key: "second", Value: 2},
+		{Key: "third", Value: 3},
+		{Key: "fourth", Value: 4},
+	}, nonLexicographicMap.Pairs(), "Pairs() should keep non-lexicographic insertion order")
 }
 
 func TestRecords(t *testing.T) {
 	t.Parallel()
 
-	orderedMap := New[string, int]()
-	orderedMap.Set("a", 1)
-	orderedMap.Set("b", 2)
-
-	records := orderedMap.Records()
-	assert.Len(t, records, 2, "Records() length")
-	assert.Equal(t, 1, records["a"], "Records()[a]")
-	assert.Equal(t, 2, records["b"], "Records()[b]")
+	orderedMap := orderedMapWithKeys("a", "b")
+	assert.Equal(t, map[string]int{"a": 1, "b": 2}, orderedMap.Records(), "Records()")
 }
 
 func TestLast(t *testing.T) {
 	t.Parallel()
 
-	orderedMap := New[string, int]()
-	orderedMap.Set("a", 1)
-	orderedMap.Set("b", 2)
-	orderedMap.Set("c", 3)
-
+	orderedMap := orderedMapWithKeys("a", "b", "c")
 	pair, ok := orderedMap.Last()
 	assert.True(t, ok, "Last() ok")
-	assert.Equal(t, "c", pair.Key, "Last().Key")
-	assert.Equal(t, 3, pair.Value, "Last().Value")
+	assert.Equal(t, Pair[string, int]{Key: "c", Value: 3}, pair, "Last() pair")
 }
 
 func TestLastEmpty(t *testing.T) {
@@ -195,41 +152,29 @@ func TestLastEmpty(t *testing.T) {
 
 	pair, ok := orderedMap.Last()
 	assert.False(t, ok, "Last() on empty map ok")
-	assert.Empty(t, pair.Key, "Last().Key on empty map")
-	assert.Equal(t, 0, pair.Value, "Last().Value on empty map")
+	assert.Equal(t, Pair[string, int]{}, pair, "Last() pair on empty map")
 }
 
 func TestDeleteFunc(t *testing.T) {
 	t.Parallel()
 
-	orderedMap := New[string, int]()
-	orderedMap.Set("a", 1)
-	orderedMap.Set("b", 2)
-	orderedMap.Set("c", 3)
-	orderedMap.Set("d", 4)
-
-	orderedMap.DeleteFunc(func(k string, v int) bool {
-		return v%2 == 0
+	orderedMap := orderedMapWithKeys("a", "b", "c", "d")
+	orderedMap.DeleteFunc(func(_ string, value int) bool {
+		return value%2 == 0
 	})
 
 	assert.Equal(t, 2, orderedMap.Len(), "Len() after DeleteFunc")
-
-	pairs := orderedMap.Pairs()
-
-	expected := []string{"a", "c"}
-	for idx, p := range pairs {
-		assert.Equal(t, expected[idx], p.Key, "Pairs()[%d].Key", idx)
-	}
+	assert.Equal(t, []Pair[string, int]{
+		{Key: "a", Value: 1},
+		{Key: "c", Value: 3},
+	}, orderedMap.Pairs(), "Pairs() after deleting even values")
 }
 
 func TestDeleteFuncAll(t *testing.T) {
 	t.Parallel()
 
-	orderedMap := New[string, int]()
-	orderedMap.Set("a", 1)
-	orderedMap.Set("b", 2)
-
-	orderedMap.DeleteFunc(func(k string, v int) bool {
+	orderedMap := orderedMapWithKeys("a", "b")
+	orderedMap.DeleteFunc(func(string, int) bool {
 		return true
 	})
 
@@ -253,36 +198,18 @@ func TestNilSafety(t *testing.T) {
 	})
 }
 
-func testMarshalUnmarshal(t *testing.T, marshalFunc func(any) ([]byte, error), unmarshalFunc func([]byte, any) error) {
-	t.Helper()
-
-	orderedMap := New[string, int]()
-	orderedMap.Set("a", 1)
-	orderedMap.Set("b", 2)
-	orderedMap.Set("c", 3)
-
-	data, err := marshalFunc(orderedMap)
-	require.NoError(t, err, "marshal error")
-
-	orderedMap2 := New[string, int]()
-
-	err = unmarshalFunc(data, orderedMap2)
-	require.NoError(t, err, "unmarshal error")
-
-	pairs1 := orderedMap.Pairs()
-	pairs2 := orderedMap2.Pairs()
-
-	require.Len(t, pairs2, len(pairs1), "unmarshaled length")
-
-	for idx := range pairs1 {
-		assert.Equal(t, pairs1[idx], pairs2[idx], "pairs[%d]", idx)
-	}
-}
-
 func TestJSONMarshalUnmarshal(t *testing.T) {
 	t.Parallel()
 
-	testMarshalUnmarshal(t, json.Marshal, json.Unmarshal)
+	orderedMap := orderedMapWithKeys("a", "b", "c")
+	data, err := json.Marshal(orderedMap)
+	require.NoError(t, err, "marshal error")
+
+	restored := New[string, int]()
+	require.NoError(t, json.Unmarshal(data, restored), "unmarshal error")
+
+	expected := orderedMap.Pairs()
+	assert.Equal(t, expected, restored.Pairs(), "unmarshaled pairs")
 }
 
 func TestJSONUnmarshalNil(t *testing.T) {

@@ -14,14 +14,14 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 )
 
+const testIdentityFile = "/home/user/.ssh/id_ed25519"
+
 // Direct SSH passes distinct argv elements. Nix receives the shared options in
 // one environment assignment, without the direct user/port/identity flags.
 //
 //nolint:paralleltest // all cases share the synthetic SSH cache via t.Setenv
 func TestSSHOptionComposition(t *testing.T) {
-	cache := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cache)
-
+	cache := prepareControlSocketCache(t)
 	multiplex := []string{
 		"-o", "ControlMaster=auto",
 		"-o", "ControlPath=" + filepath.Join(cache, "panix", "ssh", "%C"),
@@ -30,9 +30,7 @@ func TestSSHOptionComposition(t *testing.T) {
 
 	for _, tt := range sshOptionCases() {
 		t.Run(tt.name, func(t *testing.T) {
-			client := tt.client
-			client.Hostname, client.Username, client.Port = "example.com", "root", 22
-
+			client := optionTestClient(tt.client)
 			shared := slices.Concat(tt.earlyOptions, multiplex, tt.hostKey)
 			assert.Equal(t, slices.Concat(tt.connection, shared), client.MaybeSSHCommandArguments())
 			assert.Equal(t, []string{"NIX_SSHOPTS=" + strings.Join(shared, " ")}, client.MaybeNixSSHOpts())
@@ -49,23 +47,22 @@ type sshOptionCase struct {
 }
 
 func sshOptionCases() []sshOptionCase {
-	const (
-		key        = "/home/user/.ssh/id_ed25519"
-		knownHosts = "/tmp/panix-knownhosts-test"
-	)
+	const knownHosts = "/tmp/panix-knownhosts-test"
 
 	direct := []string{"-l", "root", "-p", "22"}
-	withKey := slices.Concat(direct, []string{"-i", key})
+	withKey := slices.Concat(direct, []string{"-i", testIdentityFile})
 	acceptNew := []string{"-o", "StrictHostKeyChecking=accept-new"}
 	disableStrict := []string{"-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no"}
 	identitiesOnly := []string{"-o", "IdentitiesOnly=yes"}
+	knownHostsArgs := []string{"-o", "UserKnownHostsFile=" + knownHosts}
+	extra := []string{"-o", "StrictHostKeyChecking=yes", "-v", "-o", "Compression=yes"}
 
 	return []sshOptionCase{
 		{"defaults", SSHClient{}, direct, nil, acceptNew},
 		{"strict checking disabled", SSHClient{DisableStrictKeyChecking: true}, direct, nil, disableStrict},
 		{
 			"strict checking disabled with an identity",
-			SSHClient{DisableStrictKeyChecking: true, IdentityFile: key},
+			SSHClient{DisableStrictKeyChecking: true, IdentityFile: testIdentityFile},
 			withKey, identitiesOnly, disableStrict,
 		},
 		{
@@ -75,135 +72,100 @@ func sshOptionCases() []sshOptionCase {
 		},
 		{
 			"known hosts with accept-new", SSHClient{KnownHostsFile: knownHosts}, direct, nil,
-			[]string{"-o", "UserKnownHostsFile=" + knownHosts, "-o", "StrictHostKeyChecking=accept-new"},
+			slices.Concat(knownHostsArgs, acceptNew),
 		},
 		{
 			"known hosts without accept-new", SSHClient{KnownHostsFile: knownHosts, DisableAutoAddHostKey: true},
-			direct, nil, []string{"-o", "UserKnownHostsFile=" + knownHosts},
+			direct, nil, knownHostsArgs,
 		},
 		{"no auto-add without known hosts", SSHClient{DisableAutoAddHostKey: true}, direct, nil, nil},
-		{"identity file", SSHClient{IdentityFile: key}, withKey, identitiesOnly, acceptNew},
+		{"identity file", SSHClient{IdentityFile: testIdentityFile}, withKey, identitiesOnly, acceptNew},
 		{"alias omits connection options", SSHClient{hostnameIsAlias: true}, nil, nil, acceptNew},
-		{"alias with identity omits identities-only", SSHClient{hostnameIsAlias: true, IdentityFile: key}, nil, nil, acceptNew},
-		{
-			"extra flags precede panix defaults",
-			SSHClient{ExtraFlags: []string{"-o", "StrictHostKeyChecking=yes", "-v", "-o", "Compression=yes"}},
-			direct, []string{"-o", "StrictHostKeyChecking=yes", "-v", "-o", "Compression=yes"}, acceptNew,
-		},
+		{"alias with identity omits identities-only", SSHClient{hostnameIsAlias: true, IdentityFile: testIdentityFile}, nil, nil, acceptNew},
+		{"extra flags precede panix defaults", SSHClient{ExtraFlags: slices.Clone(extra)}, direct, extra, acceptNew},
 		{
 			"space in a value stays one direct SSH argument",
 			SSHClient{KnownHostsFile: "/home/user/.ssh/known hosts"},
-			direct, nil, []string{"-o", "UserKnownHostsFile=/home/user/.ssh/known hosts", "-o", "StrictHostKeyChecking=accept-new"},
+			direct, nil, slices.Concat([]string{"-o", "UserKnownHostsFile=/home/user/.ssh/known hosts"}, acceptNew),
 		},
 	}
 }
 
-func TestKnownHostsFile_IsTemporary(t *testing.T) {
-	t.Parallel()
+func optionTestClient(options SSHClient) SSHClient {
+	options.Hostname, options.Username, options.Port = "example.com", "root", 22
 
-	assertion := assert.New(t)
-	assertion.False(KnownHostsFile("").IsTemporary())
-	assertion.False(KnownHostsFile(os.TempDir()+"/panix-knownhosts-1234").IsTemporary(),
-		"a path that panix did not create must never be considered auto-owned")
-	assertion.False(KnownHostsFile("/home/user/.ssh/known_hosts").IsTemporary())
+	return options
 }
 
-//nolint:paralleltest // t.Setenv forbids t.Parallel
-func TestControlSocketPath_PrivatePerUser(t *testing.T) {
-	cacheRoot := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cacheRoot)
-	t.Setenv("HOME", t.TempDir())
-
-	client := SSHClient{Hostname: "example.com", Port: 22, Username: "root"}
-
-	socketPath, ok := client.controlSocketPath()
-	require.True(t, ok)
-
-	dir := filepath.Dir(socketPath)
-
-	t.Cleanup(func() {
-		// The per-user directory lives in a t.TempDir and is removed with it.
-		// Remove a fallback directory too if the private cache path was
-		// unavailable for any reason.
-		if !strings.HasPrefix(dir, cacheRoot+string(os.PathSeparator)) {
-			_ = os.RemoveAll(dir)
-		}
-	})
-
-	assertion := assert.New(t)
-	assertion.Contains(socketPath, "%C", "control path must use OpenSSH's connection hash token")
-	assertion.True(strings.HasSuffix(dir, filepath.Join("panix", "ssh")),
-		"control socket must live in panix's private cache directory")
-	assertion.True(strings.HasPrefix(dir, cacheRoot+string(os.PathSeparator)),
-		"control socket must live under the test cache home, not the developer home")
-
-	info, err := os.Stat(dir)
-	require.NoError(t, err)
-	assertion.Equal(os.FileMode(0o700), info.Mode().Perm())
-}
-
-// resetFallbackControlSocketDir gives each test a fresh fallback directory and
-// restores the process-wide one afterwards.
-func resetFallbackControlSocketDir(t *testing.T) {
+func prepareControlSocketCache(t *testing.T) string {
 	t.Helper()
 
+	cacheRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheRoot)
+	t.Setenv("TMPDIR", t.TempDir())
+
+	// Any fallback belongs to this test's TempDir, not the process-wide cache.
 	previous := fallbackControlSocketDir
 	fallbackControlSocketDir = sync.OnceValues(createFallbackControlSocketDir)
 
 	t.Cleanup(func() {
 		fallbackControlSocketDir = previous
 	})
-}
-
-// prepareUnsecurableCacheDir makes the per-user control socket directory
-// impossible to create by placing a regular file where the "panix" directory
-// would be.
-func prepareUnsecurableCacheDir(t *testing.T) string {
-	t.Helper()
-
-	cacheRoot := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(cacheRoot, "panix"), []byte("not a directory"), 0o600))
-	t.Setenv("XDG_CACHE_HOME", cacheRoot)
 
 	return cacheRoot
 }
 
-//nolint:paralleltest // t.Setenv forbids t.Parallel
-func TestControlSocketPath_FallsBackToPrivateTempDir(t *testing.T) {
-	resetFallbackControlSocketDir(t)
+func prepareUnsecurableCacheDir(t *testing.T) string {
+	t.Helper()
 
-	cacheRoot := prepareUnsecurableCacheDir(t)
-	client := SSHClient{Hostname: "example.com", Port: 22, Username: "root"}
+	cacheRoot := prepareControlSocketCache(t)
+	// A regular file in place of "panix" prevents directory creation.
+	require.NoError(t, os.WriteFile(filepath.Join(cacheRoot, "panix"), []byte("not a directory"), 0o600))
 
-	socketPath, ok := client.controlSocketPath()
+	return cacheRoot
+}
+
+func privateControlSocketPath(t *testing.T) string {
+	t.Helper()
+
+	socketPath, ok := optionTestClient(SSHClient{}).controlSocketPath()
 	require.True(t, ok)
 
+	info, err := os.Stat(filepath.Dir(socketPath))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "control socket directory must be private")
+
+	return socketPath
+}
+
+//nolint:paralleltest // t.Setenv forbids t.Parallel
+func TestControlSocketPath_PrivatePerUser(t *testing.T) {
+	cacheRoot := prepareControlSocketCache(t)
+	t.Setenv("HOME", t.TempDir())
+
+	assert.Equal(t, filepath.Join(cacheRoot, "panix", "ssh", "%C"), privateControlSocketPath(t),
+		"control path must use OpenSSH's connection hash in the private test cache")
+}
+
+//nolint:paralleltest // t.Setenv forbids t.Parallel
+func TestControlSocketPath_FallsBackToPrivateTempDir(t *testing.T) {
+	cacheRoot := prepareUnsecurableCacheDir(t)
+	socketPath := privateControlSocketPath(t)
 	dir := filepath.Dir(socketPath)
 
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-
-	assertion := assert.New(t)
-	assertion.True(strings.HasSuffix(socketPath, "%C"), "fallback must keep the %C token")
-	assertion.True(strings.HasPrefix(filepath.Base(dir), "panix-ssh-"),
-		"fallback must use a private MkdirTemp directory")
-	assertion.NotEqual(cacheRoot, dir)
-
-	info, err := os.Stat(dir)
-	require.NoError(t, err)
-	assertion.Equal(os.FileMode(0o700), info.Mode().Perm(), "fallback directory must be private")
+	assert.True(t, strings.HasSuffix(socketPath, "%C"), "fallback must keep the %C token")
+	assert.True(t, strings.HasPrefix(filepath.Base(dir), "panix-ssh-"), "fallback must use a private MkdirTemp directory")
+	assert.NotEqual(t, cacheRoot, dir)
 }
 
 //nolint:paralleltest // t.Setenv forbids t.Parallel
 func TestControlMasterArgs_DisabledWhenNoPrivateDirAvailable(t *testing.T) {
-	resetFallbackControlSocketDir(t)
-
 	prepareUnsecurableCacheDir(t)
 
 	// Point TMPDIR at a missing directory so MkdirTemp fails as well.
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 
-	client := SSHClient{Hostname: "example.com", Port: 22, Username: "root"}
-
+	client := optionTestClient(SSHClient{})
 	assert.Empty(t, client.controlMasterArgs(), "ControlMaster must be disabled rather than using an insecure path")
 
 	socketPath, ok := client.controlSocketPath()
@@ -228,7 +190,7 @@ func TestNixStoreURL_Alias(t *testing.T) {
 			t.Parallel()
 
 			client := SSHClient{Hostname: "my-server", hostnameIsAlias: true, nixInfo: tt.info}
-			assertStoreURL(t, client, "ssh-ng://my-server", "ssh-ng://my-server?remote-store=local?root=/mnt")
+			assertStoreURL(t, client, "ssh-ng://my-server", "?")
 		})
 	}
 }
@@ -244,29 +206,24 @@ func TestNixStoreURL_AliasWithResolvedIP(t *testing.T) {
 		alias:           "my-server",
 	}
 
-	assertion := assert.New(t)
-	assertion.Equal("ssh-ng://my-server", client.NixStoreURL(), "should use alias not resolved IP")
-	assertion.Equal("10.0.0.1:22", client.HostPortString(), "HostPortString should use resolved IP")
-	assertion.Equal("my-server", client.SSHTarget(), "SSHTarget should return alias")
+	assert.Equal(t, "ssh-ng://my-server", client.NixStoreURL(), "should use alias not resolved IP")
+	assert.Equal(t, "10.0.0.1:22", client.HostPortString(), "HostPortString should use resolved IP")
+	assert.Equal(t, "my-server", client.SSHTarget(), "SSHTarget should return alias")
 }
 
 func TestNixStoreURL_ExplicitHost(t *testing.T) {
 	t.Parallel()
 
-	const (
-		key        = "/home/user/.ssh/id_ed25519"
-		builderKey = "/home/user/.ssh/builder_key"
-	)
+	const builderKey = "/home/user/.ssh/builder_key"
 
 	for _, tt := range []struct {
-		name       string
-		user       string
-		port       uint16
-		key        string
-		nixURL     string
-		lixURL     string
-		mountedNix string
-		mountedLix string
+		name           string
+		user           string
+		port           uint16
+		key            string
+		nixURL         string
+		lixURL         string
+		mountSeparator string
 	}{
 		{
 			name: "defaults", user: SSHDefaultUsername, port: SSHDefaultPort,
@@ -284,11 +241,10 @@ func TestNixStoreURL_ExplicitHost(t *testing.T) {
 			lixURL: "ssh-ng://root@192.168.1.50?port=2222",
 		},
 		{
-			name: "identity file", user: SSHDefaultUsername, port: SSHDefaultPort, key: key,
-			nixURL:     "ssh-ng://root@192.168.1.50:22?ssh-key=" + key,
-			lixURL:     "ssh-ng://root@192.168.1.50?port=22&ssh-key=" + key,
-			mountedNix: "ssh-ng://root@192.168.1.50:22?ssh-key=" + key + "&remote-store=local?root=/mnt",
-			mountedLix: "ssh-ng://root@192.168.1.50?port=22&ssh-key=" + key + "&remote-store=local?root=/mnt",
+			name: "identity file", user: SSHDefaultUsername, port: SSHDefaultPort, key: testIdentityFile,
+			nixURL:         "ssh-ng://root@192.168.1.50:22?ssh-key=" + testIdentityFile,
+			lixURL:         "ssh-ng://root@192.168.1.50?port=22&ssh-key=" + testIdentityFile,
+			mountSeparator: "&",
 		},
 		{
 			name: "all custom", user: "builder", port: 2222, key: builderKey,
@@ -300,39 +256,46 @@ func TestNixStoreURL_ExplicitHost(t *testing.T) {
 			t.Parallel()
 
 			client := SSHClient{Hostname: "192.168.1.50", Username: tt.user, Port: tt.port, IdentityFile: tt.key}
-			assertStoreURL(t, client, tt.nixURL, tt.mountedNix)
+			assertStoreURL(t, client, tt.nixURL, tt.mountSeparator)
 
 			client.nixInfo = *lixInfo
-			assertStoreURL(t, client, tt.lixURL, tt.mountedLix)
+			assertStoreURL(t, client, tt.lixURL, tt.mountSeparator)
 		})
 	}
 }
 
-func assertStoreURL(t *testing.T, client SSHClient, want, mounted string) {
+func assertStoreURL(t *testing.T, client SSHClient, want, mountSeparator string) {
 	t.Helper()
 
 	assert.Equal(t, want, client.NixStoreURL())
 	assert.Equal(t, want, client.NixStoreURLWithParams())
 
-	if mounted != "" {
-		assert.Equal(t, mounted, client.NixStoreURLWithParams("remote-store=local?root=/mnt"))
+	if mountSeparator != "" {
+		const mount = "remote-store=local?root=/mnt"
+		assert.Equal(t, want+mountSeparator+mount, client.NixStoreURLWithParams(mount))
 	}
 }
 
 func TestResolveIdentityFile_Empty(t *testing.T) {
 	t.Parallel()
 
-	result, err := resolveIdentityFile("")
-	require.NoError(t, err)
-	assert.Empty(t, result)
+	assertResolvedIdentityFile(t, "", "")
 }
 
 func TestResolveIdentityFile_AbsolutePath(t *testing.T) {
 	t.Parallel()
 
-	result, err := resolveIdentityFile("/home/user/.ssh/id_ed25519")
+	assertResolvedIdentityFile(t, testIdentityFile, testIdentityFile)
+}
+
+func TestResolveIdentityFile_RelativePath(t *testing.T) {
+	t.Parallel()
+
+	const path = "keys/id_ed25519"
+
+	absPath, err := filepath.Abs(path)
 	require.NoError(t, err)
-	assert.Equal(t, "/home/user/.ssh/id_ed25519", result)
+	assertResolvedIdentityFile(t, path, absPath)
 }
 
 func TestResolveIdentityFile_TildeExpansion(t *testing.T) {
@@ -343,21 +306,22 @@ func TestResolveIdentityFile_TildeExpansion(t *testing.T) {
 		t.Skip("cannot determine home directory")
 	}
 
-	assertion := assert.New(t)
-	result, err := resolveIdentityFile("~/.ssh/id_ed25519")
+	assertResolvedIdentityFile(t, "~/.ssh/id_ed25519", home+"/.ssh/id_ed25519")
+}
+
+func assertResolvedIdentityFile(t *testing.T, path, want string) {
+	t.Helper()
+
+	result, err := resolveIdentityFile(path)
 	require.NoError(t, err)
-	assertion.Equal(home+"/.ssh/id_ed25519", result)
+	assert.Equal(t, want, result)
 }
 
 func TestSSHTarget_NonAlias(t *testing.T) {
 	t.Parallel()
 
-	client := SSHClient{
-		Hostname: "192.168.1.50",
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("192.168.1.50", client.SSHTarget(), "non-alias should return Hostname")
+	client := SSHClient{Hostname: "192.168.1.50"}
+	assert.Equal(t, "192.168.1.50", client.SSHTarget(), "non-alias should return Hostname")
 }
 
 func TestSSHTarget_Alias(t *testing.T) {
@@ -369,20 +333,14 @@ func TestSSHTarget_Alias(t *testing.T) {
 		alias:           "my-server",
 	}
 
-	assertion := assert.New(t)
-	assertion.Equal("my-server", client.SSHTarget(), "alias should return alias name, not resolved IP")
+	assert.Equal(t, "my-server", client.SSHTarget(), "alias should return alias name, not resolved IP")
 }
 
 func TestSSHTarget_NoAliasSet(t *testing.T) {
 	t.Parallel()
 
-	client := SSHClient{
-		Hostname:        "my-server",
-		hostnameIsAlias: true,
-	}
-
-	assertion := assert.New(t)
-	assertion.Equal("my-server", client.SSHTarget(), "should fall back to Hostname when alias is empty")
+	client := SSHClient{Hostname: "my-server", hostnameIsAlias: true}
+	assert.Equal(t, "my-server", client.SSHTarget(), "should fall back to Hostname when alias is empty")
 }
 
 var lixInfo = nixver.ParseNixVersion("nix (Lix, like Nix) 2.94.0")

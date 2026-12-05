@@ -68,16 +68,19 @@ func TestLineOffsetDefault(t *testing.T) {
 	assert.Zero(t, buf.LineOffset(), "new LinesBuf should have lineOffset 0")
 }
 
-func TestLineOffsetCopyFrom(t *testing.T) {
+func TestCopyFromLineOffset(t *testing.T) {
 	t.Parallel()
 
 	src := fixtureLines(t, "data")
 	src.lineOffset = 42
 
-	dst := fixtureLines(t)
-	dst.CopyFrom(src)
-
-	assert.Equal(t, uint64(42), dst.LineOffset(), "CopyFrom should carry lineOffset")
+	for _, dst := range []interface {
+		CopyFrom(src *LinesBuf)
+		LineOffset() uint64
+	}{fixtureLines(t), versionedFixture(t, 0)} {
+		dst.CopyFrom(src)
+		assert.Equal(t, uint64(42), dst.LineOffset(), "%T CopyFrom should carry lineOffset", dst)
+	}
 }
 
 func TestLineOffsetReset(t *testing.T) {

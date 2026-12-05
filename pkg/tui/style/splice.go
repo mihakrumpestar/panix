@@ -16,7 +16,6 @@ func SpliceCells(line []byte, start, end int, replacement []byte) []byte {
 	scan := scanSpliceCells(line, start, end)
 	replacement = fitCells(replacement, end-start)
 
-	tailEmpty := len(scan.tail) == 0 && scan.tailPad == 0
 	// Splice separators only matter on styled input; plain rows stay plain.
 	styled := len(scan.replay) > 0 || hasEscape(replacement)
 
@@ -30,18 +29,13 @@ func SpliceCells(line []byte, start, end int, replacement []byte) []byte {
 
 	out = append(out, replacement...)
 
-	if tailEmpty {
-		// Re-emitting the state keeps the row's end style identical to line's.
-		if styled {
-			out = append(out, ansiReset...)
-			out = append(out, scan.replay...)
-		}
-	} else {
-		if styled {
-			out = append(out, ansiReset...)
-			out = append(out, scan.replay...)
-		}
+	// Replay even without a tail so the row's ending style is preserved.
+	if styled {
+		out = append(out, ansiReset...)
+		out = append(out, scan.replay...)
+	}
 
+	if len(scan.tail) != 0 || scan.tailPad != 0 {
 		out = append(out, PaddingBytes(scan.tailPad)...)
 		out = append(out, scan.tail...)
 	}
@@ -83,7 +77,7 @@ func scanSpliceCells(line []byte, start, end int) spliceScan {
 			continue
 		}
 
-		size, width, _ := scanGlyph(line, pos)
+		size, width := scanGlyph(line, pos)
 		next := pos + size
 
 		pos, cell = scanSpliceSegment(&scan, line, pos, next, cell, width, start, end)

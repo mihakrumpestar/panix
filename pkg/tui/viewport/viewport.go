@@ -21,7 +21,7 @@ var spaces = bytes.Repeat([]byte(" "), maxSpacesLen)
 // Viewport renders scrollable, optionally bordered content with a scrollbar.
 type Viewport struct {
 	linesBuf         *buffer.LinesBuf // owned content, pre-wrapped for main viewports
-	linesLen         int              // cached line count
+	linesLen         int              // adopted count; main may refill its input before the next adoption
 	lineWidths       []int
 	width            int
 	height           int
@@ -34,36 +34,31 @@ type Viewport struct {
 	maxHeight        int
 	thumbChar        string
 	trackChar        string
-	thumbStyle       style.Style
-	trackStyle       style.Style
 	borderStyle      style.Style
 	borderGlyphs     style.Border
 
 	// Pre-computed scrollbar cell bytes (built once in WithScrollbar).
 	thumbCell []byte
 	trackCell []byte
-	emptyCell []byte
 
 	// Cached horizontal border bytes. Invalidated when contentW, showBar or
 	// the border glyphs change. Avoids per-frame RenderLine allocations.
 	horizBorderCache    []byte
-	horizBorderCacheKey int // contentW*2 + showBarInt
+	horizBorderCacheKey int // innerWidth*2 + showBarInt
 
-	// Pre-computed border bytes (built once in WithBorder / SetBorderStyle /
-	// setBorderGlyphs).
-	borderLeft  []byte
-	borderRight []byte
-	borderTopL  []byte
-	borderTopR  []byte
-	borderBotL  []byte
-	borderBotR  []byte
+	// Pre-computed border bytes. Both sides use the same vertical glyph.
+	borderSide []byte
+	borderTopL []byte
+	borderTopR []byte
+	borderBotL []byte
+	borderBotR []byte
 
 	// All padded lines stored back to back.
 	paddedBuf       []byte
 	lineOffsets     []int // byte offset of each line start; len = linesLen+1
 	paddedBufCW     int   // contentW paddedBuf was built for; -1 = invalid
 	paddedLineCount int   // how many lines are in paddedBuf; for incremental builds
-	contentChanged  bool  // cleared by ensurePaddedCache
+	contentChanged  bool  // padding refresh pending, including the main snapshot
 
 	// Previous-frame snapshot for diff-based incremental rebuild (main viewport).
 	prevPaddedBuf   []byte
@@ -71,13 +66,8 @@ type Viewport struct {
 	prevContent     buffer.LinesBuf
 	prevLineWidths  []int
 
-	// wrappedContentW tracks the width used to wrap non-main content.
-	// tryPreservePrefix uses it to detect a rewrap.
+	// wrappedContentW tracks the wrap width for non-main prefix reuse.
 	wrappedContentW int
-
-	// prevLineOffset tracks lineOffset of the last adopted LinesBuf.
-	// When it changes, content was trimmed from the front.
-	prevLineOffset uint64
 
 	cacheValid   bool
 	cachedOutput *buffer.LinesBuf
@@ -122,7 +112,8 @@ func WithScrollbarReserve() Option {
 func WithBorder(borderColor style.Color) Option {
 	return func(m *Viewport) {
 		m.bordered = true
-		m.setBorderStyle(borderColor)
+		m.borderStyle = style.NewStyle().Foreground(borderColor)
+		m.rebuildBorder()
 	}
 }
 
@@ -130,7 +121,8 @@ func WithBorder(borderColor style.Color) Option {
 // the rounded preset. Construction only: ApplyTheme is the theme entry point.
 func WithBorderGlyphs(glyphs style.Border) Option {
 	return func(m *Viewport) {
-		m.setBorderGlyphs(glyphs)
+		m.borderGlyphs = glyphs
+		m.rebuildBorder()
 	}
 }
 
@@ -154,30 +146,18 @@ func New(opts ...Option) Viewport {
 	return model
 }
 
-//nolint:funcorder
-func (m *Viewport) buildBorderStrings() {
-	m.borderLeft = m.borderStyle.RenderLine(m.borderGlyphs.Vertical)
-	m.borderRight = m.borderStyle.RenderLine(m.borderGlyphs.Vertical)
-	m.borderTopL = m.borderStyle.RenderLine(m.borderGlyphs.TopLeft)
-	m.borderTopR = m.borderStyle.RenderLine(m.borderGlyphs.TopRight)
-	m.borderBotL = m.borderStyle.RenderLine(m.borderGlyphs.BottomLeft)
-	m.borderBotR = m.borderStyle.RenderLine(m.borderGlyphs.BottomRight)
-}
-
 func (m *Viewport) SetWidth(w int) {
 	if w != m.width {
 		m.width = w
-		m.cacheValid = false
 		m.paddedBufCW = -1
-		m.contentChanged = true
+		m.invalidatePadding()
 	}
 }
 
 func (m *Viewport) SetHeight(h int) {
 	if h != m.height {
 		m.height = h
-		m.cacheValid = false
-		m.contentChanged = true
+		m.invalidatePadding()
 	}
 }
 
@@ -185,40 +165,26 @@ func (m *Viewport) SetHeight(h int) {
 // scrollbar bytes, invalidating the render cache. It is the single public theme
 // entry point; parts the viewport was not constructed with are no-ops.
 func (m *Viewport) ApplyTheme(borderColor, thumbColor, trackColor style.Color, border style.Border) {
-	m.setBorderGlyphs(border)
-
+	m.borderGlyphs = border
 	if m.bordered {
-		m.setBorderStyle(borderColor)
+		m.borderStyle = style.NewStyle().Foreground(borderColor)
 	}
+
+	m.rebuildBorder()
 
 	if m.scrollbar {
 		m.setScrollbarColors(thumbColor, trackColor)
 	}
-
-	m.cacheValid = false
 }
 
 func (m *Viewport) SetBorderStyle(borderColor style.Color) {
-	if bytes.Equal(m.borderStyle.RenderLine(nil), style.NewStyle().Foreground(borderColor).RenderLine(nil)) {
+	borderStyle := style.NewStyle().Foreground(borderColor)
+	if bytes.Equal(m.borderStyle.RenderLine(nil), borderStyle.RenderLine(nil)) {
 		return
 	}
 
-	m.setBorderStyle(borderColor)
-}
-
-// setBorderGlyphs replaces the border glyphs, rebuilds every derived border byte
-// and re-caches the horizontal fill. Unexported: ApplyTheme is the public entry.
-//
-//nolint:funcorder // grouped with the ApplyTheme/SetBorderStyle entry points
-func (m *Viewport) setBorderGlyphs(glyphs style.Border) {
-	m.borderGlyphs = glyphs
-
-	if m.bordered {
-		m.buildBorderStrings()
-	}
-
-	m.horizBorderCacheKey = -1
-	m.cacheValid = false
+	m.borderStyle = borderStyle
+	m.rebuildBorder()
 }
 
 func (m *Viewport) HasScrollbar() bool {
@@ -268,10 +234,7 @@ func (m *Viewport) MaxLineWidth() int {
 
 // ViewLine returns the visible line at the given index within the current view.
 func (m *Viewport) ViewLine(idx int) []byte {
-	contentH := m.height
-	if m.bordered {
-		contentH -= borderOverhead
-	}
+	contentH := m.contentHeight()
 
 	start := m.yOffset
 	if start >= m.linesLen {
@@ -295,82 +258,20 @@ func (m *Viewport) ViewLine(idx int) []byte {
 // viewports wrap into their own buffer; the caller retains ownership.
 func (m *Viewport) SetContentBuf(content *buffer.LinesBuf) error {
 	if m.main {
-		m.setLinesBuf(content)
+		m.adoptLinesBuf(content, false)
 
 		return nil
 	}
 
-	contentW := m.width
-	if m.bordered {
-		contentW -= borderOverhead
-	}
-
-	scrollbarActive := m.scrollbar && (m.scrollbarReserve || m.linesLen > m.contentHeight())
-	if scrollbarActive {
-		contentW -= scrollbarColWidth
-	}
-
-	contentW = max(1, contentW)
-
-	oldWrappedW := m.wrappedContentW
-	m.wrappedContentW = contentW
-
-	// Pre-size wrapBuf from content size to avoid incremental growth.
-	wrapBuf := buffer.NewLinesBuf(m.contentByteEstimate(content))
-	style.WrapBuf(wrapBuf, content, contentW, "")
-	m.adoptLinesBuf(wrapBuf, oldWrappedW)
+	contentW := max(1, m.ContentWidth())
+	m.wrapAndAdopt(content, contentW)
 
 	if m.scrollbar && !m.scrollbarReserve && m.linesLen > m.contentHeight() {
-		scrollbarW := max(1, contentW-scrollbarColWidth)
-
-		oldWrappedW = m.wrappedContentW
-		m.wrappedContentW = scrollbarW
-
-		wrapBuf2 := buffer.NewLinesBuf(m.contentByteEstimate(content))
-		style.WrapBuf(wrapBuf2, content, scrollbarW, "")
-		m.adoptLinesBuf(wrapBuf2, oldWrappedW)
+		// The second pass narrows the first pass's width, not the padded width.
+		m.wrapAndAdopt(content, max(1, contentW-scrollbarColWidth))
 	}
 
 	return nil
-}
-
-// ensureLineWidths lazily allocates and initializes the width cache.
-// Uncached entries are represented by -1. Reuses existing capacity when possible.
-//
-//nolint:funcorder
-func (m *Viewport) ensureLineWidths() {
-	if m.lineWidths != nil {
-		return
-	}
-
-	if cap(m.lineWidths) >= m.linesLen {
-		m.lineWidths = m.lineWidths[:m.linesLen]
-	} else {
-		m.lineWidths = make([]int, m.linesLen)
-	}
-
-	for i := range m.lineWidths {
-		m.lineWidths[i] = -1
-	}
-}
-
-// invalidateLineWidths marks all cached widths as invalid while reusing
-// the existing slice capacity when possible.
-//
-//nolint:funcorder
-func (m *Viewport) invalidateLineWidths() {
-	if m.lineWidths == nil {
-		return
-	}
-
-	if cap(m.lineWidths) >= m.linesLen {
-		m.lineWidths = m.lineWidths[:m.linesLen]
-		for i := range m.lineWidths {
-			m.lineWidths[i] = -1
-		}
-	} else {
-		m.lineWidths = nil
-	}
 }
 
 // SyncBuf updates content and dimensions. A positive height is fixed; zero
@@ -378,7 +279,7 @@ func (m *Viewport) invalidateLineWidths() {
 // and follows the bottom in a non-main viewport already there. Input ownership
 // follows SetContentBuf.
 func (m *Viewport) SyncBuf(content *buffer.LinesBuf, width, height int) error {
-	wasAtBottom := m.ScrollPercent() == 1 && !m.main
+	wasAtBottom := !m.main && m.ScrollPercent() == 1
 	yOffset := m.yOffset
 
 	m.SetWidth(width)
@@ -398,7 +299,7 @@ func (m *Viewport) SyncBuf(content *buffer.LinesBuf, width, height int) error {
 	if wasAtBottom {
 		m.GotoBottom()
 	} else {
-		m.SetYOffset(min(yOffset, max(0, m.linesLen-m.contentHeight())))
+		m.SetYOffset(yOffset)
 	}
 
 	return nil
@@ -417,12 +318,9 @@ func (m *Viewport) Width() int {
 }
 
 func (m *Viewport) ContentWidth() int {
-	contentWidth := m.width
-	if m.bordered {
-		contentWidth -= borderOverhead
-	}
+	contentWidth := m.innerWidth()
 
-	if m.scrollbar && (m.scrollbarReserve || m.linesLen > m.contentHeight()) {
+	if m.showsScrollbar(m.contentHeight()) {
 		contentWidth -= scrollbarColWidth
 	}
 
@@ -430,12 +328,12 @@ func (m *Viewport) ContentWidth() int {
 }
 
 func (m *Viewport) ScrollPercent() float64 {
-	ch := m.contentHeight()
-	if ch >= m.linesLen || m.linesLen == 0 {
+	maxOffset := m.maxYOffset()
+	if maxOffset == 0 {
 		return 1
 	}
 
-	return float64(m.yOffset) / float64(m.linesLen-ch)
+	return float64(m.yOffset) / float64(maxOffset)
 }
 
 func (m *Viewport) IsBordered() bool {
@@ -455,22 +353,11 @@ func (m *Viewport) YOffset() int {
 }
 
 func (m *Viewport) SetYOffset(offset int) {
-	maxOffset := max(m.linesLen-m.contentHeight(), 0)
-	newY := max(0, min(offset, maxOffset))
-
-	if newY != m.yOffset {
-		m.yOffset = newY
-		m.cacheValid = false
-	}
+	m.setYOffset(max(0, min(offset, m.maxYOffset())))
 }
 
 func (m *Viewport) GotoBottom() {
-	offset := max(m.linesLen-m.contentHeight(), 0)
-
-	if m.yOffset != offset {
-		m.yOffset = offset
-		m.cacheValid = false
-	}
+	m.setYOffset(m.maxYOffset())
 }
 
 func (m *Viewport) ScrollDown(n int) {
@@ -536,41 +423,24 @@ func (m *Viewport) Render() *buffer.LinesBuf {
 	return m.cachedOutput
 }
 
-func (m *Viewport) contentDimensions() (int, int) {
-	height, width := m.height, m.width
-
-	if m.bordered {
-		height -= borderOverhead
-		width -= borderOverhead
-	}
-
-	return height, width
+func (m *Viewport) innerWidth() int {
+	return m.width - m.borderPadding()
 }
 
-func (m *Viewport) renderEmpty(buf *buffer.LinesBuf, contentW, contentH int) {
-	if !m.main {
-		return
-	}
-
-	showBar := m.scrollbar && m.scrollbarReserve
-	if showBar {
-		contentW -= scrollbarColWidth
-	}
-
-	m.renderRows(buf, 0, 0, contentW, contentH, showBar, 0, 0, false)
+func (m *Viewport) showsScrollbar(contentH int) bool {
+	return m.scrollbar && (m.scrollbarReserve || m.linesLen > contentH)
 }
 
 func (m *Viewport) scrollbarInfo(contentH int) (bool, int, int, bool) {
-	showBar := m.scrollbar && (m.linesLen > contentH || m.scrollbarReserve)
+	showBar := m.showsScrollbar(contentH)
 
-	if !showBar || m.linesLen <= contentH {
+	maxScroll := m.linesLen - contentH
+	if !showBar || maxScroll <= 0 {
 		return showBar, 0, 0, false
 	}
 
 	thumb := max(1, contentH*contentH/m.linesLen)
-	maxScroll := max(1, m.linesLen-contentH)
-	yOff := m.yOffset
-	thumbPos := (contentH - thumb) * yOff / maxScroll
+	thumbPos := (contentH - thumb) * m.yOffset / maxScroll
 
 	return true, thumbPos, thumbPos + thumb, true
 }
@@ -578,24 +448,26 @@ func (m *Viewport) scrollbarInfo(contentH int) (bool, int, int, bool) {
 func (m *Viewport) renderViewInto(buf *buffer.LinesBuf) {
 	m.ensureLineWidths()
 
-	contentH, contentW := m.contentDimensions()
-
-	if contentH <= 0 || contentW <= 0 {
+	contentH, contentW := m.contentHeight(), m.innerWidth()
+	if contentH == 0 || contentW <= 0 {
 		return
 	}
+
+	start, end := 0, 0
 
 	if m.linesLen == 0 {
-		m.renderEmpty(buf, contentW, contentH)
+		if !m.main {
+			return
+		}
+	} else {
+		if m.yOffset >= m.linesLen {
+			m.setYOffset(0)
+		}
 
-		return
+		start = m.yOffset
+		end = min(start+contentH, m.linesLen)
 	}
 
-	if m.yOffset >= m.linesLen {
-		m.yOffset = 0
-	}
-
-	start := m.yOffset
-	end := min(start+contentH, m.linesLen)
 	showBar, thumbPos, thumbEnd, hasBar := m.scrollbarInfo(contentH)
 
 	if showBar {
@@ -670,7 +542,7 @@ func (m *Viewport) tryBulkCopyLine(idx int) bool {
 	m.paddedBuf = append(m.paddedBuf, m.prevPaddedBuf[m.prevLineOffsets[idx]:m.prevLineOffsets[idx+1]]...)
 
 	// Carry over cached width from previous frame for unchanged lines.
-	if m.prevLineWidths != nil && idx < len(m.prevLineWidths) && m.prevLineWidths[idx] >= 0 {
+	if idx < len(m.prevLineWidths) && m.prevLineWidths[idx] >= 0 {
 		m.lineWidths[idx] = m.prevLineWidths[idx]
 	}
 
@@ -695,15 +567,20 @@ func (m *Viewport) padNewLine(idx int, contentW int) {
 	}
 }
 
+func (m *Viewport) invalidatePadding() {
+	m.InvalidateCache()
+	m.contentChanged = true
+}
+
 // ensurePaddedCache builds or extends the padded lines for contentW.
 func (m *Viewport) ensurePaddedCache(contentW int) {
-	if !m.contentChanged && m.paddedBufCW == contentW && len(m.lineOffsets) == m.linesLen+1 {
+	// Empty views render fill rows without replacing the prior content snapshot.
+	if m.linesLen == 0 || (!m.contentChanged && m.paddedBufCW == contentW) {
 		return
 	}
 
 	if m.paddedBufCW != contentW {
-		m.paddedLineCount = 0
-		m.paddedBuf = m.paddedBuf[:0]
+		m.truncatePadding(0)
 	}
 
 	m.ensureBufSizes(contentW)
@@ -712,7 +589,6 @@ func (m *Viewport) ensurePaddedCache(contentW int) {
 	m.contentChanged = false
 
 	if m.main {
-		m.prevContent.Reset()
 		m.prevContent.CopyFrom(m.linesBuf)
 	}
 }
@@ -722,7 +598,7 @@ func (m *Viewport) scrollbarCell(showBar, hasBar, inThumb bool) []byte {
 	case !showBar:
 		return nil
 	case !hasBar:
-		return m.emptyCell
+		return spaces[:scrollbarColWidth]
 	case inThumb:
 		return m.thumbCell
 	default:
@@ -739,7 +615,7 @@ func (m *Viewport) renderRows(
 ) {
 	var horizontal []byte
 	if m.bordered {
-		horizontal = m.horizontalBorder(contentW, showBar)
+		horizontal = m.horizontalBorder(showBar)
 		buf.WriteLine3(m.borderTopL, horizontal, m.borderTopR)
 	}
 
@@ -753,8 +629,8 @@ func (m *Viewport) renderRows(
 
 		cell := m.scrollbarCell(showBar, hasBar, row >= thumbPos && row < thumbEnd)
 		if m.bordered {
-			buf.WriteLine3(m.borderLeft, line, cell)
-			buf.AppendToLine(m.borderRight)
+			buf.WriteLine3(m.borderSide, line, cell)
+			buf.AppendToLine(m.borderSide)
 		} else {
 			buf.WriteLine2(line, cell)
 		}
@@ -768,11 +644,8 @@ func (m *Viewport) renderRows(
 // horizontalBorder returns the cached styled horizontal border. Border glyphs
 // are single-cell by registry invariant (see
 // style.TestBorderPresets_SingleCellGlyphs), so horizLen counts cells directly.
-func (m *Viewport) horizontalBorder(contentW int, showBar bool) []byte {
-	horizLen := contentW
-	if showBar {
-		horizLen += scrollbarColWidth
-	}
+func (m *Viewport) horizontalBorder(showBar bool) []byte {
+	horizLen := m.innerWidth()
 
 	key := horizLen * 2
 	if showBar {
@@ -787,28 +660,42 @@ func (m *Viewport) horizontalBorder(contentW int, showBar bool) []byte {
 	return m.horizBorderCache
 }
 
-func (m *Viewport) contentHeight() int {
-	h := m.height
+func (m *Viewport) borderPadding() int {
 	if m.bordered {
-		h -= borderOverhead
+		return borderOverhead
 	}
 
-	return max(0, h)
+	return 0
+}
+
+func (m *Viewport) contentHeight() int {
+	return max(0, m.height-m.borderPadding())
 }
 
 func (m *Viewport) maxYOffset() int {
 	return max(m.linesLen-m.contentHeight(), 0)
 }
 
-// contentByteEstimate returns the total byte size of all lines in content.
-// Used to pre-size wrap buffers and avoid incremental growth allocations.
-func (m *Viewport) contentByteEstimate(content *buffer.LinesBuf) int {
+func (m *Viewport) setYOffset(offset int) {
+	if offset != m.yOffset {
+		m.yOffset = offset
+		m.InvalidateCache()
+	}
+}
+
+func (m *Viewport) wrapAndAdopt(content *buffer.LinesBuf, contentW int) {
+	sameWrapWidth := m.wrappedContentW == contentW
+	m.wrappedContentW = contentW
+
+	// Pre-size the wrap buffer to avoid incremental growth.
 	total := 0
 	for i := range content.Len() {
 		total += len(content.Line(i))
 	}
 
-	return total
+	wrapped := buffer.NewLinesBuf(total)
+	style.WrapBuf(wrapped, content, contentW, "")
+	m.adoptLinesBuf(wrapped, sameWrapWidth)
 }
 
 func (m *Viewport) handleKeyPress(msg zeroterm.KeyPressMsg) {
@@ -843,12 +730,7 @@ func (m *Viewport) preliminaryHeight(height int) int {
 	}
 
 	if m.maxHeight > 0 {
-		h := m.maxHeight
-		if m.bordered {
-			h += borderOverhead
-		}
-
-		return h
+		return m.maxHeight + m.borderPadding()
 	}
 
 	return 0
@@ -858,19 +740,12 @@ func (m *Viewport) finalHeight(height int) int {
 	if height > 0 {
 		m.autoHeight = 0
 
-		return max(1, height)
+		return height
 	}
 
-	if desired := m.desiredContentHeight(); desired > m.autoHeight {
-		m.autoHeight = desired
-	}
+	m.autoHeight = max(m.autoHeight, m.desiredContentHeight())
 
-	contentH := max(1, m.autoHeight)
-	if m.bordered {
-		contentH += borderOverhead
-	}
-
-	return max(1, contentH)
+	return max(1, m.autoHeight+m.borderPadding())
 }
 
 // desiredContentHeight is the content height an auto-sized viewport needs for
@@ -890,18 +765,56 @@ func (m *Viewport) line(i int) []byte {
 	return m.linesBuf.Line(i)
 }
 
-// adoptLinesBuf takes ownership of buf and releases the previous one. For
-// non-main viewports, paddedBuf and lineWidths survive for the unchanged prefix
-// when the wrapping width is unchanged.
-func (m *Viewport) adoptLinesBuf(buf *buffer.LinesBuf, oldWrappedW int) {
-	oldLen := m.linesLen
-	oldWidths := m.lineWidths
-	oldPaddedCount := m.paddedLineCount
+// matchingWrappedPrefix compares padded-cache candidates before releasing the
+// old wrapped buffer. Re-pad the last three old rows for carriage-return edits.
+func (m *Viewport) matchingWrappedPrefix(buf *buffer.LinesBuf) int {
+	const repadMargin = 3
 
-	// If lineOffset changed, content was trimmed from the front.
-	newLineOffset := buf.LineOffset()
-	contentShifted := newLineOffset != m.prevLineOffset
-	m.prevLineOffset = newLineOffset
+	limit := max(0, m.linesLen-repadMargin)
+	for idx := range limit {
+		if !bytes.Equal(m.line(idx), buf.Line(idx)) {
+			return idx
+		}
+	}
+
+	return limit
+}
+
+func (m *Viewport) truncatePadding(retained int) {
+	end := 0
+	if retained > 0 {
+		end = m.lineOffsets[retained]
+	}
+
+	m.paddedBuf = m.paddedBuf[:end]
+	m.paddedLineCount = retained
+}
+
+// adoptLinesBuf takes ownership of buf and releases the previous one.
+func (m *Viewport) adoptLinesBuf(buf *buffer.LinesBuf, sameWrapWidth bool) {
+	newLen := buf.Len()
+	retained := 0
+	growWidths := false
+
+	switch {
+	case m.main:
+		m.prevPaddedBuf = append(m.prevPaddedBuf[:0], m.paddedBuf...)
+		m.prevLineOffsets = append(m.prevLineOffsets[:0], m.lineOffsets...)
+		m.prevLineWidths = append(m.prevLineWidths[:0], m.lineWidths...)
+
+		if buf == nil {
+			m.truncatePadding(0)
+			m.resetLineWidths(false)
+		}
+
+		// Len is nil-safe. Reject nil main input before releasing the old buffer.
+		_ = *buf
+	case sameWrapWidth && m.linesLen > 0 && m.paddedLineCount == m.linesLen && newLen >= m.linesLen:
+		retained = m.matchingWrappedPrefix(buf)
+		growWidths = true
+	}
+
+	m.truncatePadding(retained)
 
 	// Do not return the buffer to the pool if it is still the viewport's input.
 	if m.linesBuf != buf {
@@ -909,76 +822,46 @@ func (m *Viewport) adoptLinesBuf(buf *buffer.LinesBuf, oldWrappedW int) {
 	}
 
 	m.linesBuf = buf
-	m.linesLen = buf.Len()
-	m.lineWidths = nil
-	m.paddedLineCount = 0
-	m.cacheValid = false
-	m.contentChanged = true
+	m.linesLen = newLen
+	m.invalidatePadding()
+	m.resetLineWidths(growWidths)
+	m.SetYOffset(m.yOffset)
+}
 
-	// Reuse lineWidths capacity when possible, avoiding fresh allocation.
-	if oldWidths != nil && cap(oldWidths) >= m.linesLen {
-		m.lineWidths = oldWidths[:m.linesLen]
-		for i := range m.lineWidths {
-			m.lineWidths[i] = -1
-		}
-	}
-
-	m.tryPreservePrefix(oldLen, oldWidths, oldPaddedCount, oldWrappedW, contentShifted)
-
-	maxOffset := max(m.linesLen-m.contentHeight(), 0)
-	if m.yOffset > maxOffset {
-		m.yOffset = maxOffset
+func (m *Viewport) ensureLineWidths() {
+	if m.lineWidths == nil && m.linesLen > 0 {
+		m.lineWidths = make([]int, m.linesLen)
+		markWidthsUnknown(m.lineWidths)
 	}
 }
 
-// tryPreservePrefix keeps the paddedBuf prefix for non-main viewports when the
-// wrapping width is unchanged, avoiding O(n) CellWidth recomputation. The last
-// few lines are always re-padded because CLIs override them with \r; it bails
-// when the front was trimmed.
-func (m *Viewport) tryPreservePrefix(oldLen int, oldWidths []int, oldPaddedCount int, oldWrappedW int, contentShifted bool) {
-	if m.main || oldLen == 0 || m.linesLen < oldLen || oldPaddedCount != oldLen {
-		return
-	}
-
-	if oldWrappedW != m.wrappedContentW {
-		return
-	}
-
-	if contentShifted {
-		return
-	}
-
-	// Preserve everything except the last few lines; CLIs override at most
-	// ~2 lines via \r, so re-padding 3 covers the worst case with margin.
-	const safetyMargin = 3
-
-	preserveUpTo := max(0, oldLen-safetyMargin)
-
-	m.paddedBuf = m.paddedBuf[:m.lineOffsets[preserveUpTo]]
-	m.paddedLineCount = preserveUpTo
-
-	m.restorePreservedWidths(oldWidths, preserveUpTo)
-}
-
-// restorePreservedWidths copies cached cell widths for preserved lines and
-// marks the rest as uncached (-1).
-func (m *Viewport) restorePreservedWidths(oldWidths []int, preserveUpTo int) {
-	if oldWidths == nil {
-		return
-	}
-
+// resetLineWidths invalidates reused storage in full. Growth for an eligible
+// padded prefix carries over widths for its matched rows only.
+func (m *Viewport) resetLineWidths(growForPrefix bool) {
 	if m.lineWidths == nil {
-		if cap(oldWidths) >= m.linesLen {
-			m.lineWidths = oldWidths[:m.linesLen]
-		} else {
-			m.lineWidths = make([]int, m.linesLen)
-		}
+		return
 	}
 
-	copy(m.lineWidths, oldWidths[:min(preserveUpTo, m.linesLen)])
+	preserved := 0
 
-	for i := preserveUpTo; i < m.linesLen; i++ {
-		m.lineWidths[i] = -1
+	switch {
+	case cap(m.lineWidths) >= m.linesLen:
+		m.lineWidths = m.lineWidths[:m.linesLen]
+	case growForPrefix:
+		oldWidths := m.lineWidths
+		m.lineWidths = make([]int, m.linesLen)
+		preserved = m.paddedLineCount
+		copy(m.lineWidths[:preserved], oldWidths)
+	default:
+		m.lineWidths = nil
+	}
+
+	markWidthsUnknown(m.lineWidths[preserved:])
+}
+
+func markWidthsUnknown(widths []int) {
+	for i := range widths {
+		widths[i] = -1
 	}
 }
 
@@ -992,55 +875,32 @@ func (m *Viewport) releaseLinesBuf() {
 	m.linesLen = 0
 }
 
-func (m *Viewport) buildScrollbarCells() {
-	m.thumbCell = m.thumbStyle.RenderLine([]byte(m.thumbChar))
-	if len(m.thumbCell) == 0 {
-		m.thumbCell = []byte(m.thumbChar)
-	} else {
-		m.thumbCell = append([]byte(" "), m.thumbCell...)
+func (m *Viewport) rebuildBorder() {
+	if m.bordered {
+		m.borderSide = m.borderStyle.RenderLine(m.borderGlyphs.Vertical)
+		m.borderTopL = m.borderStyle.RenderLine(m.borderGlyphs.TopLeft)
+		m.borderTopR = m.borderStyle.RenderLine(m.borderGlyphs.TopRight)
+		m.borderBotL = m.borderStyle.RenderLine(m.borderGlyphs.BottomLeft)
+		m.borderBotR = m.borderStyle.RenderLine(m.borderGlyphs.BottomRight)
 	}
 
-	m.trackCell = m.trackStyle.RenderLine([]byte(m.trackChar))
-	if len(m.trackCell) == 0 {
-		m.trackCell = []byte(m.trackChar)
-	} else {
-		m.trackCell = append([]byte(" "), m.trackCell...)
-	}
-
-	m.emptyCell = []byte("  ")
+	m.horizBorderCacheKey = -1
+	m.InvalidateCache()
 }
 
-// setBorderStyle rebuilds the pre-rendered border bytes from borderColor and
-// invalidates the render cache.
-func (m *Viewport) setBorderStyle(borderColor style.Color) {
-	m.borderStyle = style.NewStyle().Foreground(borderColor)
-	m.buildBorderStrings()
-	m.horizBorderCacheKey = -1
-	m.cacheValid = false
+func styledScrollbarCell(glyph string, color style.Color) []byte {
+	cell := style.NewStyle().Foreground(color).RenderLine([]byte(glyph))
+	if len(cell) > 0 {
+		cell = append([]byte(" "), cell...)
+	}
+
+	return cell
 }
 
 // setScrollbarColors rebuilds the pre-rendered scrollbar cell bytes and
 // invalidates the render cache.
 func (m *Viewport) setScrollbarColors(thumbColor, trackColor style.Color) {
-	m.thumbStyle = style.NewStyle().Foreground(thumbColor)
-	m.trackStyle = style.NewStyle().Foreground(trackColor)
-	m.buildScrollbarCells()
-	m.cacheValid = false
-}
-
-// setLinesBuf adopts a LinesBuf without copying and resets the incremental
-// cache for a full rebuild. Main viewports snapshot previous padded state so
-// tryBulkCopyLine can skip CellWidth for unchanged lines.
-func (m *Viewport) setLinesBuf(content *buffer.LinesBuf) {
-	if m.main {
-		m.prevPaddedBuf = append(m.prevPaddedBuf[:0], m.paddedBuf...)
-		m.prevLineOffsets = append(m.prevLineOffsets[:0], m.lineOffsets...)
-		m.prevLineWidths = append(m.prevLineWidths[:0], m.lineWidths...)
-	}
-
-	m.paddedLineCount = 0
-	m.paddedBuf = m.paddedBuf[:0]
-	m.invalidateLineWidths()
-
-	m.adoptLinesBuf(content, m.wrappedContentW)
+	m.thumbCell = styledScrollbarCell(m.thumbChar, thumbColor)
+	m.trackCell = styledScrollbarCell(m.trackChar, trackColor)
+	m.InvalidateCache()
 }

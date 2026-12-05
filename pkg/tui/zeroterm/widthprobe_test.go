@@ -361,6 +361,8 @@ func TestProbeTargets(t *testing.T) {
 func TestParseCPR(t *testing.T) {
 	t.Parallel()
 
+	const overflowColumn = "\x1b[1;18446744073709551617R"
+
 	tests := []struct {
 		name       string
 		data       string
@@ -373,6 +375,9 @@ func TestParseCPR(t *testing.T) {
 		{"before and after", "hi\x1b[12;34Ryo", 34, "hi", "yo", true},
 		{"missing col", "\x1b[1;R", 0, "", "", false},
 		{"missing row", "\x1b[;2R", 0, "", "", false},
+		{"extra field", "\x1b[1;2;R", 0, "", "", false},
+		{"oversized row ignored", "\x1b[18446744073709551617;5R", 5, "", "", true},
+		{"overflow column stays before next report", "a" + overflowColumn + "\x1b[1;5Rb", 5, "a" + overflowColumn, "b", true},
 		{"no final", "\x1b[1;2", 0, "", "", false},
 		{"no params", "\x1b[R", 0, "", "", false},
 		{"empty", "", 0, "", "", false},

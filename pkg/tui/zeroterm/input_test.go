@@ -29,15 +29,12 @@ func TestParseInputKey(t *testing.T) {
 		{"CtrlN", "\x0e", "ctrl+n"},
 		{"Newline", "\n", "enter"},
 		{"EscapeAlone", "\x1b", "esc"},
-		{"IncompleteEscape", "\x1b", "esc"},
 		{"ArrowUp", "\x1b[A", "up"},
 		{"ArrowDown", "\x1b[B", "down"},
 		{"ArrowRight", "\x1b[C", "right"},
 		{"ArrowLeft", "\x1b[D", "left"},
 		{"Home", "\x1b[H", "home"},
 		{"End", "\x1b[F", "end"},
-		{"HomeCSI", "\x1b[1~", "home"},
-		{"EndCSI", "\x1b[4~", "end"},
 		{"HomeTilde", "\x1b[1~", "home"},
 		{"EndTilde", "\x1b[4~", "end"},
 		{"InsertKey", "\x1b[2~", "insert"},
@@ -57,18 +54,21 @@ func TestParseInputKey(t *testing.T) {
 		{"F10", "\x1b[21~", "f10"},
 		{"F11", "\x1b[23~", "f11"},
 		{"F12", "\x1b[24~", "f12"},
-		{"F11F12/F12", "\x1b[24~", "f12"},
 		{"Backtab", "\x1b[Z", "backtab"},
 		{"UTF8", "\xc3\xa9", "é"}, //nolint:gosmopolitan
 		{"ShiftModifier", "\x1b[1;2A", "shift+up"},
 		{"CtrlModifier", "\x1b[1;5A", "ctrl+up"},
 		{"AltModifier", "\x1b[1;3A", "alt+up"},
 		{"CtrlShiftModifier", "\x1b[1;6A", "ctrl+shift+up"},
+		{"EmptyFirstField", "\x1b[;5A", "ctrl+up"},
+		{"EmptyModifierAndExtraFields", "\x1b[1;;5;99A", "up"},
+		{"WrappedTildeCodeAndModifier", "\x1b[18446744073709551617;18446744073709551618~", "shift+home"},
 		{"EscOUnknown", "\x1bOX", "esc"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			msgs, _ := parseInput([]byte(tt.input), false)
+			msgs, consumed := parseInput([]byte(tt.input), false)
 			require.Equal(t, []Msg{KeyPressMsg{Key: tt.key}}, msgs)
+			assert.Equal(t, len(tt.input), consumed)
 		})
 	}
 }
@@ -87,6 +87,8 @@ func TestParseInputMouse(t *testing.T) {
 		{"X11MouseWheelUp", "\x1b[M`*%", MouseWheelMsg{X: 9, Y: 4, Button: MouseWheelUp}},
 		{"X11MouseWheelDown", "\x1b[Ma*%", MouseWheelMsg{X: 9, Y: 4, Button: MouseWheelDown}},
 		{"X10MouseMotionIgnored", "\x1b[M@*%", nil},
+		{"X10WheelBeforeMotion", "\x1b[M\x80\x00\x01", MouseWheelMsg{Button: MouseWheelUp}},
+		{"SGRWheelBeforeMotionWithEmptyAndExtraFields", "\x1b[<96;;0;9M", MouseWheelMsg{Button: MouseWheelUp}},
 		{"SGRMouseMiddle", "\x1b[<1;5;3M", MouseClickMsg{X: 4, Y: 2, Button: MouseMiddle}},
 		{"SGRMouseWheelDownAlt", "\x1b[<65;5;3M", MouseWheelMsg{X: 4, Y: 2, Button: MouseWheelDown}},
 		{"SGRMouseWheelUpAlt", "\x1b[<64;5;3M", MouseWheelMsg{X: 4, Y: 2, Button: MouseWheelUp}},
@@ -127,8 +129,10 @@ func TestParseInputSequence(t *testing.T) {
 func TestParseInputNoMessage(t *testing.T) {
 	tests := []struct{ name, input string }{
 		{"EmptyInput", ""},
-		{"SGRMouseUnknownButton", "\x1b[9;5;3M"},
-		{"SGRMouseInsufficientParams", "\x1b[0;5M"},
+		{"UnprefixedMouseIgnored", "\x1b[9;5;3M"},
+		{"SGRMouseUnsupportedWheel", "\x1b[<66;5;3M"},
+		{"SGRMouseInsufficientParams", "\x1b[<0;5M"},
+		{"SGRMouseMotionIgnored", "\x1b[<32;10;5M"},
 		{"SGRMouse1006Release", "\x1b[<0;10;5m"},
 		{"UnknownCSIFinalByte", "\x1b[X"},
 		{"TildeUnknownCode", "\x1b[99~"},
@@ -136,17 +140,34 @@ func TestParseInputNoMessage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			msgs, _ := parseInput([]byte(tt.input), false)
-			assert.Empty(t, msgs)
+			msgs, consumed := parseInput([]byte(tt.input), false)
+			assert.Nil(t, msgs)
+			assert.Equal(t, len(tt.input), consumed)
 		})
 	}
 }
 
-//nolint:paralleltest // package-level globals not concurrency-safe
-func TestParseInputX10MousePartialRead(t *testing.T) {
-	// Without room to defer, an incomplete mouse event still makes progress.
-	_, consumed := parseInput([]byte("\x1b[M "), false)
-	assert.NotZero(t, consumed)
+func TestParseInputSplitEscapes(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name, input string
+		want        []Msg
+		consumed    int
+	}{
+		{"LoneEscapeWaits", "x\x1b", []Msg{KeyPressMsg{Key: "x"}}, 1},
+		{"CSIFieldsFallBackToKeys", "\x1b[1;", []Msg{KeyPressMsg{Key: "1"}, KeyPressMsg{Key: ";"}}, 4},
+		{"SS3FallsBackToKeys", "\x1bO", []Msg{KeyPressMsg{Key: "esc"}, KeyPressMsg{Key: "O"}}, 2},
+		{"X10PrefixIsConsumedAsCSI", "\x1b[M ", []Msg{KeyPressMsg{Key: " "}}, 4},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			msgs, consumed := parseInput([]byte(tt.input), true)
+			assert.Equal(t, tt.want, msgs)
+			assert.Equal(t, tt.consumed, consumed)
+		})
+	}
 }
 
 //nolint:paralleltest // package-level globals not concurrency-safe

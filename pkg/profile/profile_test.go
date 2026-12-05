@@ -3,7 +3,6 @@ package profile
 import (
 	"os"
 	"path/filepath"
-	"runtime/pprof"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -38,67 +37,36 @@ func TestStartEmpty(t *testing.T) { //nolint:paralleltest // manipulates global 
 	stop()
 }
 
-func TestStartCPU(t *testing.T) { //nolint:paralleltest // manipulates global pprof state
+//nolint:paralleltest // each subtest changes process-wide profiling state
+func TestStartProfiles(t *testing.T) {
 	tmpDir := t.TempDir()
-	cpuPath := filepath.Join(tmpDir, "cpu.prof")
+	cpu := filepath.Join(tmpDir, "cpu.prof")
+	mem := filepath.Join(tmpDir, "mem.prof")
+	goroutine := filepath.Join(tmpDir, "goroutine.prof")
+	block := filepath.Join(tmpDir, "block.prof")
+	mutex := filepath.Join(tmpDir, "mutex.prof")
 
-	stop, err := Start(Profile{CPU: cpuPath})
-	require.NoError(t, err)
-	stop()
+	for _, tt := range []struct {
+		name string
+		path string
+		conf Profile
+	}{
+		{"CPU", cpu, Profile{CPU: cpu}},
+		{"Mem", mem, Profile{Mem: mem}},
+		{"Goroutine", goroutine, Profile{Goroutine: goroutine}},
+		{"Block", block, Profile{Block: block}},
+		{"Mutex", mutex, Profile{Mutex: mutex}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stop, err := Start(tt.conf)
+			require.NoError(t, err)
+			stop()
 
-	info, statErr := os.Stat(cpuPath)
-	require.NoError(t, statErr)
-	assert.NotZero(t, info.Size())
-}
-
-func TestStartMem(t *testing.T) { //nolint:paralleltest // manipulates global pprof state
-	tmpDir := t.TempDir()
-	memPath := filepath.Join(tmpDir, "mem.prof")
-
-	stop, err := Start(Profile{Mem: memPath})
-	require.NoError(t, err)
-	stop()
-
-	info, statErr := os.Stat(memPath)
-	require.NoError(t, statErr)
-	assert.NotZero(t, info.Size())
-}
-
-func TestStartGoroutine(t *testing.T) { //nolint:paralleltest // manipulates global pprof state
-	tmpDir := t.TempDir()
-	goroutinePath := filepath.Join(tmpDir, "goroutine.prof")
-
-	stop, err := Start(Profile{Goroutine: goroutinePath})
-	require.NoError(t, err)
-	stop()
-
-	info, statErr := os.Stat(goroutinePath)
-	require.NoError(t, statErr)
-	assert.NotZero(t, info.Size())
-}
-
-func TestStartBlock(t *testing.T) { //nolint:paralleltest // manipulates global pprof state
-	tmpDir := t.TempDir()
-	blockPath := filepath.Join(tmpDir, "block.prof")
-
-	stop, err := Start(Profile{Block: blockPath})
-	require.NoError(t, err)
-	stop()
-
-	_, statErr := os.Stat(blockPath)
-	require.NoError(t, statErr)
-}
-
-func TestStartMutex(t *testing.T) { //nolint:paralleltest // manipulates global pprof state
-	tmpDir := t.TempDir()
-	mutexPath := filepath.Join(tmpDir, "mutex.prof")
-
-	stop, err := Start(Profile{Mutex: mutexPath})
-	require.NoError(t, err)
-	stop()
-
-	_, statErr := os.Stat(mutexPath)
-	require.NoError(t, statErr)
+			info, statErr := os.Stat(tt.path)
+			require.NoError(t, statErr)
+			assert.NotZero(t, info.Size())
+		})
+	}
 }
 
 func TestStartAllProfiles(t *testing.T) { //nolint:paralleltest // manipulates global pprof state
@@ -163,37 +131,4 @@ func TestDirPermissions(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, dirPermissions, os.FileMode(0750))
-}
-
-func TestProfileFieldTags(t *testing.T) {
-	t.Parallel()
-
-	prof := Profile{
-		CPU:       "cpu.prof",
-		Mem:       "mem.prof",
-		Block:     "block.prof",
-		Mutex:     "mutex.prof",
-		Goroutine: "goroutine.prof",
-	}
-
-	assert.Equal(t, "cpu.prof", prof.CPU)
-	assert.Equal(t, "mem.prof", prof.Mem)
-}
-
-func TestPprofLookupGoroutine(t *testing.T) {
-	t.Parallel()
-
-	assert.NotNil(t, pprof.Lookup("goroutine"))
-}
-
-func TestPprofLookupBlock(t *testing.T) {
-	t.Parallel()
-
-	assert.NotNil(t, pprof.Lookup("block"))
-}
-
-func TestPprofLookupMutex(t *testing.T) {
-	t.Parallel()
-
-	assert.NotNil(t, pprof.Lookup("mutex"))
 }

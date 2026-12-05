@@ -54,10 +54,14 @@ func TestSanitizeTerminalOutput(t *testing.T) {
 func TestSanitizeTerminalOutput_ReusesDestination(t *testing.T) {
 	t.Parallel()
 
-	dst := []byte("prefix:")
+	const want = "prefix:\x1b[31mred"
+
+	dst := make([]byte, 0, len(want))
+	dst = append(dst, "prefix:"...)
 	got := SanitizeTerminalOutput(dst, []byte("\x1b[31mred\x1b]52;c;secret\x07"))
 
-	assert.Equal(t, "prefix:\x1b[31mred", string(got))
+	require.Equal(t, want, string(got))
+	assert.Same(t, &dst[0], &got[0])
 }
 
 func FuzzSanitizeTerminalOutput(f *testing.F) {
@@ -90,19 +94,15 @@ func assertOnlySGR(t *testing.T, out []byte) {
 	t.Helper()
 
 	for pos := 0; pos < len(out); pos++ {
-		byteI := out[pos]
-
-		if byteI == '\x1b' {
+		switch byteI := out[pos]; byteI {
+		case '\x1b':
 			pos = requireSGRSequence(t, out, pos)
-
-			continue
+		case '\n', '\t', '\r', '\b':
+			// These controls are intentionally allowed.
+		default:
+			require.GreaterOrEqual(t, byteI, byte(' '), "control byte 0x%02x survived in %q", byteI, out)
+			require.NotEqual(t, byte(0x7F), byteI, "DEL survived in %q", out)
 		}
-
-		if byteI < 0x20 {
-			require.True(t, isAllowedOutputControl(byteI), "control byte 0x%02x survived in %q", byteI, out)
-		}
-
-		require.NotEqual(t, byte(0x7F), byteI, "DEL survived in %q", out)
 	}
 }
 
@@ -123,14 +123,4 @@ func requireSGRSequence(t *testing.T, out []byte, pos int) int {
 	require.Equal(t, byte('m'), out[end], "only SGR may survive in %q", out)
 
 	return end
-}
-
-// isAllowedOutputControl mirrors the sanitizer's allowed control bytes.
-func isAllowedOutputControl(b byte) bool {
-	switch b {
-	case '\n', '\t', '\r', '\b':
-		return true
-	default:
-		return false
-	}
 }

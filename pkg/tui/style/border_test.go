@@ -7,161 +7,84 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNormalBorder(t *testing.T) {
-	t.Parallel()
-
-	brd := NormalBorder()
-
-	assert.Equal(t, []byte("┌"), brd.TopLeft)
-	assert.Equal(t, []byte("┐"), brd.TopRight)
-	assert.Equal(t, []byte("└"), brd.BottomLeft)
-	assert.Equal(t, []byte("┘"), brd.BottomRight)
-	assert.Equal(t, []byte("─"), brd.Horizontal)
-	assert.Equal(t, []byte("│"), brd.Vertical)
-	assert.Equal(t, []byte("┬"), brd.TopMid)
-	assert.Equal(t, []byte("┴"), brd.BottomMid)
-	assert.Equal(t, []byte("├"), brd.LeftMid)
-	assert.Equal(t, []byte("┤"), brd.RightMid)
-	assert.Equal(t, []byte("┼"), brd.MidMid)
-}
-
-func TestRoundedBorder(t *testing.T) {
-	t.Parallel()
-
-	brd := RoundedBorder()
-
-	assert.Equal(t, []byte("╭"), brd.TopLeft)
-	assert.Equal(t, []byte("╮"), brd.TopRight)
-	assert.Equal(t, []byte("╰"), brd.BottomLeft)
-	assert.Equal(t, []byte("╯"), brd.BottomRight)
-	assert.Equal(t, []byte("─"), brd.Horizontal)
-	assert.Equal(t, []byte("│"), brd.Vertical)
-}
-
-func TestHiddenBorder(t *testing.T) {
-	t.Parallel()
-
-	brd := HiddenBorder()
-
-	assert.Empty(t, brd.TopLeft)
-	assert.Empty(t, brd.Horizontal)
-	assert.Empty(t, brd.Vertical)
-}
-
-func TestMarkdownBorder(t *testing.T) {
-	t.Parallel()
-
-	brd := MarkdownBorder()
-
-	assert.Equal(t, []byte("|"), brd.TopLeft)
-	assert.Equal(t, []byte("|"), brd.TopRight)
-	assert.Equal(t, []byte("|"), brd.BottomLeft)
-	assert.Equal(t, []byte("|"), brd.BottomRight)
-	assert.Equal(t, []byte("-"), brd.Horizontal)
-	assert.Equal(t, []byte("|"), brd.Vertical)
-}
-
-func TestBorder_NoPerSideColorByDefault(t *testing.T) {
-	t.Parallel()
-
-	brd := NormalBorder()
-
-	assert.Empty(t, brd.topFg)
-	assert.Empty(t, brd.rightFg)
-	assert.Empty(t, brd.bottomFg)
-	assert.Empty(t, brd.leftFg)
-}
-
-// TestBorderPresets pins the full glyph table of every named preset in the
-// registry: BorderByName must resolve each name to exactly these bytes.
+// TestBorderPresets pins the full glyph and unset color fields of every preset.
 //
 //nolint:funlen // large preset glyph table
 func TestBorderPresets(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name     string
-		expected Border
+		name                 string
+		top, middle, bottom  [3]string
+		horizontal, vertical string
+		constructor          func() Border
 	}{
 		{
-			name: "sharp",
-			expected: Border{
-				TopLeft: []byte("┌"), TopRight: []byte("┐"),
-				BottomLeft: []byte("└"), BottomRight: []byte("┘"),
-				Horizontal: []byte("─"), Vertical: []byte("│"),
-				TopMid: []byte("┬"), BottomMid: []byte("┴"),
-				LeftMid: []byte("├"), RightMid: []byte("┤"), MidMid: []byte("┼"),
-			},
+			name:        "sharp",
+			top:         [3]string{"┌", "┬", "┐"},
+			middle:      [3]string{"├", "┼", "┤"},
+			bottom:      [3]string{"└", "┴", "┘"},
+			horizontal:  "─",
+			vertical:    "│",
+			constructor: NormalBorder,
 		},
 		{
-			name: "rounded",
-			expected: Border{
-				TopLeft: []byte("╭"), TopRight: []byte("╮"),
-				BottomLeft: []byte("╰"), BottomRight: []byte("╯"),
-				Horizontal: []byte("─"), Vertical: []byte("│"),
-				TopMid: []byte("┬"), BottomMid: []byte("┴"),
-				LeftMid: []byte("├"), RightMid: []byte("┤"), MidMid: []byte("┼"),
-			},
+			name:        "rounded",
+			top:         [3]string{"╭", "┬", "╮"},
+			middle:      [3]string{"├", "┼", "┤"},
+			bottom:      [3]string{"╰", "┴", "╯"},
+			horizontal:  "─",
+			vertical:    "│",
+			constructor: RoundedBorder,
 		},
 		{
-			name: "double",
-			expected: Border{
-				TopLeft: []byte("╔"), TopRight: []byte("╗"),
-				BottomLeft: []byte("╚"), BottomRight: []byte("╝"),
-				Horizontal: []byte("═"), Vertical: []byte("║"),
-				TopMid: []byte("╦"), BottomMid: []byte("╩"),
-				LeftMid: []byte("╠"), RightMid: []byte("╣"), MidMid: []byte("╬"),
-			},
+			name:       "double",
+			top:        [3]string{"╔", "╦", "╗"},
+			middle:     [3]string{"╠", "╬", "╣"},
+			bottom:     [3]string{"╚", "╩", "╝"},
+			horizontal: "═",
+			vertical:   "║",
 		},
 		{
-			name: "heavy",
-			expected: Border{
-				TopLeft: []byte("┏"), TopRight: []byte("┓"),
-				BottomLeft: []byte("┗"), BottomRight: []byte("┛"),
-				Horizontal: []byte("━"), Vertical: []byte("┃"),
-				TopMid: []byte("┳"), BottomMid: []byte("┻"),
-				LeftMid: []byte("┣"), RightMid: []byte("┫"), MidMid: []byte("╋"),
-			},
+			name:       "heavy",
+			top:        [3]string{"┏", "┳", "┓"},
+			middle:     [3]string{"┣", "╋", "┫"},
+			bottom:     [3]string{"┗", "┻", "┛"},
+			horizontal: "━",
+			vertical:   "┃",
 		},
 		{
-			name: "ascii",
-			expected: Border{
-				TopLeft: []byte("+"), TopRight: []byte("+"),
-				BottomLeft: []byte("+"), BottomRight: []byte("+"),
-				Horizontal: []byte("-"), Vertical: []byte("|"),
-				TopMid: []byte("+"), BottomMid: []byte("+"),
-				LeftMid: []byte("+"), RightMid: []byte("+"), MidMid: []byte("+"),
-			},
+			name:       "ascii",
+			top:        [3]string{"+", "+", "+"},
+			middle:     [3]string{"+", "+", "+"},
+			bottom:     [3]string{"+", "+", "+"},
+			horizontal: "-",
+			vertical:   "|",
 		},
 		{
-			name: "dashed",
-			expected: Border{
-				TopLeft: []byte("┌"), TopRight: []byte("┐"),
-				BottomLeft: []byte("└"), BottomRight: []byte("┘"),
-				Horizontal: []byte("╌"), Vertical: []byte("┊"),
-				TopMid: []byte("┬"), BottomMid: []byte("┴"),
-				LeftMid: []byte("├"), RightMid: []byte("┤"), MidMid: []byte("┼"),
-			},
+			name:       "dashed",
+			top:        [3]string{"┌", "┬", "┐"},
+			middle:     [3]string{"├", "┼", "┤"},
+			bottom:     [3]string{"└", "┴", "┘"},
+			horizontal: "╌",
+			vertical:   "┊",
 		},
 		{
-			name: "blank",
-			expected: Border{
-				TopLeft: []byte(" "), TopRight: []byte(" "),
-				BottomLeft: []byte(" "), BottomRight: []byte(" "),
-				Horizontal: []byte(" "), Vertical: []byte(" "),
-				TopMid: []byte(" "), BottomMid: []byte(" "),
-				LeftMid: []byte(" "), RightMid: []byte(" "), MidMid: []byte(" "),
-			},
+			name:       "blank",
+			top:        [3]string{" ", " ", " "},
+			middle:     [3]string{" ", " ", " "},
+			bottom:     [3]string{" ", " ", " "},
+			horizontal: " ",
+			vertical:   " ",
 		},
 		{
-			name: "markdown",
-			expected: Border{
-				TopLeft: []byte("|"), TopRight: []byte("|"),
-				BottomLeft: []byte("|"), BottomRight: []byte("|"),
-				Horizontal: []byte("-"), Vertical: []byte("|"),
-				TopMid: []byte("|"), BottomMid: []byte("|"),
-				LeftMid: []byte("|"), RightMid: []byte("|"), MidMid: []byte("|"),
-			},
+			name:        "markdown",
+			top:         [3]string{"|", "|", "|"},
+			middle:      [3]string{"|", "|", "|"},
+			bottom:      [3]string{"|", "|", "|"},
+			horizontal:  "-",
+			vertical:    "|",
+			constructor: MarkdownBorder,
 		},
 	}
 
@@ -170,44 +93,30 @@ func TestBorderPresets(t *testing.T) {
 			t.Parallel()
 
 			got, ok := BorderByName(tt.name)
-
 			require.True(t, ok, "preset %q must be known", tt.name)
-			assert.Equal(t, tt.expected, got)
-		})
-	}
-}
 
-// TestNamedConstructorsMatchPresets proves the named constructors resolve
-// through the registry: no constructor may carry its own glyph table.
-func TestNamedConstructorsMatchPresets(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		get        func() Border
-		presetName string
-	}{
-		{name: "sharp", get: NormalBorder, presetName: "sharp"},
-		{name: "rounded", get: RoundedBorder, presetName: "rounded"},
-		{name: "markdown", get: MarkdownBorder, presetName: "markdown"},
-		{name: "hidden stays zero value", get: HiddenBorder, presetName: ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			if tt.presetName == "" {
-				assert.Equal(t, Border{}, tt.get())
-
-				return
+			expected := Border{
+				TopLeft:     []byte(tt.top[0]),
+				TopMid:      []byte(tt.top[1]),
+				TopRight:    []byte(tt.top[2]),
+				LeftMid:     []byte(tt.middle[0]),
+				MidMid:      []byte(tt.middle[1]),
+				RightMid:    []byte(tt.middle[2]),
+				BottomLeft:  []byte(tt.bottom[0]),
+				BottomMid:   []byte(tt.bottom[1]),
+				BottomRight: []byte(tt.bottom[2]),
+				Horizontal:  []byte(tt.horizontal),
+				Vertical:    []byte(tt.vertical),
 			}
+			assert.Equal(t, expected, got)
 
-			expected, ok := BorderByName(tt.presetName)
-			require.True(t, ok)
-			assert.Equal(t, expected, tt.get())
+			if tt.constructor != nil {
+				assert.Equal(t, expected, tt.constructor(), "named constructor")
+			}
 		})
 	}
+
+	assert.Equal(t, Border{}, HiddenBorder(), "hidden stays a zero value, not a preset")
 }
 
 // TestBorderByName_Unknown proves unknown names never resolve to glyphs:
@@ -232,9 +141,7 @@ func TestBorderByName_Unknown(t *testing.T) {
 			got, ok := BorderByName(tt.lookup)
 
 			assert.False(t, ok)
-			assert.Empty(t, got.TopLeft)
-			assert.Empty(t, got.Horizontal)
-			assert.Empty(t, got.Vertical)
+			assert.Equal(t, Border{}, got)
 		})
 	}
 }

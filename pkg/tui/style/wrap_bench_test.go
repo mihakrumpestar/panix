@@ -39,12 +39,9 @@ func Benchmark_Lipgloss__Wrap_LongParagraph(b *testing.B) {
 }
 
 func Benchmark__Wrap_WithANSI(b *testing.B) {
-	ansi := newANSIStyle(NewStyle().Foreground(Color(benchCyan)))
-	renderBuf := buffer.NewLinesBuf()
-	ansi.render(renderBuf, bytesFromLines([]string{benchWrapANSIPrefix, benchWrapANSISuffix}))
-
-	input := string(renderBuf.Line(0)) + benchWrapANSIText + string(renderBuf.Line(1))
-	renderBuf.Release()
+	sty := NewStyle().Foreground(Color(benchCyan))
+	input := string(sty.RenderLine([]byte(benchWrapANSIPrefix))) + benchWrapANSIText +
+		string(sty.RenderLine([]byte(benchWrapANSISuffix)))
 
 	benchmarkWrap(b, input, benchWrapANSIWidth)
 }
@@ -67,11 +64,7 @@ func Benchmark_Lipgloss__Wrap_MultiLine(b *testing.B) {
 func benchmarkWrap(b *testing.B, input string, width int) {
 	b.Helper()
 
-	contentBuf := buffer.NewLinesBuf()
-
-	for line := range strings.SplitSeq(input, "\n") {
-		contentBuf.WriteLine([]byte(line))
-	}
+	contentBuf := testTextBuf(input)
 
 	buf := buffer.NewLinesBuf()
 
