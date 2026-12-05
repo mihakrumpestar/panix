@@ -61,8 +61,7 @@ func TestHelpShowsWorkflowDefaults(t *testing.T) {
 			env := []string{"PATH=", "PANIX_TIMEOUT=5m", "PANIX_LOG_FILE=other.log", "PANIX_RUNTIME_MAX_CONCURRENCY=17"}
 
 			args := append(strings.Fields(command), "--help")
-			stdout, stderr, err := runCLI(t, t.TempDir(), env, args...)
-			require.NoError(t, err, "%s", stderr)
+			stdout, stderr := runSuccessfulCLI(t, t.TempDir(), env, args...)
 			assert.Empty(t, string(stderr))
 
 			fields := strings.Fields(string(stdout))
@@ -80,8 +79,7 @@ func TestConfigEvalStandaloneNix(t *testing.T) {
 	require.NoError(t, os.Rename(filepath.Join(root, "panix.nix"), filepath.Join(root, "project policy.nix")))
 
 	env := []string{"PANIX_TAGS=exclude-all", "PANIX_CONFIG=missing.nix"}
-	stdout, stderr, err := runCLI(t, root, env, "config", "eval", "-c", "project policy.nix", "--tags", "web")
-	require.NoError(t, err, "%s\n%s", stdout, stderr)
+	stdout, stderr := runSuccessfulCLI(t, root, env, "config", "eval", "-c", "project policy.nix", "--tags", "web")
 
 	var result struct {
 		Flags struct {
@@ -133,23 +131,22 @@ func TestConfigEvalTagSelection(t *testing.T) {
 			t.Parallel()
 
 			root := nixTestProject(t)
-			require.NoError(t, os.WriteFile(filepath.Join(root, "flake.nix"), []byte(`{
+			writeFixtureFile(t, filepath.Join(root, "flake.nix"), `{
   outputs = { self }: {
     nixosConfigurations.web.config.system.build.toplevel = true;
     nixosConfigurations.excluded.config.system.build.toplevel = true;
   };
-}`), 0o600))
-			require.NoError(t, os.WriteFile(filepath.Join(root, "selection.nix"), []byte(`{ config, ... }: {
+}`)
+			writeFixtureFile(t, filepath.Join(root, "selection.nix"), `{ config, ... }: {
   imports = [ ./panix.nix ];
   flags.timeout =
     assert builtins.getEnv "PANIX_TAGS" == "";
     assert config.flags.tags == [ "web" ];
     "2h";
-}`), 0o600))
+}`)
 
 			args := append([]string{"config", "eval", "-c", "selection.nix"}, tt.args...)
-			stdout, stderr, err := runCLI(t, root, tt.env, args...)
-			require.NoError(t, err, "%s\n%s", stdout, stderr)
+			stdout, _ := runSuccessfulCLI(t, root, tt.env, args...)
 
 			var result struct {
 				Flags struct {
@@ -203,14 +200,13 @@ func TestConfigEvalWithPinnedLib(t *testing.T) {
 	t.Parallel()
 
 	root := nixTestProject(t)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "generated.nix"), []byte(`{ lib, ... }: {
+	writeFixtureFile(t, filepath.Join(root, "generated.nix"), `{ lib, ... }: {
   imports = [ ./panix.nix ];
   fleet.flakes.local.installables.nixosConfigurations.web.machines =
     lib.genAttrs [ "a-peer" "z-builder" ] (name: { tags = [ "generated-${name}" ]; });
-}`), 0o600))
+}`)
 
-	stdout, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "generated.nix")
-	require.NoError(t, err, "%s\n%s", stdout, stderr)
+	stdout, _ := runSuccessfulCLI(t, root, nil, "config", "eval", "-c", "generated.nix")
 	assert.True(t, json.Valid(stdout))
 	assert.Contains(t, string(stdout), `"generated-a-peer"`)
 	assert.Contains(t, string(stdout), `"generated-z-builder"`)
@@ -238,8 +234,7 @@ func TestConfigEvalOutputCreatesPrivateJSON(t *testing.T) {
 
 	root := nixTestProject(t)
 	output := filepath.Join("reports", "resolved.json")
-	stdout, stderr, err := runCLI(t, root, nil, "config", "eval", "--output", output)
-	require.NoError(t, err, "%s", stderr)
+	stdout, _ := runSuccessfulCLI(t, root, nil, "config", "eval", "--output", output)
 	assert.Empty(t, stdout)
 
 	path := filepath.Join(root, output)
@@ -257,8 +252,7 @@ func TestDeployPreservesSavedDryRun(t *testing.T) {
 	t.Parallel()
 
 	root := nixTestProject(t)
-	stdout, stderr, err := runCLI(t, root, nil, "deploy", "--output-mode=json")
-	require.NoError(t, err, "%s\n%s", stdout, stderr)
+	stdout, _ := runSuccessfulCLI(t, root, nil, "deploy", "--output-mode=json")
 	assert.Contains(t, string(stdout), "BUILD_OUTPUT_PATH_PLACEHOLDER")
 	assert.Contains(t, string(stdout), `"machine_count":2`)
 	assert.Contains(t, string(stdout), "--store ssh-ng://root@127.0.0.1")
@@ -284,10 +278,8 @@ func TestDeployRejectsDisabledBuilder(t *testing.T) {
 	t.Parallel()
 
 	root := nixTestProject(t)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "disabled-builder.nix"), []byte(`{
-  imports = [ ./panix.nix ];
-  fleet.flakes.local.installables.nixosConfigurations.web.machines.z-builder.disabled = true;
-}`), 0o600))
+	writePanixExtension(t, root, "disabled-builder.nix", `
+  fleet.flakes.local.installables.nixosConfigurations.web.machines.z-builder.disabled = true;`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "deploy", "-c", "disabled-builder.nix", "--dry-run")
 	require.Error(t, err, "%s\n%s", stdout, stderr)
@@ -313,8 +305,7 @@ func TestConfigEvalSharesLocalHostnameOverrideWithDeploy(t *testing.T) {
 	assert.Contains(t, string(stderr), "a-peer")
 	assert.Empty(t, stdout)
 
-	stdout, stderr, err = runCLI(t, root, env, "config", "eval", "--local-machine-hostname=controller.invalid")
-	require.NoError(t, err, "%s\n%s", stdout, stderr)
+	stdout, _ = runSuccessfulCLI(t, root, env, "config", "eval", "--local-machine-hostname=controller.invalid")
 	assert.Contains(t, string(stdout), `"local_machine_hostname": "controller.invalid"`)
 }
 
@@ -322,11 +313,9 @@ func TestConfigEvalRejectsLocalBootstrapPeerOfRemoteBuild(t *testing.T) {
 	t.Parallel()
 
 	root := nixTestProject(t)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "local-bootstrap.nix"), []byte(`{
-  imports = [ ./panix.nix ];
+	writePanixExtension(t, root, "local-bootstrap.nix", `
   flags.local_machine_hostname = "controller.invalid";
-  fleet.flakes.local.installables.nixosConfigurations.web.machines.a-peer.bootstrap.ssh.hostname = "controller.invalid";
-}`), 0o600))
+  fleet.flakes.local.installables.nixosConfigurations.web.machines.a-peer.bootstrap.ssh.hostname = "controller.invalid";`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "local-bootstrap.nix")
 	require.Error(t, err)
@@ -382,14 +371,13 @@ func TestConfigEvalDeploymentSafetyAfterSelection(t *testing.T) {
 			t.Parallel()
 
 			root := nixTestProject(t)
-			module := `let
+			writeFixtureFile(t, filepath.Join(root, "deployment-policy.nix"), `let
   source = { command = "printf panix-test-secret-command"; remote_path = "/run/panix-test-key"; };
 in {
   imports = [ ./panix.nix ];
-  fleet.flakes.local.installables.nixosConfigurations.web.machines.a-peer = {` + tt.policy + `
+  fleet.flakes.local.installables.nixosConfigurations.web.machines.a-peer = {`+tt.policy+`
   };
-}`
-			require.NoError(t, os.WriteFile(filepath.Join(root, "deployment-policy.nix"), []byte(module), 0o600))
+}`)
 
 			stdout, stderr, err := runCLI(t, root, nil, append([]string{"config", "eval", "-c", "deployment-policy.nix"}, tt.args...)...)
 			assert.NotContains(t, string(stderr), "panix-test-secret-command")
@@ -424,10 +412,8 @@ func TestDeployRejectsBuiltInCopyWithoutDestination(t *testing.T) {
 	t.Parallel()
 
 	root := nixTestProject(t)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "no-destination.nix"), []byte(`{
-  imports = [ ./panix.nix ];
-  fleet.flakes.local.installables.nixosConfigurations.web.nix.copy_default_flags = [ ];
-}`), 0o600))
+	writePanixExtension(t, root, "no-destination.nix", `
+  fleet.flakes.local.installables.nixosConfigurations.web.nix.copy_default_flags = [ ];`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "deploy", "-c", "no-destination.nix", "--dry-run", "--require-all-success")
 	require.Error(t, err)
@@ -439,9 +425,9 @@ func TestConfigEvalChecksTargetFlake(t *testing.T) {
 	t.Parallel()
 
 	root := nixTestProject(t)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "flake.nix"), []byte(`{
+	writeFixtureFile(t, filepath.Join(root, "flake.nix"), `{
   outputs = { self }: { nixosConfigurations.unrelated = { }; };
-}`), 0o600))
+}`)
 
 	_, stderr, err := runCLI(t, root, nil, "config", "eval", "--validate.flakes=false")
 	require.Error(t, err, "%s", stderr)
@@ -454,20 +440,16 @@ func TestConfigEvalAndDeployTreatDashPrefixedFlakeAsPath(t *testing.T) {
 	root := nixTestProject(t)
 	target := filepath.Join(root, "--target")
 	require.NoError(t, os.Mkdir(target, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(target, "flake.nix"), []byte(`{
+	writeFixtureFile(t, filepath.Join(target, "flake.nix"), `{
   outputs = { self }: { nixosConfigurations.web.config.system.build.toplevel = true; };
-}`), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "with-target.nix"), []byte(`{
-  imports = [ ./panix.nix ];
-  fleet.flakes.local.url = "--target";
-}`), 0o600))
+}`)
+	writePanixExtension(t, root, "with-target.nix", `
+  fleet.flakes.local.url = "--target";`)
 
-	stdout, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "with-target.nix")
-	require.NoError(t, err, "%s", stderr)
+	stdout, _ := runSuccessfulCLI(t, root, nil, "config", "eval", "-c", "with-target.nix")
 	assert.Contains(t, string(stdout), `"url": "./--target"`)
 
-	stdout, stderr, err = runCLI(t, root, nil, "deploy", "-c", "with-target.nix", "--dry-run", "--output-mode=json")
-	require.NoError(t, err, "%s", stderr)
+	stdout, _ = runSuccessfulCLI(t, root, nil, "deploy", "-c", "with-target.nix", "--dry-run", "--output-mode=json")
 	assert.Contains(t, string(stdout), "./--target#nixosConfigurations.web.config.system.build.toplevel")
 }
 
@@ -475,13 +457,11 @@ func TestConfigEvalChecksBootstrapSourceEvenWhenDisabled(t *testing.T) {
 	t.Parallel()
 
 	root := nixTestProject(t)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "with-bootstrap-source.nix"), []byte(`{
-  imports = [ ./panix.nix ];
+	writePanixExtension(t, root, "with-bootstrap-source.nix", `
   fleet.flakes.local.installables.nixosConfigurations.web.machines.a-peer.bootstrap.disk_encryption_keys = [{
     local_path = "./missing-test-source";
     remote_path = "/run/panix-test-source";
-  }];
-}`), 0o600))
+  }];`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "with-bootstrap-source.nix", "--validate.bootstrap-secrets=false")
 	require.Error(t, err)
@@ -499,8 +479,7 @@ func TestConfigEvalChecksSkipNamesWithoutSelectingAWorkflow(t *testing.T) {
 	assert.Contains(t, string(stderr), "activte")
 	assert.Empty(t, stdout)
 
-	stdout, stderr, err = runCLI(t, root, nil, "config", "eval", "--skip-phases=inspect")
-	require.NoError(t, err, "%s", stderr)
+	stdout, _ = runSuccessfulCLI(t, root, nil, "config", "eval", "--skip-phases=inspect")
 	assert.True(t, json.Valid(stdout))
 }
 
@@ -522,9 +501,9 @@ func TestConfigEvalRejectsImportOutsideProject(t *testing.T) {
 	root := nixTestProject(t)
 	outside := filepath.Join(t.TempDir(), "outside.nix")
 
-	require.NoError(t, os.WriteFile(outside, []byte("{ }"), 0o600))
+	writeFixtureFile(t, outside, "{ }")
 	require.NoError(t, os.Symlink(outside, filepath.Join(root, "escaped.nix")))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "common.nix"), []byte("{ imports = [ ./escaped.nix ]; }"), 0o600))
+	writeFixtureFile(t, filepath.Join(root, "common.nix"), "{ imports = [ ./escaped.nix ]; }")
 	require.NoError(t, os.Rename(filepath.Join(root, "panix.nix"), filepath.Join(root, "custom.nix")))
 
 	_, stderr, err := runCLI(t, root, []string{"PANIX_CONFIG=custom.nix"}, "config", "eval")
@@ -536,10 +515,8 @@ func TestConfigEvalRejectsReadOutsidePinnedLib(t *testing.T) {
 	t.Parallel()
 
 	root := nixTestProject(t)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "outside-lib.nix"), []byte(`{
-  imports = [ ./panix.nix ];
-  flags.log_file = builtins.readFile ((builtins.toString <panix-lib>) + "/../COPYING");
-}`), 0o600))
+	writePanixExtension(t, root, "outside-lib.nix", `
+  flags.log_file = builtins.readFile ((builtins.toString <panix-lib>) + "/../COPYING");`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "outside-lib.nix")
 	require.Error(t, err)
@@ -551,11 +528,10 @@ func TestInitAndLegacyConfig(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	stdout, stderr, err := runCLI(t, root, nil, "init")
-	require.NoError(t, err, "%s\n%s", stdout, stderr)
+	runSuccessfulCLI(t, root, nil, "init")
 	assert.FileExists(t, filepath.Join(root, "panix.nix"))
 
-	_, stderr, err = runCLI(t, root, nil, "config", "eval", "-c", "panix.yml")
+	_, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "panix.yml")
 	require.Error(t, err)
 	assert.Contains(t, string(stderr), "use a Nix file (see the Panix release notes)")
 }
@@ -572,6 +548,27 @@ func nixTestProject(t *testing.T) string {
 	require.NoError(t, os.CopyFS(root, os.DirFS("testdata/project")))
 
 	return root
+}
+
+func writeFixtureFile(t *testing.T, path, source string) {
+	t.Helper()
+
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+}
+
+func writePanixExtension(t *testing.T, dir, file, attrs string) {
+	t.Helper()
+
+	writeFixtureFile(t, filepath.Join(dir, file), "{\n  imports = [ ./panix.nix ];"+attrs+"\n}")
+}
+
+func runSuccessfulCLI(t *testing.T, root string, extraEnv []string, args ...string) ([]byte, []byte) {
+	t.Helper()
+
+	stdout, stderr, err := runCLI(t, root, extraEnv, args...)
+	require.NoError(t, err, "%s\n%s", stdout, stderr)
+
+	return stdout, stderr
 }
 
 func runCLI(t *testing.T, root string, extraEnv []string, args ...string) ([]byte, []byte, error) {

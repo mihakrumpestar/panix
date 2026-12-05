@@ -42,8 +42,7 @@ func TestConfigEvalThemeFilePrecedence(t *testing.T) {
 			t.Parallel()
 
 			args := append([]string{"config", "eval", "-c", "policy/project.nix"}, test.args...)
-			stdout, stderr, err := runCLI(t, root, test.env, args...)
-			require.NoError(t, err, "%s\n%s", stdout, stderr)
+			stdout, _ := runSuccessfulCLI(t, root, test.env, args...)
 			assert.Contains(t, string(stdout), `"theme": `+strconv.Quote(test.want))
 		})
 	}
@@ -60,10 +59,8 @@ func nixTestProjectWithThemes(t *testing.T) string {
 		require.NoError(t, os.Rename(filepath.Join(root, file), filepath.Join(policy, file)))
 	}
 
-	require.NoError(t, os.WriteFile(filepath.Join(policy, "project.nix"), []byte(`{
-  imports = [ ./panix.nix ];
-  flags.tui = { theme = "from-project"; themes_file = "saved.nix"; };
-}`), 0o600))
+	writePanixExtension(t, policy, "project.nix", `
+  flags.tui = { theme = "from-project"; themes_file = "saved.nix"; };`)
 
 	for file, name := range map[string]string{
 		"saved.nix":        "from-project",
@@ -71,8 +68,7 @@ func nixTestProjectWithThemes(t *testing.T) string {
 		"cli.nix":          "from-cli",
 		"panix-themes.nix": "from-local",
 	} {
-		value := "{ themes." + name + " = { }; }\n"
-		require.NoError(t, os.WriteFile(filepath.Join(root, file), []byte(value), 0o600))
+		writeFixtureFile(t, filepath.Join(root, file), "{ themes."+name+" = { }; }\n")
 	}
 
 	return root

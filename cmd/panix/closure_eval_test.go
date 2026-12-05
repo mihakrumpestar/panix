@@ -20,7 +20,7 @@ func TestClosureEvalSelectedInstallable(t *testing.T) {
 
 	root := nixTestProject(t)
 	name := "panix-closure-eval-" + filepath.Base(filepath.Dir(root))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "flake.nix"), []byte(fmt.Sprintf(`{
+	writeFixtureFile(t, filepath.Join(root, "flake.nix"), fmt.Sprintf(`{
   inputs.fixture.url = "path:./input";
   outputs = { self, fixture }: {
     nixosConfigurations.web.config.system.build.toplevel = builtins.derivation {
@@ -29,10 +29,9 @@ func TestClosureEvalSelectedInstallable(t *testing.T) {
       builder = "/nonexistent-panix-test-builder";
     };
   };
-}`, name)), 0o600))
+}`, name))
 
-	stdout, stderr, err := runCLI(t, root, nil, "eval")
-	require.NoError(t, err, "%s\n%s", stdout, stderr)
+	stdout, _ := runSuccessfulCLI(t, root, nil, "eval")
 	assert.NoFileExists(t, filepath.Join(root, "flake.lock"))
 	assert.NoFileExists(t, filepath.Join(root, "unexpected-build"))
 
@@ -80,25 +79,21 @@ func checkClosureEvalSelection(t *testing.T, root string, original []byte) {
 
 	// The peer selects the same closure, but excludes its configured builder.
 	// Closure evaluation does not initialize SSH or require a deployable fleet.
-	peer, stderr, err := runCLI(t, root, nil, "eval", "--tags=a-peer")
-	require.NoError(t, err, "%s\n%s", peer, stderr)
+	peer, _ := runSuccessfulCLI(t, root, nil, "eval", "--tags=a-peer")
 	assert.JSONEq(t, string(original), string(peer))
 
 	t.Run("deduplicates a custom type with the same closure reference", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, os.WriteFile(filepath.Join(root, "alias.nix"), []byte(`{
-  imports = [ ./panix.nix ];
+		writePanixExtension(t, root, "alias.nix", `
   output_types.alias = {
     system_level = true;
     output_type_attr = "nixosConfigurations";
     build_path = "config.system.build.toplevel";
   };
-  fleet.flakes.local.installables.alias.web.machines.alternate = { };
-}`), 0o600))
+  fleet.flakes.local.installables.alias.web.machines.alternate = { };`)
 
-		alias, aliasStderr, aliasErr := runCLI(t, root, nil, "eval", "-c", "alias.nix")
-		require.NoError(t, aliasErr, "%s\n%s", alias, aliasStderr)
+		alias, _ := runSuccessfulCLI(t, root, nil, "eval", "-c", "alias.nix")
 		assert.JSONEq(t, string(original), string(alias))
 	})
 }
@@ -107,7 +102,7 @@ func TestClosureEvalRejectsImportFromDerivation(t *testing.T) {
 	t.Parallel()
 
 	root := nixTestProject(t)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "flake.nix"), []byte(`{
+	writeFixtureFile(t, filepath.Join(root, "flake.nix"), `{
   inputs.fixture.url = "path:./input";
   nixConfig.allow-import-from-derivation = true;
   outputs = { self, fixture }: {
@@ -117,14 +112,13 @@ func TestClosureEvalRejectsImportFromDerivation(t *testing.T) {
       builder = "/nonexistent-panix-test-builder";
     });
   };
-}`), 0o600))
+}`)
 
 	// Simulate trusting the flake setting without reading or changing the user's trust.
 	dataHome := t.TempDir()
 	trustDir := filepath.Join(dataHome, "nix")
 	require.NoError(t, os.Mkdir(trustDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(trustDir, "trusted-settings.json"),
-		[]byte(`{"allow-import-from-derivation":{"true":true}}`), 0o600))
+	writeFixtureFile(t, filepath.Join(trustDir, "trusted-settings.json"), `{"allow-import-from-derivation":{"true":true}}`)
 
 	env := []string{"XDG_DATA_HOME=" + dataHome, "NIX_CONFIG=builders =\nsubstitute = false"}
 	stdout, stderr, err := runCLI(t, root, env, "eval")

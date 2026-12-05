@@ -41,13 +41,12 @@ type cliCmd struct {
 }
 
 func main() {
-	cli := cliCmd{}
-
-	if len(os.Args) <= 1 {
-		os.Args = append(os.Args, "--help")
+	args := []string{"--help"}
+	if len(os.Args) > 1 {
+		args = os.Args[1:]
 	}
 
-	parser := kong.Must(&cli,
+	parser := kong.Must(&cliCmd{},
 		kong.Name("panix"),
 		kong.Description("Universal Nix Deployment Orchestrator"),
 		kong.Vars{"version": gen.Version()},
@@ -55,40 +54,39 @@ func main() {
 		kong.PostBuild(showWorkflowDefaults),
 	)
 
-	// Derive phase names and activation modes from their source-of-truth
-	// registries so the predictors stay in sync if new values are added.
-	phaseNames := make([]string, len(phase.PhasesInOrder()))
-	for i, p := range phase.PhasesInOrder() {
+	// Register walks the entire CLI model before the completer checks COMP_LINE.
+	if os.Getenv("COMP_LINE") != "" {
+		registerCompletion(parser)
+	}
+
+	ctx, err := parser.Parse(args)
+	parser.FatalIfErrorf(err)
+
+	ctx.FatalIfErrorf(ctx.Run())
+}
+
+func registerCompletion(parser *kong.Kong) {
+	phases := phase.PhasesInOrder()
+
+	phaseNames := make([]string, len(phases))
+	for i, p := range phases {
 		phaseNames[i] = string(p)
 	}
 
-	// Register shell completion handlers. Must be called before Parse.
-	// When the binary is invoked by a shell completion mechanism (COMP_LINE set),
-	// kongcompletion intercepts the call, prints completions to stdout, and exits early.
-	kongcompletion.Register(parser,
-		// File path predictors
-		kongcompletion.WithPredictor("file", complete.PredictFiles("*")),
-		kongcompletion.WithPredictor("nix-file", complete.PredictFiles("*.nix")),
-		kongcompletion.WithPredictor("json-file", complete.PredictFiles("*.json")),
-		kongcompletion.WithPredictor("log-file", complete.PredictFiles("*.log")),
-		kongcompletion.WithPredictor("dir", complete.PredictDirs("*")),
-		// Enum predictors for fixed-value flags
-		kongcompletion.WithPredictor("phase", complete.PredictSet(phaseNames...)),
-		kongcompletion.WithPredictor("output-mode", complete.PredictSet(
+	kongcompletion.Register(parser, kongcompletion.WithPredictors(map[string]complete.Predictor{
+		"file":            complete.PredictFiles("*"),
+		"nix-file":        complete.PredictFiles("*.nix"),
+		"json-file":       complete.PredictFiles("*.json"),
+		"log-file":        complete.PredictFiles("*.log"),
+		"dir":             complete.PredictDirs("*"),
+		"phase":           complete.PredictSet(phaseNames...),
+		"activation-mode": complete.PredictSet(installable.ActivationModes()...),
+		"output-mode": complete.PredictSet(
 			string(flags.OutputModeTui),
 			string(flags.OutputModeConsole),
 			string(flags.OutputModeJSON),
-		)),
-		kongcompletion.WithPredictor("activation-mode", complete.PredictSet(
-			installable.ActivationModes()...,
-		)),
-	)
-
-	ctx, err := parser.Parse(os.Args[1:])
-	parser.FatalIfErrorf(err)
-
-	err = ctx.Run()
-	ctx.FatalIfErrorf(err)
+		),
+	}))
 }
 
 // Use placeholders, not Kong defaults: the saved flags are resolved by the Nix schema.
@@ -111,10 +109,12 @@ func showWorkflowDefaults(parser *kong.Kong) error {
 
 		switch value := defaults[flag.Name].(type) {
 		case string:
-			flag.PlaceHolder = value // Durations are strings in Nix but unquoted in help.
+			// Quote actual strings, not durations serialized as strings by Nix.
 			if flag.Target.Kind() == reflect.String {
-				flag.PlaceHolder = strconv.Quote(value)
+				value = strconv.Quote(value)
 			}
+
+			flag.PlaceHolder = value
 		case json.Number:
 			flag.PlaceHolder = value.String()
 		}
