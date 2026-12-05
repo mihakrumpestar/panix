@@ -19,14 +19,12 @@ Note that it was made with an older version of TUI, and therefore looks differen
 
 ## Two Bootstrap Modes
 
-The Bootstrap phase runs one of two modes, picked by the installable type's bootstrap mode (built-in types infer it, custom types declare `bootstrap_mode`, see [Output Types](/configuration/output-types/)):
+The installable type selects the bootstrap mode. [Built-in output types](/configuration/output-types/) have a preset; custom types opt in with `bootstrap_mode` under `output_types`. Targets without a bootstrap mode must already have Nix.
 
 | Mode | Types | What runs |
 |------|-------|-----------|
 | **NixOS bootstrap** | `nixosConfigurations`, custom types with `bootstrap_mode = "nixos";` | kexec into a NixOS installer (if needed), disko partitioning, `nixos-install`, reboot |
-| **Nix installer bootstrap** | `systemConfigs`, `homeConfigurations`, `darwinConfigurations`, `nixOnDroidConfigurations`, `packages`, `maidConfigurations`, custom types with `bootstrap_mode = "nix-install";` | fetch and run the Nix installer when the target lacks `nix`, before Build, Transfer, Secrets, and Activate |
-
-Custom output types are not bootstrapped by default: their targets must already have Nix. They opt in by declaring `bootstrap_mode` in their `output_types` declaration (see [Output Types](/configuration/output-types/)).
+| **Nix installer bootstrap** | All other built-in types, custom types with `bootstrap_mode = "nix-install";` | fetch and run the Nix installer when the target lacks `nix`, before Build, Transfer, Secrets, and Activate |
 
 ## NixOS Bootstrap
 
@@ -78,20 +76,16 @@ After writing the file, Panix marks it for addition (`git add -N`, forced when g
 
 ### Encryption Password
 
-If your bootstrap uses disk encryption, create the password file:
+If your bootstrap uses disk encryption, create the password file to list in `bootstrap.disk_encryption_keys`:
 
 ```sh
 # `-n` prevents adding newline (problematic for password enrollment)
 echo -n "test" > /tmp/disko-encryption-password.txt
 ```
 
-When specified as a disk encryption key in config, this file is transferred to the target during bootstrap, before disko runs.
-
 ## Nix Installer Bootstrap
 
-Every non-NixOS built-in type, and every custom type with `bootstrap_mode = "nix-install";`, can install Nix during Bootstrap when the target lacks it. This covers `systemConfigs` (system-manager), `homeConfigurations`, `darwinConfigurations`, `nixOnDroidConfigurations`, `packages`, and `maidConfigurations` targets, including Debian, Ubuntu, and macOS.
-
-The flow:
+This mode installs Nix when it is missing, including on Debian, Ubuntu, and macOS targets:
 
 1. **Inspect** probes `nix` on the target; a missing Nix is expected and tolerated (unless `disable_nix_install` is set, see below)
 2. **Bootstrap** fetches the installer to the target (with `curl` for URLs, with `rsync` for local paths) and marks it executable, runs it elevated with the configured args (a shell script runs via its shebang, an installer binary runs directly), verifies `nix` works, then runs `post_bootstrap_hooks`

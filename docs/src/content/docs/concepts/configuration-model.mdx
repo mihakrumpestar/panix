@@ -58,7 +58,7 @@ The `user` field is meaningful for every installable type. For user-level types 
 Each (installable, machine) pair is independent: no activation ordering, no gating when bootstrapping. If the target machine is in the NixOS installer, non-`nixosConfigurations` types also try to run; pass `--tags=nixosConfigurations` on bootstrap to exclude them.
 :::
 
-Each installable type auto-infers its build path, activation mechanism, profile path, whether profile setting is needed, and its bootstrap mode (NixOS bootstrap for `nixosConfigurations`, Nix installer bootstrap for the other built-in types; custom types declare `bootstrap_mode` under `output_types` to opt in, see the [Bootstrap guide](/guides/bootstrap/)). The built-in types, their activation mechanics, and custom type declarations under `output_types` are covered in [Output Types](/configuration/output-types/).
+See [Output Types](/configuration/output-types/) for built-in build paths, activation and profile settings, and custom `output_types` declarations. The [Bootstrap guide](/guides/bootstrap/) explains how the type selects a bootstrap mode.
 
 ## Disabling Parts of the Configuration
 

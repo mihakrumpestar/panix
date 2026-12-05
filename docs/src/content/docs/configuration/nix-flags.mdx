@@ -5,18 +5,14 @@ sidebar:
   order: 5
 ---
 
-Panix builds each Nix command line from a command prefix, base flags, and extra flags. Set these under `nix` on the installable that uses them.
+Panix assembles each Nix command from a command prefix, base flags, then extra flags. Set these under `nix` on the installable that uses them.
 
 ## Default Flags and Extra Flags
-
-Panix splits the flags it passes to each command into two categories.
 
 | Category | Fields | Behavior |
 |----------|--------|----------|
 | **Default flags** | `experimental_features`, `build_default_flags`, `copy_default_flags`, `nixos_install_default_flags`, `profile_add_default_flags`, `nix_env_list_generations_default_flags`, `nix_env_set_default_flags` | **Replace** the built-in base flags when set. Leave a field unset to use the built-in defaults, or set it to `[]` to clear them. |
 | **Extra flags** | `extra_flags` (applies to `nix build` and `nix copy` only), `build_flags`, `copy_flags`, `nixos_install_flags` | **Append** after the base flags for that command. |
-
-Panix assembles each command as the default flags followed by the extra flags.
 
 ### Built-in Defaults
 
@@ -40,7 +36,7 @@ Panix reads the store path from the build output. Removing `--print-out-paths` f
 
 ### Runtime Variables
 
-Five default flag lists carry a value Panix supplies per step: `copy_default_flags`, `nixos_install_default_flags`, `profile_add_default_flags`, `nix_env_list_generations_default_flags` and `nix_env_set_default_flags`. They may reference that value with a placeholder, which Panix expands itself, so it works in an argv that no shell ever sees.
+The default flag lists below can reference values Panix supplies per step. Panix expands these placeholders itself, so they also work when no shell sees the arguments.
 
 | Variable | Value | Expanded in |
 |----------|-------|-------------|
@@ -214,7 +210,7 @@ Some steps rely on the shape of their command's output or on its exit status.
 
 ## Other Hardware Config Generators
 
-`hardware_config.generate.command` and `hardware_config.generate.args` replace `nixos-generate-config`. [`nixos-facter`](https://github.com/nix-community/nixos-facter) is one such replacement: it takes no flags and prints a JSON report, which Panix accepts in place of a NixOS module.
+`hardware_config.generate.command` and `hardware_config.generate.args` replace `nixos-generate-config`. [`nixos-facter`](https://github.com/nix-community/nixos-facter) is one such replacement: it takes no flags and prints a JSON report, which Panix accepts in place of a NixOS module. After switching generators, use [`panix hardware-config`](/cli/other-commands/#hardware-config) to recapture without deploying.
 
 Add this to the machine:
 
@@ -241,8 +237,6 @@ hardware.facter.reportPath = ./facter.json;
 nixos-facter needs root, which Panix already provides; use an absolute path if the tool is not on root's `PATH`. The report contains hardware identifiers, so review it before committing. The capture must be a single JSON object: Panix merges stderr into the same stream, so one warning line from the tool or the target fails it.
 
 `args = [ ];` means "run with no flags" rather than using the default flags. Without those flags, the default `nixos-generate-config` would write to `/etc/nixos` instead of printing to stdout, so Panix rejects that combination.
-
-To capture the config again after changing the generator, without a deploy, run [`panix hardware-config`](/cli/other-commands/#hardware-config). It runs Inspect and then the hardware-config phase, which regenerates the local file for every installed machine that sets `hardware_config.path` and stages it in git (best effort). A machine still in the installer already gets its config from Inspect, and a pre-kexec machine needs a deploy.
 
 ## Environment Variables
 

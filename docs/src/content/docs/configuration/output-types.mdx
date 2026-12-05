@@ -23,7 +23,7 @@ Each built-in type auto-infers its build path, activation mechanism, profile pat
 | `maidConfigurations` | [nix-maid](https://codeberg.org/viperML/nix-maid) | `bin/activate` |
 {/* OUTPUT_TYPES_END */}
 
-Every built-in type is bootstrappable: `nixosConfigurations` via the NixOS bootstrap (kexec, disko, `nixos-install`), the other types via the Nix installer bootstrap, which installs Nix on targets that lack it before Build, Transfer, Secrets, and Activate (see the [Bootstrap guide](/guides/bootstrap/)).
+Every built-in type supports bootstrap. See [Two Bootstrap Modes](/guides/bootstrap/#two-bootstrap-modes) for which workflow runs for each type.
 
 System-level types activate as root (via the configured `sudo_program`, or bare when the SSH user is already root; a non-root target user can also be chosen with the `user` field, see the [configuration model](/concepts/configuration-model/)). User-level types activate as the SSH user. To deploy a user-level installable to a different user, set the `user` field on the installable (see the [configuration model](/concepts/configuration-model/)).
 

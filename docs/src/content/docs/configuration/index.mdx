@@ -13,8 +13,6 @@ The Nix package includes the pinned `nixpkgs.lib` in its store closure. Use a mo
 
 ## Fleet Tree
 
-Flakes contain installables, and each installable names its deployment machines. Settings belong at the level that uses them.
-
 ```nix
 {
   fleet.flakes.my-flake.installables.nixosConfigurations.webserver.machines.web-01 = { };
@@ -28,10 +26,8 @@ See the [Quick Start](/getting-started/) and [configuration model](/concepts/con
 | Key | Purpose |
 |-----|---------|
 | `fleet` | Deployment topology |
-| `flags` | Saved workflow options, such as tag filtering, activation, logging, and TUI settings |
+| [`flags`](/configuration/reference/#saved-workflow-flags) | Saved workflow options, such as tag filtering, activation, logging, and TUI settings; see the reference for override precedence |
 | `output_types` | Reusable presets for custom output types |
-
-For saved flags, an explicit CLI value beats an explicitly set `PANIX_*` environment value, which beats `flags` in Nix. See the [reference](/configuration/reference/#saved-workflow-flags) for examples.
 
 ## In This Section
 

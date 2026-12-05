@@ -81,7 +81,7 @@ Regenerate the hardware config, without a deploy:
 panix hardware-config
 ```
 
-Use it when switching generators or migrating to another tool: changing `hardware_config.generate` and re-running replaces the stored file without a build, transfer, or activation.
+Use it when switching generators or migrating to another tool: changing `hardware_config.generate` and re-running replaces the stored file without a build, transfer, or activation. Panix marks the file for addition to Git, on a best-effort basis.
 
 It runs Inspect and then a hardware-config phase, so it has the usual TUI, console, and JSON output. The phase is not part of a deploy: Inspect already generates the file for a machine it finds in the NixOS installer, so this phase covers machines that are already installed. Machines without `hardware_config.path`, non-NixOS output types, and installer machines are skipped with the reason logged; a pre-kexec machine is an error, because the generator only exists inside the installer. Two machines may not share one path, and a run with no target fails instead of doing nothing.
 

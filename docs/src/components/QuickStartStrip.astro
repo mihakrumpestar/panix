@@ -10,7 +10,13 @@ const steps = [
     lang: "nix",
     meta: 'title="panix.nix" frame="terminal"',
     code: `{
-  fleet.flakes.my-infra.installables.nixosConfigurations.web.machines.web-01 = { };
+  fleet.flakes = {
+    my-infra.installables = {
+      nixosConfigurations.web = {
+        machines.web-01 = { };
+      };
+    };
+  };
 }
 `,
   },
@@ -43,7 +49,7 @@ const steps = [
           {/* Expressive Code renders the highlighted code with a framed
               terminal look, the same engine as every docs code block. */}
           <div class="qs-code">
-            <Code code={step.code} lang={step.lang} meta={step.meta} />
+            <Code code={step.code} lang={step.lang} meta={step.meta} wrap />
           </div>
         </li>
       ))
@@ -52,17 +58,18 @@ const steps = [
 </LandingSection>
 
 <style>
-  .steps {
+  /* Reset the docs list gutter so the cards align with the section heading. */
+  :global(.landing-inner) > .steps {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
     gap: 1.25rem;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   @media (min-width: 50rem) {
-    .steps {
+    :global(.landing-inner) > .steps {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 1.5rem;
     }
@@ -72,7 +79,7 @@ const steps = [
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    padding: 1.25rem;
+    padding: clamp(0.75rem, 3vw, 1.25rem);
     background: var(--sl-color-black);
     border: 1px solid var(--sl-color-gray-5);
     border-radius: 0.5rem;
@@ -119,6 +126,12 @@ const steps = [
 
   .qs-code :global(.expressive-code) {
     font-size: 0.8125rem;
+  }
+
+  @media (max-width: 22rem) {
+    .qs-code :global(.expressive-code) {
+      --ec-codePadInl: 0.5rem;
+    }
   }
 
   .qs-code :global(.expressive-code .frame) {
