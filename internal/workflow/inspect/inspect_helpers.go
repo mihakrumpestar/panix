@@ -320,15 +320,34 @@ func handleUnbootstrapped(exc *executioner.Executioner, machineI *machine.Machin
 // Check as the same user as nix-env, and only skip an absent path under a
 // searchable directory. Existing files, broken links and permissions errors
 // are left to nix-env. No Nix at all is normal before bootstrap.
+// Resolve parent segments lexically like nix-env, after any login-shell expansion.
 const stockGenerationListScript = `
 if ! command -v nix-env >/dev/null && ! command -v nix >/dev/null; then exit 0; fi
-case "/$1/" in
-    */../*) shift; exec "$@" ;;
-esac
-dir=${1%/*}
-if [ "$dir" = "$1" ]; then dir=.; fi
-dir=${dir:-/}
+profile=$1
 shift
+case "/$profile/" in
+    */../*)
+        case "$profile" in
+            /*) ;;
+            *) cwd=$(pwd -P) || exec "$@"; profile=$cwd/$profile ;;
+        esac
+        rest=$profile/
+        profile=
+        while [ -n "$rest" ]; do
+            part=${rest%%/*}
+            rest=${rest#*/}
+            case "$part" in
+                ''|.) ;;
+                ..) profile=${profile%/*} ;;
+                *) profile=$profile/$part ;;
+            esac
+        done
+        profile=${profile:-/}
+        ;;
+esac
+dir=${profile%/*}
+if [ "$dir" = "$profile" ]; then dir=.; fi
+dir=${dir:-/}
 if [ ! -d "$dir" ]; then
     while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
         case "$dir" in

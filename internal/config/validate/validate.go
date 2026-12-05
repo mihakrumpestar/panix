@@ -114,34 +114,19 @@ func validateRemoteBuildPeers(out *installablepkg.Installable) []string {
 // bootstrap_mode must name a BootstrapMode ('nixos' additionally requires
 // system_level: true and the NixOS system toplevel build_path).
 func validateOutputTypes(fleetConfig *fleet.Fleet, declaredPresets installablepkg.CustomOutputTypes) error {
-	var errs []string
-
-	knownTypes := installablepkg.KnownOutputTypes()
-
-	knownTypeStrs := make([]string, len(knownTypes))
-	for i, t := range knownTypes {
-		knownTypeStrs[i] = t.String()
-	}
-
-	errs = append(errs, validateDeclaredPresets(declaredPresets)...)
+	errs := validateDeclaredPresets(declaredPresets)
 
 	for _, flakeEntry := range fleetConfig.Flakes {
 		for typeKey, entry := range flakeEntry.Value.AllInstallables() {
 			out := entry.Value
-			if out == nil || installablepkg.FlakeOutputType(typeKey).IsKnown() {
+			if out == nil {
 				continue
 			}
 
-			if declaredPresets != nil {
-				if _, declared := declaredPresets.Get(typeKey); declared {
-					continue
-				}
+			err := OutputType(installablepkg.FlakeOutputType(typeKey), declaredPresets)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %s", out.Xpath, err))
 			}
-
-			errs = append(errs, fmt.Sprintf(
-				"%s: unknown output type '%s', known types: %s. "+
-					"Custom output types can be declared under 'output_types'",
-				out.Xpath.String(), typeKey, strings.Join(knownTypeStrs, ", ")))
 		}
 	}
 
@@ -150,6 +135,31 @@ func validateOutputTypes(fleetConfig *fleet.Fleet, declaredPresets installablepk
 	}
 
 	return nil
+}
+
+// OutputType checks the type key without validating activation policy.
+func OutputType(typ installablepkg.FlakeOutputType, declared installablepkg.CustomOutputTypes) error {
+	if typ.IsKnown() {
+		return nil
+	}
+
+	if declared != nil {
+		if _, ok := declared.Get(typ.String()); ok {
+			return nil
+		}
+	}
+
+	types := installablepkg.KnownOutputTypes()
+
+	names := make([]string, len(types))
+	for i, t := range types {
+		names[i] = t.String()
+	}
+
+	slices.Sort(names)
+
+	return errors.Errorf("unknown output type '%s', known types: %s. "+
+		"Custom output types can be declared under 'output_types'", typ, strings.Join(names, ", "))
 }
 
 // validateDeclaredPresets checks that the custom output types declared under

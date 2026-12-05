@@ -9,7 +9,7 @@ Panix reads a Nix module from `panix.nix` in your working directory. Set `-c` (`
 
 Only evaluate configuration you trust. Project evaluation is offline and restricts imports to the configuration directory, Panix's schema, and the pinned Nix library. These restrictions do not make it a sandbox for untrusted code. Checking or deploying the target flakes is separate and may require the network.
 
-The Nix package includes the pinned `nixpkgs.lib` in its store closure. Use a module function (`{ lib, ... }: { ... }`) to call helpers such as `lib.genAttrs`; no separate nixpkgs installation is needed. A plain attribute set works too.
+The Nix package includes the pinned `nixpkgs.lib` in its store closure. Use a module function (`{ lib, ... }: { ... }`) to call helpers such as `lib.genAttrs`; no separate nixpkgs installation is needed. Parts of `lib` that read outside its directory, such as `lib.maintainers`, are unavailable. A plain attribute set works too.
 
 ## Fleet Tree
 

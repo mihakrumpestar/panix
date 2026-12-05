@@ -1,15 +1,20 @@
 // Composite TUI benchmarks using zeroterm's line renderer, Bubbles/Lipgloss
 // with Ultraviolet (Bubble Tea's renderer), and cview with tcell.
 //
-// The 200×50 terminal shows 15 and 6 viewport rows, 12 tree rows, and a table
-// separated by styled rules. After an untimed first draw, each iteration
-// applies any scheduled update, composes the frame, and runs its native renderer.
-// The same kind of mock VT consumes terminal bytes for all three renderers.
+// The shared terminal fits 15 and 6 viewport rows, 12 tree rows, and a table
+// with its header and all 10 data rows visible, separated by styled rules.
+// Table contents and row order match; borders, spacing, and other cosmetics
+// stay native to each renderer.
+//
+// After an untimed first draw, each iteration applies any scheduled update,
+// composes the frame, and runs its native renderer. The same kind of mock VT
+// consumes terminal bytes for all three renderers.
 package main
 
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,7 +39,7 @@ import (
 
 const (
 	benchWidth  = 200
-	benchHeight = 50
+	benchHeight = tableTop + tableFitHeight
 
 	largeVPContentLines = 80
 	largeVPVisibleLines = 15
@@ -49,6 +54,10 @@ const (
 	tableWidth       = 80
 	statusColumn     = 1
 	separatorText    = "─── output ───"
+
+	// Cview's table needs a border line before each row (header + data)
+	// and one after the last row. Reserve that height for all adapters.
+	tableFitHeight = 2*(tableRows+1) + 1
 
 	separatorColor = "#6272A4"
 	accentColor    = "#8BE9FD"
@@ -693,7 +702,7 @@ func checkPipelineFrames(t *testing.T, workload pipelineWorkload, pipe framePipe
 	t.Helper()
 
 	workload.warm(pipe)
-	checkTableStatus(t, term, -1, "done")
+	checkPipelineTable(t, term, -1, "done")
 
 	var viewportRows [largeVPVisibleLines]string
 
@@ -747,24 +756,36 @@ func checkPipelineUpdate(t *testing.T, term vt.MockTerm, cadence updateCadence, 
 		t.Fatalf("frame %d: changed %d visible viewport rows, want %d", frame, changed, wantRows)
 	}
 
-	checkTableStatus(t, term, frame, status)
+	checkPipelineTable(t, term, frame, status)
 }
 
-func checkTableStatus(t *testing.T, term vt.MockTerm, frame int, want string) {
+func checkPipelineTable(t *testing.T, term vt.MockTerm, frame int, status string) {
 	t.Helper()
 
-	for y := tableTop; y < benchHeight; y++ {
-		row := terminalRow(term, y)
-		if strings.Contains(row, "item-0") {
-			if !strings.Contains(row, want) {
-				t.Fatalf("frame %d: want table status %q in %q", frame, want, row)
+	var got []string
+
+	for screenRow := tableTop; screenRow < benchHeight; screenRow++ {
+		// Treat box-drawing and block characters (borders and scrollbars) as spacing.
+		row := strings.Map(func(r rune) rune {
+			if '\u2500' <= r && r <= '\u259f' {
+				return ' '
 			}
 
-			return
+			return r
+		}, terminalRow(term, screenRow))
+		if cells := strings.Fields(row); len(cells) > 0 {
+			got = append(got, strings.Join(cells, " "))
 		}
 	}
 
-	t.Fatalf("frame %d: table status row outside visible terminal", frame)
+	want := []string{strings.Join(tableHeaders, " ")}
+	for _, row := range benchTableRows(status) {
+		want = append(want, strings.Join(row, " "))
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("frame %d: visible table rows:\n got %q\nwant %q", frame, got, want)
+	}
 }
 
 func terminalRow(term vt.MockTerm, y int) string {

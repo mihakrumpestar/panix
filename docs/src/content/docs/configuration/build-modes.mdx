@@ -37,7 +37,7 @@ Panix copies from the store recorded at build time. If a target's destination is
 For copies between remote stores, Nix uses the destination's `NIX_SSHOPTS` for both endpoints. Those options can override the source's SSH settings, including disabling host-key checks there. Host-specific SSH config only works where it is compatible with the shared options. Panix does not verify separate policies for the two endpoints.
 
 :::caution
-Prefer an already provisioned builder or bootstrap it in a separate run. A builder bootstrapped as NixOS in the same run can lose its temporary installer store on reboot. Recording the store address does not keep that store available. See the [Bootstrap guide](/guides/bootstrap/).
+Prefer an already provisioned builder or bootstrap it in a separate run. Peers can reach partitioning or Build before the builder is ready. A NixOS builder can also reboot out of its temporary installer before peers finish copying from that store. See the [Bootstrap guide](/guides/bootstrap/).
 :::
 
 ## Configuration

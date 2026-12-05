@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -96,6 +97,29 @@ func checkClosureEvalSelection(t *testing.T, root string, original []byte) {
 		alias, _ := runSuccessfulCLI(t, root, nil, "eval", "-c", "alias.nix")
 		assert.JSONEq(t, string(original), string(alias))
 	})
+}
+
+func TestClosureEvalRejectsUndeclaredOutputType(t *testing.T) {
+	t.Parallel()
+
+	root := nixTestProject(t)
+	writePanixExtension(t, root, "undeclared.nix", `
+  fleet.flakes.local.installables.undeclared.demo.machines.demo.ssh.hostname = "127.0.0.1";`)
+
+	for _, command := range [][]string{{"eval"}, {"build", "--dry-run"}} {
+		t.Run(command[0], func(t *testing.T) {
+			t.Parallel()
+
+			args := slices.Concat(command, []string{"-c", "undeclared.nix", "--tags=demo"})
+			stdout, stderr, err := runCLI(t, root, []string{"NIX_CONFIG=store = dummy://"}, args...)
+			require.Error(t, err, "%s\n%s", stdout, stderr)
+			assert.Contains(t, string(stderr), "local/undeclared/demo: unknown output type 'undeclared'")
+
+			if command[0] == "eval" {
+				assert.Empty(t, stdout)
+			}
+		})
+	}
 }
 
 func TestClosureEvalRejectsImportFromDerivation(t *testing.T) {

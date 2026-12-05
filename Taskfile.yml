@@ -1,10 +1,5 @@
 version: "3"
 
-includes:
-  bench:
-    taskfile: ./tests/e2e
-    flatten: true
-
 vars:
   DEBUG_DIR: ./debug
   PROFILE_DIR: ./profile

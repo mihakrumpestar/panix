@@ -92,16 +92,20 @@ func LoadEvalTargets(args flags.Args) ([]string, time.Duration, error) {
 
 	for _, flakeEntry := range conf.Fleet.Flakes {
 		url := flakeEntry.Value.ResolvedURL()
-		for _, group := range flakeEntry.Value.Installables {
-			typ := installable.FlakeOutputType(group.Key)
+		for typeKey, output := range flakeEntry.Value.AllInstallables() {
+			typ := installable.FlakeOutputType(typeKey)
+
+			typeErr := validate.OutputType(typ, conf.OutputTypes)
+			if typeErr != nil {
+				return nil, 0, errors.Wrapf(typeErr, "%s/%s/%s", flakeEntry.Key, typeKey, output.Key)
+			}
+
 			preset := typ.ResolvePreset(conf.OutputTypes)
 
-			for _, output := range group.Value {
-				ref := url + "#" + installable.ResolveFlakeInstallable(typ, installable.AttributeName(output.Key), preset)
-				if _, ok := seen[ref]; !ok {
-					seen[ref] = struct{}{}
-					refs = append(refs, ref)
-				}
+			ref := url + "#" + installable.ResolveFlakeInstallable(typ, installable.AttributeName(output.Key), preset)
+			if _, ok := seen[ref]; !ok {
+				seen[ref] = struct{}{}
+				refs = append(refs, ref)
 			}
 		}
 	}

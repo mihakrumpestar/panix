@@ -42,7 +42,7 @@ The GitHub Actions workflows use slim devenv profiles so each job only realizes 
 - `devenv --profile ci shell`: only the Go lint/test toolchain (used by `task ci`, the `go:*` tasks and the Nix build job).
 - `devenv --profile docs shell`: only Bun (used by `task docs:*`).
 
-A plain `devenv shell` still enables every tool group. The groups are exposed as options (`panix.groups.<go|docs|e2e|bench|release>.enable`, all default `true`) and can be toggled per invocation, e.g. `devenv --option panix.groups.e2e.enable:bool false shell`.
+A plain `devenv shell` still enables every tool group. The groups are exposed as options (`panix.groups.<go|docs|e2e|release>.enable`, all default `true`) and can be toggled per invocation, e.g. `devenv --option panix.groups.e2e.enable:bool false shell`.
 
 The `task ci` pre-commit hook is registered in every profile so committing always works: it gates commits with `task ci` where the `go` group is active, and is a no-op elsewhere (including the `ci` profile, whose jobs run `task ci` explicitly).
 

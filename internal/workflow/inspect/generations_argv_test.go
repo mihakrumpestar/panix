@@ -151,19 +151,26 @@ func TestReadGenerations_FreshProfileIsQuiet(t *testing.T) {
 		t.Skip("nix-env is not on PATH")
 	}
 
-	mach := newSkipTestMachine(t, false, "")
-	exc, phaseLog := realInspectExecutioner(t, mach)
-	profileDir := filepath.Join(t.TempDir(), "new state", "profiles")
-	profile := filepath.Join(profileDir, "home-manager")
-	nixCfg := testutil.NewNixConfig()
+	for name, prefix := range map[string]string{"plain": "", "parent segment": "present/../"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	require.NoError(t, readTestGenerations(exc, mach, profile, nixCfg))
+			mach := newSkipTestMachine(t, false, "")
+			exc, phaseLog := realInspectExecutioner(t, mach)
+			dir := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "present"), 0o700))
+			profile := dir + "/" + prefix + "new state/profiles/home-manager"
+			nixCfg := testutil.NewNixConfig()
 
-	commandLog, ok := phaseLog.CommandLogs.Last()
-	require.True(t, ok)
-	assert.Empty(t, strings.TrimSpace(commandLog.Output.String()))
-	assert.Nil(t, mach.MetaInspect.Load().Generations)
-	assert.NoDirExists(t, profileDir)
+			require.NoError(t, readTestGenerations(exc, mach, profile, nixCfg))
+
+			commandLog, ok := phaseLog.CommandLogs.Last()
+			require.True(t, ok)
+			assert.Empty(t, strings.TrimSpace(commandLog.Output.String()))
+			assert.Nil(t, mach.MetaInspect.Load().Generations)
+			assert.NoDirExists(t, filepath.Join(dir, "new state", "profiles"))
+		})
+	}
 }
 
 func TestReadGenerations_InvalidProfileDirectoryFails(t *testing.T) {
@@ -199,12 +206,14 @@ func TestReadGenerations_ListsHistoryWithoutCurrentLink(t *testing.T) {
 
 	mach := newSkipTestMachine(t, false, "")
 	exc, _ := realInspectExecutioner(t, mach)
-	profile := filepath.Join(t.TempDir(), "home manager's profile")
+	dir := t.TempDir()
+	profile := filepath.Join(dir, "home manager's profile")
 	require.NoError(t, os.Symlink(t.TempDir(), profile+"-2-link"))
 
 	nixCfg := testutil.NewNixConfig()
 
-	require.NoError(t, readTestGenerations(exc, mach, profile, nixCfg))
+	// nix-env cancels these segments before checking the filesystem.
+	require.NoError(t, readTestGenerations(exc, mach, dir+"/missing/../home manager's profile", nixCfg))
 
 	gens := mach.MetaInspect.Load().Generations
 	require.NotNil(t, gens)

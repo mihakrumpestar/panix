@@ -50,11 +50,6 @@ in
       default = true;
       description = "QEMU VM, ISO and secret-fixture tooling for e2e tests (task go:test:e2e).";
     };
-    bench.enable = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Python stack for benchmark graphing (tests/e2e/bench_graph.py).";
-    };
     release.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -78,16 +73,6 @@ in
       bun.enable = true;
       nodejs.enable = false;
       lsp.enable = false;
-    };
-
-    # Python for benchmark graphing.
-    languages.python = {
-      enable = config.panix.groups.bench.enable;
-      package = pkgs.python3.withPackages (ps: [
-        ps.matplotlib
-        ps.numpy
-        ps.pandas
-      ]);
     };
 
     packages = [
@@ -135,13 +120,11 @@ in
       ci.module = {
         panix.groups.docs.enable = false;
         panix.groups.e2e.enable = false;
-        panix.groups.bench.enable = false;
         panix.groups.release.enable = false;
       };
       docs.module = {
         panix.groups.go.enable = false;
         panix.groups.e2e.enable = false;
-        panix.groups.bench.enable = false;
         panix.groups.release.enable = false;
       };
     };
