@@ -59,22 +59,20 @@ func writeAssets(dir string) error {
 	}
 	defer func() { _ = root.Close() }()
 
-	err = root.WriteFile("eval.nix", evaluator, fileMode)
-	if err != nil {
-		return errors.Wrap(err, "write embedded evaluator")
+	for _, file := range []struct {
+		name, label string
+		data        []byte
+	}{
+		{"eval.nix", "evaluator", evaluator},
+		{"schema.nix", "schema", schema},
+		{"workflow-defaults.json", "workflow defaults", []byte(workflowDefaults)},
+		{"command-defaults.json", "command defaults", []byte(commandDefaults)},
+	} {
+		err = root.WriteFile(file.name, file.data, fileMode)
+		if err != nil {
+			return errors.Wrap(err, "write embedded "+file.label)
+		}
 	}
 
-	err = root.WriteFile("schema.nix", schema, fileMode)
-	if err != nil {
-		return errors.Wrap(err, "write embedded schema")
-	}
-
-	err = root.WriteFile("workflow-defaults.json", []byte(workflowDefaults), fileMode)
-	if err != nil {
-		return errors.Wrap(err, "write embedded workflow defaults")
-	}
-
-	err = root.WriteFile("command-defaults.json", []byte(commandDefaults), fileMode)
-
-	return errors.Wrap(err, "write embedded command defaults")
+	return nil
 }

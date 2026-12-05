@@ -20,50 +20,36 @@ const pinnedLibraryMissing = "pinned nixpkgs.lib is not in the local Nix store; 
 var packagedLibDir string
 
 func resolveLibraryDir(ctx context.Context) (string, error) {
-	if packagedLibDir != "" {
-		err := checkLibraryDir(packagedLibDir)
+	libDir, unavailable := packagedLibDir, "packaged nixpkgs.lib is unavailable"
+	if libDir == "" {
+		narHash, err := lockedNixpkgsNARHash()
 		if err != nil {
-			return "", errors.Wrap(err, "packaged nixpkgs.lib is unavailable")
+			return "", err
 		}
 
-		return packagedLibDir, nil
+		// Calculate the fixed-output source path without consulting or populating the store.
+		cmd := exec.CommandContext(ctx, "nix-store", //nolint:gosec // Fixed command using the hash from the embedded lock.
+			"--store", "dummy://", "--print-fixed-path", "--recursive", "sha256", narHash, "source")
+
+		output, err := cmd.Output()
+		if err != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+
+			return "", errors.Wrap(err, "compute pinned nixpkgs source path with nix-store")
+		}
+
+		libDir = filepath.Join(strings.TrimSpace(string(output)), "lib")
+		unavailable = pinnedLibraryMissing
 	}
 
-	sourceDir, err := pinnedSourceDir(ctx)
+	err := checkLibraryDir(libDir)
 	if err != nil {
-		return "", err
-	}
-
-	libDir := filepath.Join(sourceDir, "lib")
-
-	err = checkLibraryDir(libDir)
-	if err != nil {
-		return "", errors.Wrap(err, pinnedLibraryMissing)
+		return "", errors.Wrap(err, unavailable)
 	}
 
 	return libDir, nil
-}
-
-func pinnedSourceDir(ctx context.Context) (string, error) {
-	narHash, err := lockedNixpkgsNARHash()
-	if err != nil {
-		return "", err
-	}
-
-	// Calculate the fixed-output source path without consulting or populating the store.
-	cmd := exec.CommandContext(ctx, "nix-store", //nolint:gosec // Fixed command using the hash from the embedded lock.
-		"--store", "dummy://", "--print-fixed-path", "--recursive", "sha256", narHash, "source")
-
-	output, err := cmd.Output()
-	if err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-
-		return "", errors.Wrap(err, "compute pinned nixpkgs source path with nix-store")
-	}
-
-	return strings.TrimSpace(string(output)), nil
 }
 
 func lockedNixpkgsNARHash() (string, error) {

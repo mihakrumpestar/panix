@@ -16,6 +16,7 @@ let
   };
   strings = types.listOf text;
   string = optional text;
+  emptyText = field text "";
   boolean = field types.bool false;
   list = field strings [ ];
   args = optional strings;
@@ -45,6 +46,7 @@ let
         values:
         if hasEntries values then values else throw "${description} At least one entry is required.";
     };
+  requiredNamed = options: nonEmpty (named options) (values: values != { });
 
   transferSources = field (types.listOf (record {
     local_path = string "Local path of the file or directory to transfer.";
@@ -116,9 +118,7 @@ let
   };
 
   installable = {
-    machines = nonEmpty (named machine) (
-      values: values != { }
-    ) "Deployment targets keyed by machine name.";
+    machines = requiredNamed machine "Deployment targets keyed by machine name.";
     disabled = boolean "Disable this installable.";
     build_on = optional nonEmptyText "Machine key to build on; unset builds locally.";
     user = string "Target user for activation; unset uses the SSH username.";
@@ -181,6 +181,7 @@ let
   # Concrete defaults also displayed in CLI help, keyed by long flag name.
   workflowDefaults = builtins.fromJSON (builtins.readFile ./workflow-defaults.json);
   workflowDefault = type: flag: field type workflowDefaults.${flag};
+  workflowText = workflowDefault text;
 
   savedFlags = {
     output = field (types.enum [
@@ -191,11 +192,9 @@ let
     ]) "" "Output mode; empty chooses automatically based on the terminal.";
     tags = list "Filter targets by tags.";
     skip_phases = list "Workflow phases to skip.";
-    timeout = workflowDefault text "timeout" "Per-command timeout as a Go duration string.";
+    timeout = workflowText "timeout" "Per-command timeout as a Go duration string.";
     activation_mode = section {
-      alltypes =
-        field text ""
-          "Override the activation mode for all output types, taking precedence over pertype.";
+      alltypes = emptyText "Override the activation mode for all output types, taking precedence over pertype.";
       pertype = field (types.attrsOf text) { } "Activation-mode overrides by output type.";
     } "Saved activation mode overrides.";
     validate = section {
@@ -204,23 +203,19 @@ let
     } "Validation settings.";
     require_all_success = boolean "Require all tasks to succeed; disable TUI retries and restarts.";
     exit_on_complete = boolean "Exit the TUI when the workflow completes.";
-    local_machine_hostname = field text "" "Local machine's hostname; empty uses the runtime hostname.";
+    local_machine_hostname = emptyText "Local machine's hostname; empty uses the runtime hostname.";
     dry_run = boolean "Show planned actions without executing them.";
     dry_run_with_inspect = boolean "Show planned actions but run real inspection queries.";
     out_links = boolean "Create GC root outlinks for locally built installables.";
-    out_links_dir = workflowDefault text "out-links-dir" "Runtime directory for build outlinks.";
+    out_links_dir = workflowText "out-links-dir" "Runtime directory for build outlinks.";
     logging = section {
       log = boolean "Enable logging to a file.";
-      log_file =
-        workflowDefault text "log-file"
-          "Runtime path for the log file; its name gains a timestamp.";
+      log_file = workflowText "log-file" "Runtime path for the log file; its name gains a timestamp.";
       debug = boolean "Enable debug logging.";
-      progress_interval =
-        workflowDefault text "logging.progress-interval"
-          "Go duration between console or JSON progress messages; 0s disables them.";
+      progress_interval = workflowText "logging.progress-interval" "Go duration between console or JSON progress messages; 0s disables them.";
     } "Logging settings.";
     snapshot = section {
-      dir = workflowDefault text "snapshot.dir" "Runtime directory for snapshots.";
+      dir = workflowText "snapshot.dir" "Runtime directory for snapshots.";
       on_retry = boolean "Save a snapshot before retrying.";
       on_exit = boolean "Save a snapshot on exit.";
     } "Snapshot settings.";
@@ -234,41 +229,31 @@ let
       command_output_max_lines =
         workflowDefault types.ints.unsigned "tui.command-output-max-lines"
           "Maximum output lines to keep per command.";
-      theme = workflowDefault text "tui.theme" "TUI color theme name.";
-      themes_file =
-        field text ""
-          "Runtime path to the local Nix themes file; empty discovers ./panix-themes.nix.";
+      theme = workflowText "tui.theme" "TUI color theme name.";
+      themes_file = emptyText "Runtime path to the local Nix themes file; empty discovers ./panix-themes.nix.";
     } "Terminal UI settings.";
     profile = section {
-      cpu = field text "" "Runtime path for the CPU profile.";
-      mem = field text "" "Runtime path for the memory profile.";
-      block = field text "" "Runtime path for the block profile.";
-      mutex = field text "" "Runtime path for the mutex profile.";
-      goroutine = field text "" "Runtime path for the goroutine profile.";
+      cpu = emptyText "Runtime path for the CPU profile.";
+      mem = emptyText "Runtime path for the memory profile.";
+      block = emptyText "Runtime path for the block profile.";
+      mutex = emptyText "Runtime path for the mutex profile.";
+      goroutine = emptyText "Runtime path for the goroutine profile.";
     } "Runtime profile output paths.";
     runtime = section {
       max_concurrency =
         workflowDefault types.ints.unsigned "runtime.max-concurrency"
           "Maximum concurrent workers; zero is unlimited.";
-      disconnect_timeout =
-        workflowDefault text "runtime.disconnect-timeout"
-          "Go duration to wait for a host to disconnect on reboot.";
-      reconnect_timeout =
-        workflowDefault text "runtime.reconnect-timeout"
-          "Go duration to wait for a host to reconnect after reboot.";
-      ssh_reachability_timeout =
-        workflowDefault text "runtime.ssh-reachability-timeout"
-          "Go duration for the SSH reachability probe.";
-      flake_validation_timeout =
-        workflowDefault text "runtime.flake-validation-timeout"
-          "Go duration for each target flake validation probe.";
+      disconnect_timeout = workflowText "runtime.disconnect-timeout" "Go duration to wait for a host to disconnect on reboot.";
+      reconnect_timeout = workflowText "runtime.reconnect-timeout" "Go duration to wait for a host to reconnect after reboot.";
+      ssh_reachability_timeout = workflowText "runtime.ssh-reachability-timeout" "Go duration for the SSH reachability probe.";
+      flake_validation_timeout = workflowText "runtime.flake-validation-timeout" "Go duration for each target flake validation probe.";
     } "Runtime settings.";
   };
 in
 {
   options = {
     fleet = required (record {
-      flakes = nonEmpty (named flake) (values: values != { }) "Target flakes keyed by name.";
+      flakes = requiredNamed flake "Target flakes keyed by name.";
     }) "Fleet topology.";
     flags = section savedFlags "Saved workflow flags; CLI flags and environment overrides take precedence.";
     output_types = field (named outputType) { } "Custom output type declarations keyed by type.";

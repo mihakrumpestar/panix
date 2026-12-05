@@ -39,12 +39,35 @@ let
   select = tagOverride: evaluate tagOverride [ ];
 
   keys = map (entry: entry.key);
+  firstValue = entries: (builtins.head entries).value;
   only =
     key: pairs:
     assert keys pairs == [ key ];
-    (builtins.head pairs).value;
+    firstValue pairs;
   labOnly = result: (only "lab/flake" result.fleet.flakes).installables;
-  cfgMachines = result: (only "cfg0" (only "nixosConfigurations" (labOnly result))).machines;
+  nixosOnly = result: only "nixosConfigurations" (labOnly result);
+  cfgMachines = result: (only "cfg0" (nixosOnly result)).machines;
+
+  expectSelectedKeys =
+    project: tags: expected:
+    let
+      actual = keys (project (select tags));
+    in
+    actual == expected
+    || throw "Tags ${builtins.toJSON tags}: expected keys ${builtins.toJSON expected}, got ${builtins.toJSON actual}";
+
+  labOutputTypeKeys = [
+    "nixosConfigurations"
+    "packages"
+  ];
+  nixosInstallableKeys = [
+    "cfg0"
+    "zulu"
+  ];
+  enabledCfgMachineKeys = [
+    "m0"
+    "m1"
+  ];
 in
 {
   saved_default =
@@ -67,19 +90,11 @@ in
         "m1"
         "m0"
       ];
-    assert
-      keys (cfgMachines result) == [
-        "m0"
-        "m1"
-      ];
+    assert keys (cfgMachines result) == enabledCfgMachineKeys;
     true;
 
   exact_flake_key =
-    assert
-      keys (labOnly (select [ "lab/flake" ])) == [
-        "nixosConfigurations"
-        "packages"
-      ];
+    assert expectSelectedKeys labOnly [ "lab/flake" ] labOutputTypeKeys;
     assert
       (select [
         "lab"
@@ -87,21 +102,9 @@ in
       ]).fleet.flakes == [ ];
     true;
 
-  output_type_key =
-    assert
-      keys (only "nixosConfigurations" (labOnly (select [ "nixosConfigurations" ]))) == [
-        "cfg0"
-        "zulu"
-      ];
-    true;
+  output_type_key = expectSelectedKeys nixosOnly [ "nixosConfigurations" ] nixosInstallableKeys;
 
-  attr_key =
-    assert
-      keys (cfgMachines (select [ "cfg0" ])) == [
-        "m0"
-        "m1"
-      ];
-    true;
+  attr_key = expectSelectedKeys cfgMachines [ "cfg0" ] enabledCfgMachineKeys;
 
   invocation_override =
     let
@@ -111,18 +114,10 @@ in
     assert (only "m1" (cfgMachines result)).tags == [ ];
     true;
 
-  explicit_or_implicit =
-    assert
-      keys (
-        cfgMachines (select [
-          "m1"
-          "canary"
-        ])
-      ) == [
-        "m0"
-        "m1"
-      ];
-    true;
+  explicit_or_implicit = expectSelectedKeys cfgMachines [
+    "m1"
+    "canary"
+  ] enabledCfgMachineKeys;
 
   empty_key_is_not_an_implicit_tag =
     assert
@@ -137,9 +132,9 @@ in
   explicit_empty_keeps_all_enabled_in_order =
     let
       result = select [ ];
-      lab = (builtins.head result.fleet.flakes).value;
-      outputs = (builtins.head lab.installables).value;
-      cfg = (builtins.head outputs).value;
+      lab = firstValue result.fleet.flakes;
+      outputs = firstValue lab.installables;
+      cfg = firstValue outputs;
     in
     assert result.flags.tags == [ ];
     assert
@@ -147,21 +142,9 @@ in
         "lab/flake"
         "zeta"
       ];
-    assert
-      keys lab.installables == [
-        "nixosConfigurations"
-        "packages"
-      ];
-    assert
-      keys outputs == [
-        "cfg0"
-        "zulu"
-      ];
-    assert
-      keys cfg.machines == [
-        "m0"
-        "m1"
-      ];
+    assert keys lab.installables == labOutputTypeKeys;
+    assert keys outputs == nixosInstallableKeys;
+    assert keys cfg.machines == enabledCfgMachineKeys;
     assert !(lab ? disabled) && !(cfg ? disabled);
     true;
 

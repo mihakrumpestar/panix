@@ -2,9 +2,13 @@
 let
   fixture = ./testdata/panix.nix;
   evaluate = modules: import ./eval.nix { inherit lib modules; };
+  rejects = modules: !(builtins.tryEval ((evaluate modules).result)).success;
+  check =
+    cases:
+    builtins.all (name: cases.${name} || throw "Check failed: ${name}") (builtins.attrNames cases);
   inherit ((evaluate [ fixture ]).result) flags fleet output_types;
 
-  keys = map (entry: entry.key);
+  keysEqual = entries: expected: map (entry: entry.key) entries == expected;
   firstValue = entries: (builtins.head entries).value;
   alpha = firstValue fleet.flakes;
   packages = firstValue alpha.installables;
@@ -15,26 +19,9 @@ let
     fixture
     definitions
   ];
-  onInstallable = definitions: withFixture (lib.setAttrByPath installablePath definitions);
-  onDisabledMachine =
-    definitions:
-    withFixture (
-      lib.setAttrByPath (
-        installablePath
-        ++ [
-          "machines"
-          "alpha"
-        ]
-      ) definitions
-    );
-  installablePath = [
-    "fleet"
-    "flakes"
-    "alpha"
-    "installables"
-    "packages"
-    "alpha"
-  ];
+  onInstallable =
+    definitions: withFixture { fleet.flakes.alpha.installables.packages.alpha = definitions; };
+  onDisabledMachine = definitions: onInstallable { machines.alpha = definitions; };
   secretWithMode = permissions: {
     inherit permissions;
     remote_path = "/run/secrets/demo";
@@ -88,82 +75,76 @@ in
     assert documented "build_on" && documented "permissions" && documented "system_level";
     true;
 
-  valid_imports_and_wire_values =
-    assert
-      keys fleet.flakes == [
-        "alpha"
-        "zeta"
-      ];
-    assert alpha.url == ".";
-    assert (builtins.elemAt fleet.flakes 1).value.url == "path:../target";
-    assert
-      keys alpha.installables == [
-        "packages"
-        "zCustom"
-      ];
-    assert
-      keys packages == [
-        "alpha"
-        "zulu"
-      ];
-    assert keys installable.machines == [ "zulu" ];
-    assert
-      keys output_types == [
-        "aCustom"
-        "zCustom"
-      ];
-    assert !(builtins.elemAt output_types 1).value.set_profile;
-    assert installable.build_on == "zulu";
-    assert (builtins.elemAt packages 1).value.build_on == null;
-    assert
+  valid_imports_and_wire_values = check {
+    flake_order = keysEqual fleet.flakes [
+      "alpha"
+      "zeta"
+    ];
+    alpha_url = alpha.url == ".";
+    zeta_url = (builtins.elemAt fleet.flakes 1).value.url == "path:../target";
+    installable_type_order = keysEqual alpha.installables [
+      "packages"
+      "zCustom"
+    ];
+    package_order = keysEqual packages [
+      "alpha"
+      "zulu"
+    ];
+    enabled_machines = keysEqual installable.machines [ "zulu" ];
+    output_type_order = keysEqual output_types [
+      "aCustom"
+      "zCustom"
+    ];
+    custom_profile_disabled = !(builtins.elemAt output_types 1).value.set_profile;
+    build_on_override = installable.build_on == "zulu";
+    build_on_default = (builtins.elemAt packages 1).value.build_on == null;
+    build_command =
       installable.nix.build_command == [
         "nom"
         "build"
       ];
-    assert installable.nix.build_default_flags == [ ];
-    assert
+    build_default_flags = installable.nix.build_default_flags == [ ];
+    copy_default_flags =
       installable.nix.copy_default_flags == [
         "--to"
         "$PANIX_STORE_URL"
         "--no-check-sigs"
       ];
-    assert installable.nix.profile_add_command == null;
-    assert installable.nix.env == { NIX_CONF_DIR = "./nix"; };
-    assert !(machine ? disabled);
-    assert machine.ssh.port == 2222;
-    assert machine.ssh.username == null;
-    assert machine.bootstrap.ssh.hostname == null;
-    assert machine.bootstrap.kexec.image == null;
-    assert machine.rsync_default_flags == [ ];
-    assert machine.rsync_command == [ "rsync" ];
-    assert machine.hardware_config.generate.command == [ "nixos-generate-config" ];
-    assert machine.bootstrap.nix.curl_command == [ "curl" ];
-    assert machine.bootstrap.kexec.tar_command == [ "tar" ];
-    assert (builtins.head machine.secrets).local_path == "./demo-secret";
-    assert (builtins.head machine.secrets).permissions == 384;
-    assert (builtins.elemAt machine.secrets 1).permissions == null;
-    assert (builtins.head machine.bootstrap.disk_encryption_keys).permissions == 1023;
-    true;
+    profile_add_command = installable.nix.profile_add_command == null;
+    nix_env = installable.nix.env == { NIX_CONF_DIR = "./nix"; };
+    disabled_flag_omitted = !(machine ? disabled);
+    ssh = machine.ssh.port == 2222 && machine.ssh.username == null;
+    bootstrap_ssh_hostname = machine.bootstrap.ssh.hostname == null;
+    kexec_image = machine.bootstrap.kexec.image == null;
+    rsync = machine.rsync_default_flags == [ ] && machine.rsync_command == [ "rsync" ];
+    generate_command = machine.hardware_config.generate.command == [ "nixos-generate-config" ];
+    curl_command = machine.bootstrap.nix.curl_command == [ "curl" ];
+    tar_command = machine.bootstrap.kexec.tar_command == [ "tar" ];
+    secret_path = (builtins.head machine.secrets).local_path == "./demo-secret";
+    secret_permissions = (builtins.head machine.secrets).permissions == 384;
+    default_secret_permissions = (builtins.elemAt machine.secrets 1).permissions == null;
+    disk_key_permissions = (builtins.head machine.bootstrap.disk_encryption_keys).permissions == 1023;
+  };
 
-  saved_flags =
-    assert flags.output == "";
-    assert flags.timeout == "2h";
-    assert flags.out_links_dir == ".panix";
-    assert flags.local_machine_hostname == "";
-    assert
+  saved_flags = check {
+    output = flags.output == "";
+    timeout = flags.timeout == "2h";
+    out_links_dir = flags.out_links_dir == ".panix";
+    local_machine_hostname = flags.local_machine_hostname == "";
+    activation_mode =
       flags.activation_mode == {
         alltypes = "";
         pertype.packages = "switch";
       };
-    assert flags.logging.log_file == "panix.log";
-    assert flags.logging.progress_interval == "10s";
-    assert flags.profile.cpu == "./panix.cpu";
-    assert flags.snapshot.dir == "." && flags.snapshot.on_retry;
-    assert flags.tui.theme == "panix";
-    assert flags.tui.themes_file == "./panix-themes.nix";
-    assert flags.tui.command_output_max_height == 8;
-    assert flags.tui.command_output_max_lines == 10000;
-    assert
+    log_file = flags.logging.log_file == "panix.log";
+    progress_interval = flags.logging.progress_interval == "10s";
+    profile_cpu = flags.profile.cpu == "./panix.cpu";
+    snapshot = flags.snapshot.dir == "." && flags.snapshot.on_retry;
+    theme = flags.tui.theme == "panix";
+    themes_file = flags.tui.themes_file == "./panix-themes.nix";
+    command_output_max_height = flags.tui.command_output_max_height == 8;
+    command_output_max_lines = flags.tui.command_output_max_lines == 10000;
+    runtime =
       flags.runtime == {
         max_concurrency = 0;
         disconnect_timeout = "5m";
@@ -171,7 +152,7 @@ in
         ssh_reachability_timeout = "2s";
         flake_validation_timeout = "60s";
       };
-    true;
+  };
 
   selection = import ./selection-tests.nix { inherit lib; };
 
@@ -197,10 +178,9 @@ in
       selectedFlake = firstValue projected.fleet.flakes;
       selectedOutput = firstValue (firstValue selectedFlake.installables);
       sources = (firstValue selectedOutput.machines).secrets;
-      rejects = value: !(builtins.tryEval (evaluate (invalidPermissions value)).result).success;
     in
     assert map (source: source.permissions) sources == builtins.attrValues modes;
-    assert builtins.all rejects [
+    assert builtins.all (permissions: rejects (invalidPermissions permissions)) [
       ""
       "-600"
       "0O600"
@@ -219,9 +199,6 @@ in
 
   rejected = builtins.mapAttrs (
     name: modules:
-    if (builtins.tryEval ((evaluate modules).result)).success then
-      throw "Invalid project configuration was accepted: ${name}"
-    else
-      true
+    if rejects modules then true else throw "Invalid project configuration was accepted: ${name}"
   ) invalid;
 }

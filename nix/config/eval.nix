@@ -18,87 +18,61 @@ let
   withDefaults =
     defaults: values: values // lib.filterAttrs (name: _: values.${name} == null) defaults;
 
-  # Encode named collections as sorted key/value pairs. A null result prunes a node.
-  toPairs =
-    project: attrs:
-    builtins.filter (pair: pair.value != null) (
-      map (key: {
-        inherit key;
-        value = project key attrs.${key};
-      }) (builtins.attrNames attrs)
+  projectFields =
+    fields: record: record // builtins.mapAttrs (name: project: project record.${name}) fields;
+
+  pair = key: value: { inherit key value; };
+
+  # Carry the exact topology path to each leaf. Drop absent records and empty groups.
+  selectPairs =
+    project: path: attrs:
+    builtins.filter (entry: entry.value != null && entry.value != [ ]) (
+      lib.mapAttrsToList (key: value: pair key (project (path ++ [ key ]) value)) attrs
     );
 
-  toTransferSource =
-    source:
-    source
-    // {
-      permissions =
-        if source.permissions == null then
-          null
-        else
-          builtins.foldl' (mode: digit: 8 * mode + builtins.fromJSON digit) 0 (
-            lib.stringToCharacters source.permissions
-          );
-    };
+  selectBranch =
+    field: project: path: node:
+    let
+      children = selectPairs project path node.${field};
+    in
+    if node.disabled || children == [ ] then
+      null
+    else
+      removeAttrs node [ "disabled" ] // { ${field} = children; };
+
+  octalMode =
+    digits:
+    builtins.foldl' (mode: digit: 8 * mode + builtins.fromJSON digit) 0 (lib.stringToCharacters digits);
+
+  toTransferSources = map (projectFields {
+    permissions = lib.mapNullable octalMode;
+  });
 
   toMachine =
-    flakeName: outputType: attrName: machineName: machine:
+    path: machine:
     let
-      keys = [
-        flakeName
-        outputType
-        attrName
-        machineName
-      ];
-      matches = tag: builtins.elem tag machine.tags || (tag != "" && builtins.elem tag keys);
-      inherit (machine) bootstrap hardware_config;
+      matches = tag: builtins.elem tag machine.tags || (tag != "" && builtins.elem tag path);
     in
     if machine.disabled || (tags != [ ] && !builtins.any matches tags) then
       null
     else
-      withDefaults commandDefaults.rsync (removeAttrs machine [ "disabled" ])
-      // {
-        secrets = map toTransferSource machine.secrets;
-        hardware_config = hardware_config // {
-          generate = withDefaults commandDefaults.generate hardware_config.generate;
+      projectFields {
+        secrets = toTransferSources;
+        hardware_config = projectFields { generate = withDefaults commandDefaults.generate; };
+        bootstrap = projectFields {
+          disk_encryption_keys = toTransferSources;
+          kexec = withDefaults (commandDefaults.curl // commandDefaults.kexec);
+          nix = withDefaults (commandDefaults.curl // commandDefaults.installer);
         };
-        bootstrap = bootstrap // {
-          disk_encryption_keys = map toTransferSource bootstrap.disk_encryption_keys;
-          kexec = withDefaults (commandDefaults.curl // commandDefaults.kexec) bootstrap.kexec;
-          nix = withDefaults (commandDefaults.curl // commandDefaults.installer) bootstrap.nix;
-        };
-      };
+      } (withDefaults commandDefaults.rsync (removeAttrs machine [ "disabled" ]));
 
   toInstallable =
-    flakeName: outputType: attrName: installable:
-    let
-      machines = toPairs (toMachine flakeName outputType attrName) installable.machines;
-    in
-    if installable.disabled || machines == [ ] then
-      null
-    else
-      removeAttrs installable [ "disabled" ]
-      // {
-        inherit machines;
-        nix = withDefaults commandDefaults.nix installable.nix;
-      };
+    path: installable:
+    selectBranch "machines" toMachine path (
+      projectFields { nix = withDefaults commandDefaults.nix; } installable
+    );
 
-  toOutputType =
-    flakeName: outputType: outputs:
-    let
-      installables = toPairs (toInstallable flakeName outputType) outputs;
-    in
-    if installables == [ ] then null else installables;
-
-  toFlake =
-    flakeName: flake:
-    let
-      installables = toPairs (toOutputType flakeName) flake.installables;
-    in
-    if flake.disabled || installables == [ ] then
-      null
-    else
-      removeAttrs flake [ "disabled" ] // { inherit installables; };
+  toFlake = selectBranch "installables" (selectPairs toInstallable);
 in
 {
   inherit (evaluated) options;
@@ -106,15 +80,10 @@ in
   # Force every setting before filtering, including disabled nodes.
   # Leave options independent so documentation works without a project.
   result = builtins.deepSeq config (
-    config
-    // {
-      flags = config.flags // {
-        inherit tags;
-      };
-      fleet = config.fleet // {
-        flakes = toPairs toFlake config.fleet.flakes;
-      };
-      output_types = toPairs (_: lib.id) config.output_types;
-    }
+    projectFields {
+      flags = flags: flags // { inherit tags; };
+      fleet = projectFields { flakes = selectPairs toFlake [ ]; };
+      output_types = lib.mapAttrsToList pair;
+    } config
   );
 }
