@@ -23,10 +23,10 @@ type registryEntry struct {
 	source string
 }
 
-// NewRegistry returns a registry preloaded with the built-in themes. User themes
-// are added via LoadUserThemes.
+// NewRegistry indexes the read-only built-in themes in a new registry. User
+// themes are added via LoadUserThemes.
 func NewRegistry() *Registry {
-	builtins := builtinThemes()
+	builtins := mustEmbeddedThemes()
 	registry := &Registry{entries: make(map[string]registryEntry, len(builtins))}
 
 	for name, theme := range builtins {
@@ -66,16 +66,15 @@ func (r *Registry) Has(name string) bool {
 }
 
 // Build resolves name into a fresh *Theme. Partial themes are merged onto
-// defaultTheme first, so only their set fields differ from the default look. The
-// merged value is deep-copied so it never aliases the registry. ok is false when
-// the name is unknown.
+// the embedded default first. The merged fields are deep-copied before deriving
+// render values. ok is false when the name is unknown.
 func (r *Registry) Build(name string) (*Theme, bool) {
 	entry, ok := r.entries[name]
 	if !ok {
 		return nil, false
 	}
 
-	merged := defaultTheme().Merge(entry.theme).clone()
+	merged := embeddedDefaultTheme().mergeRaw(entry.theme).clone()
 
 	return &merged, true
 }

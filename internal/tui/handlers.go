@@ -129,11 +129,9 @@ func (m *model) workflowDoneMsgCmd(msg workflowDoneMsg) zeroterm.Cmd {
 
 // workflowRetry is not async.
 func (m *model) workflowRetry() {
-	if m.workflow == nil {
-		return
+	if m.workflow != nil {
+		m.workflow.Retry()
 	}
-
-	m.workflow.State().Retry.Trigger()
 }
 
 func (m *model) handleErrMsgCmd(msg errMsg) zeroterm.Cmd {

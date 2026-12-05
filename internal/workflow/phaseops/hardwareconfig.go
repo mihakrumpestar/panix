@@ -193,13 +193,7 @@ func hardwareConfigFromOutput(output string) ([]byte, error) {
 	case strings.HasPrefix(trimmed, "{"):
 		// A module can also start with `{`, so a JSON parse failure falls
 		// through to the module checks instead of rejecting it here.
-		err := validateJSONReport(trimmed, firstLine)
-		if err == nil {
-			return []byte(trimmed + "\n"), nil
-		}
-
-		err = validateNixModule(trimmed, firstLine)
-		if err != nil {
+		if !isJSONReport(trimmed) && validateNixModule(trimmed, firstLine) != nil {
 			return nil, errors.Errorf("unexpected hardware config output (first line %q), it is neither a JSON report "+
 				"nor a NixOS module, so the captured PTY stream was cut off or polluted by stderr", firstLine)
 		}
@@ -216,23 +210,13 @@ func hardwareConfigFromOutput(output string) ([]byte, error) {
 	return []byte(trimmed + "\n"), nil
 }
 
-// validateJSONReport accepts a JSON object emitted by a report generator such as
-// nixos-facter. Parsing is the check: a truncated or stderr-polluted capture
-// fails it.
-func validateJSONReport(trimmed, firstLine string) error {
+// A report must be a nonempty JSON object, not a truncated or stderr-polluted capture.
+func isJSONReport(trimmed string) bool {
 	var report map[string]any
 
 	err := json.Unmarshal([]byte(trimmed), &report)
-	if err != nil {
-		return errors.Errorf("unexpected hardware config output (first line %q), it starts like a JSON report "+
-			"but does not parse, so the captured PTY stream was cut off or polluted by stderr: %v", firstLine, err)
-	}
 
-	if len(report) == 0 {
-		return errors.Errorf("unexpected hardware config output (first line %q), the JSON report is empty", firstLine)
-	}
-
-	return nil
+	return err == nil && len(report) != 0
 }
 
 // validateNixModule accepts nixos-generate-config's --show-hardware-config

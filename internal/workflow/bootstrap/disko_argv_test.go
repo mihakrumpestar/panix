@@ -25,12 +25,7 @@ import (
 func newDiskoLeaf(t *testing.T, isRoot bool) *fleet.FleetLeaf {
 	t.Helper()
 
-	mach := testutil.NewMachine()
-	client := &ssh.SSHClient{Hostname: "local-test"}
-	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
-
-	mach.SSH = *client
-	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
+	mach := testutil.NewLocalMachine(t, isRoot)
 
 	inst := &installable.Installable{Nix: *testutil.NewNixConfig()}
 	inst.Preset = installable.Preset{Bootstrap: installable.BootstrapNixOS}

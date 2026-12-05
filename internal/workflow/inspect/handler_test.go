@@ -13,6 +13,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func newBootstrapInspectLeaf(t *testing.T, mode installable.BootstrapMode) *fleet.FleetLeaf {
+	t.Helper()
+
+	mach := newSkipTestMachine(t, false, "")
+	// Bootstrap SSH satisfies the unbootstrapped SSH-state check of the NixOS path.
+	bootstrapClient := &ssh.SSHClient{Hostname: "10.0.0.9", Port: 22, Username: "bootstrap-admin"}
+	require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}))
+	mach.Bootstrap.SSH = *bootstrapClient
+
+	return &fleet.FleetLeaf{
+		Installable: &installable.Installable{Preset: installable.Preset{Bootstrap: mode}},
+		Machine:     mach,
+	}
+}
+
 // runBootstrapModeInspect dispatch routing: the NixOS mode inspects the
 // installer state (bootstrap detection over /etc/os-release), the nix-install
 // mode and every other output type run the nix availability probe. The dry-run
@@ -49,20 +64,8 @@ func TestRunBootstrapModeInspect_Dispatch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newSkipTestMachine(t, false, "")
-
-			// Bootstrap SSH satisfies the unbootstrapped SSH-state check of
-			// the NixOS path (irrelevant for the other modes).
-			bootstrapClient := &ssh.SSHClient{Hostname: "10.0.0.9", Port: 22, Username: "bootstrap-admin"}
-			require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}))
-			mach.Bootstrap.SSH = *bootstrapClient
-
-			leaf := &fleet.FleetLeaf{
-				Installable: &installable.Installable{Preset: installable.Preset{Bootstrap: tt.mode}},
-				Machine:     mach,
-			}
-
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
+			leaf := newBootstrapInspectLeaf(t, tt.mode)
+			exc, phaseLog := testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Inspect)
 
 			require.NoError(t, runBootstrapModeInspect(exc, leaf))
 
@@ -73,7 +76,7 @@ func TestRunBootstrapModeInspect_Dispatch(t *testing.T) {
 				assert.Contains(t, lines[index], want)
 			}
 
-			assert.Equal(t, tt.wantNixAvailable, mach.MetaInspect.Load().NixAvailable)
+			assert.Equal(t, tt.wantNixAvailable, leaf.Machine.MetaInspect.Load().NixAvailable)
 		})
 	}
 }
@@ -83,16 +86,8 @@ func TestRunBootstrapModeInspect_Dispatch(t *testing.T) {
 func TestRunPhase_MarksInspectPopulated(t *testing.T) {
 	t.Parallel()
 
-	mach := newSkipTestMachine(t, false, "")
-	bootstrapClient := &ssh.SSHClient{Hostname: "10.0.0.9", Port: 22, Username: "bootstrap-admin"}
-	require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}))
-	mach.Bootstrap.SSH = *bootstrapClient
-
-	leaf := &fleet.FleetLeaf{
-		Installable: &installable.Installable{Preset: installable.Preset{Bootstrap: installable.BootstrapNixOS}},
-		Machine:     mach,
-	}
-
+	leaf := newBootstrapInspectLeaf(t, installable.BootstrapNixOS)
+	mach := leaf.Machine
 	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
 
 	require.NoError(t, Handler{}.RunPhase(exc, leaf))

@@ -18,17 +18,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newKexecMachine builds a LOCAL machine with a controlled runtime IsRoot,
-// so recorded argv shows privilege prefixes directly.
+// newKexecMachine sets the local SSH user expected in staging ownership argv.
 func newKexecMachine(t *testing.T, isRoot bool) *machine.Machine {
 	t.Helper()
 
-	mach := testutil.NewMachine()
-	client := &ssh.SSHClient{Hostname: "local-test", Username: "kexec-user"}
-	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
-
-	mach.SSH = *client
-	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
+	mach := testutil.NewLocalMachine(t, isRoot)
+	mach.SSH.Username = "kexec-user"
 
 	return mach
 }

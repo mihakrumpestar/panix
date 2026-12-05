@@ -50,11 +50,6 @@ var (
 	preBuildPhases  = orderedPhases[:buildIndex]
 	postBuildPhases = orderedPhases[buildIndex+1:]
 
-	hideablePhasesSet = map[phase.Phase]struct{}{
-		phase.Inspect: {},
-		phase.Secrets: {},
-	}
-
 	upperPhaseNames = map[phase.Phase][]byte{
 		phase.Inspect:   []byte("INSPECT"),
 		phase.Build:     []byte("BUILD"),
@@ -98,7 +93,6 @@ type BuildLogs struct {
 	cmdIconBuf  *buffer.LinesBuf
 	cmdLabelBuf *buffer.LinesBuf
 	cmdDurBuf   *buffer.LinesBuf
-	errBuf      *buffer.LinesBuf
 	durLineBuf  *buffer.LineBuf
 	iconBuf     *buffer.LineBuf
 }
@@ -112,7 +106,6 @@ func New(conf *config.Config, scheme *theme.Theme, statsTable *statstable.StatsT
 		cmdIconBuf:  buffer.NewLinesBuf(),
 		cmdLabelBuf: buffer.NewLinesBuf(),
 		cmdDurBuf:   buffer.NewLinesBuf(),
-		errBuf:      buffer.NewLinesBuf(),
 		durLineBuf:  buffer.NewLineBuf(),
 		iconBuf:     buffer.NewLineBuf(),
 	}
@@ -323,9 +316,7 @@ func (b *BuildLogs) phaseLogsAndXpath(
 }
 
 func (b *BuildLogs) isHideable(p phase.Phase) bool {
-	_, ok := hideablePhasesSet[p]
-
-	return ok
+	return p == phase.Inspect || p == phase.Secrets
 }
 
 func (b *BuildLogs) shouldHidePhase(p phase.Phase, phaseLog *phaselogs.PhaseLog) bool {
@@ -393,42 +384,39 @@ func (b *BuildLogs) addPhase(
 func (b *BuildLogs) addCommands(
 	phaseNode *tree.Node,
 	phaseLog *phaselogs.PhaseLog,
-	p phase.Phase,
+	phaseI phase.Phase,
 	entityVersion uint64,
 ) bool {
-	hideable := b.isHideable(p)
 	cmds := phaseLog.CommandLogs
+	hasError := phaseLog.TimeAndState.Load().EndError != nil
 
-	tasLoaded := phaseLog.TimeAndState.Load()
 	if cmds == nil {
-		return tasLoaded.EndError != nil
+		return hasError
 	}
 
-	hasError := tasLoaded.EndError != nil
-
-	cmdLen := cmds.Length()
-	lastIdx := cmdLen - 1
-
-	cmds.ForEach(func(idx int, cmd *command.CommandLog) bool {
+	emit := func(idx int, cmd *command.CommandLog) bool {
 		if cmd == nil {
-			return true
-		}
-
-		if !b.conf.Flags.Tui.ShowAllBuildLogs && hideable && idx != lastIdx {
 			return true
 		}
 
 		b.addCommand(phaseNode, cmd, idx, entityVersion)
 
 		if cmd.TimeAndState != nil {
-			t := cmd.TimeAndState.Load()
-			if t != nil && t.EndError != nil {
-				hasError = true
-			}
+			tas := cmd.TimeAndState.Load()
+			hasError = hasError || (tas != nil && tas.EndError != nil)
 		}
 
 		return true
-	})
+	}
+
+	if !b.conf.Flags.Tui.ShowAllBuildLogs && b.isHideable(phaseI) {
+		// Keep the sampled slot even if the command list grows before Get.
+		lastIdx := cmds.Length() - 1
+		cmd, _ := cmds.Get(lastIdx)
+		emit(lastIdx, cmd)
+	} else {
+		cmds.ForEach(emit)
+	}
 
 	return hasError
 }
@@ -439,8 +427,6 @@ func (b *BuildLogs) addCommand(parent *tree.Node, cmd *command.CommandLog, idx i
 	}
 
 	cmdXpath := cmd.Xpath
-	labelXpath := cmd.LabelXpath
-	labelContent, labelVersion := b.commandLabelContent(cmd)
 
 	displayVersion := commandVersion(cmd.Epoch(), entityVersion, cmd.TimeAndState.StateVersion())
 
@@ -458,15 +444,14 @@ func (b *BuildLogs) addCommand(parent *tree.Node, cmd *command.CommandLog, idx i
 
 		iconWidth := style.CellWidth(b.cmdIconBuf.Line(0))
 
-		labelCopy := make([]byte, len(labelContent))
-		copy(labelCopy, labelContent)
-
+		// Command text and descriptions are immutable; the label toggle invalidates the tree.
+		labelContent, labelVersion := b.commandLabelContent(cmd)
 		labelBuf := buffer.NewLinesBuf()
-		labelBuf.WriteLine(labelCopy)
+		labelBuf.WriteLine1(labelContent)
 
 		labelWidth := depthWidth + iconWidth + durWidth
 
-		labelResult := b.viewports.RenderLabelViewport(labelXpath, labelBuf, labelVersion, labelWidth)
+		labelResult := b.viewports.RenderLabelViewport(cmd.LabelXpath, labelBuf, labelVersion, labelWidth)
 
 		if cmd.Output.Len() > 0 {
 			for range labelResult.Len() - 1 {
@@ -552,25 +537,12 @@ func (b *BuildLogs) addCommandChildren(
 		cmdNode.Child(errXpath, errVersion, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
 			b.viewports.AllowShrink(errXpath)
 
-			errMsg := buffer.NewLineBufPooled()
-			errMsg.Write(b.theme.Chars.ErrorIconBytes)
-			errMsg.WriteString(" Command failed: ")
-			errMsg.WriteString(err.Error())
-
-			errMsgCopy := make([]byte, errMsg.Len())
-			copy(errMsgCopy, errMsg.Bytes())
-
 			errBuf := buffer.NewLinesBuf()
-			errBuf.WriteLine(errMsgCopy)
+			errBuf.WriteLine3(b.theme.Chars.ErrorIconBytes, []byte(" Command failed: "), []byte(err.Error()))
 			errResult := b.viewports.RenderLabelViewport(errXpath, errBuf, 0, depthWidth)
 
-			errMsg.Release()
-
-			b.errBuf.Reset()
-			b.theme.Error.Style.RenderIntoBuf(b.errBuf, errResult)
-
 			errNodeBuf := reuseBuf(old)
-			errNodeBuf.AppendFrom(b.errBuf)
+			b.theme.Error.Style.RenderIntoBuf(errNodeBuf, errResult)
 
 			return errNodeBuf
 		})
@@ -661,17 +633,12 @@ func (b *BuildLogs) spinnerOrIcon(xpathVal xpath.Xpath, icon []byte, tas *atomic
 		return nil
 	}
 
-	if tas.IsFinished() {
-		b.iconBuf.Reset()
-		b.iconBuf.Write(icon)
-		b.iconBuf.WriteByte(' ')
-
-		return b.iconBuf.Bytes()
+	if !tas.IsFinished() {
+		icon = b.spinners.Render(xpathVal)
 	}
 
-	frame := b.spinners.Render(xpathVal)
 	b.iconBuf.Reset()
-	b.iconBuf.Write(frame)
+	b.iconBuf.Write(icon)
 	b.iconBuf.WriteByte(' ')
 
 	return b.iconBuf.Bytes()

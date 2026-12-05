@@ -1,11 +1,9 @@
 package inspect
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -15,29 +13,14 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
-	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// realInspectExecutioner builds a non-dry-run executioner on the local
-// machine, for tests that execute actual commands through the local PTY
-// transport.
 func realInspectExecutioner(t *testing.T, mach *machine.Machine) (*executioner.Executioner, *phaselogs.PhaseLog) {
 	t.Helper()
 
-	phaseLog := phaselogs.NewPhaseLog()
-	exc := executioner.NewExecutioner(executioner.ExecutionerConf{
-		Ctx:          context.Background(),
-		Timeout:      10 * time.Second,
-		Xpath:        xpath.New("test"),
-		Machine:      mach,
-		Phase:        phase.Inspect,
-		PhaseLog:     phaseLog,
-		OnUpdateHook: func() {},
-	})
-
-	return exc, phaseLog
+	return testutil.NewRealExecutioner(t, mach, phase.Inspect)
 }
 
 // stubExecutables writes fake commands into a fresh temp dir and prepends it
@@ -141,6 +124,38 @@ func TestDetectOSVersion_Darwin(t *testing.T) {
 			require.NotNil(t, mi)
 			assert.Equal(t, tt.want, mi.OSVersion.String())
 			assert.Equal(t, []string{"uname -s", "sw_vers -productVersion"}, testutil.CommandLines(t, phaseLog))
+		})
+	}
+}
+
+//nolint:paralleltest // t.Setenv forbids parallel tests
+func TestDetectOSVersion_LinuxVersionKeyPrecedence(t *testing.T) {
+	const previousVersion = "previous version"
+
+	for _, tt := range []struct {
+		name, releaseOutput, want string
+	}{
+		{"VERSION wins", "VERSION=1\nPRETTY_NAME=other\n", "1"},
+		{"empty VERSION still wins", "VERSION=\nPRETTY_NAME=other\n", ""},
+		{"PRETTY_NAME when VERSION is absent", "PRETTY_NAME=other\n", "other"},
+		{"neither key leaves metadata alone", "ID=example\n", previousVersion},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stubExecutables(t, map[string]string{
+				"cat": "#!/bin/sh\n[ \"$#:$1\" = '1:/etc/os-release' ] || exit 73\nprintf '%s' '" + tt.releaseOutput + "'\n",
+			})
+
+			mach := newSkipTestMachine(t, false, "")
+			mach.MetaInspect.Update(func(mi *machine.MetaInspect) {
+				mi.OS = stringbyte.StringByte("Linux")
+				mi.OSVersion = stringbyte.StringByte(previousVersion)
+			})
+			exc, phaseLog := realInspectExecutioner(t, mach)
+
+			require.NoError(t, detectOSVersion(exc, mach))
+
+			assert.Equal(t, tt.want, mach.MetaInspect.Load().OSVersion.String())
+			assert.Equal(t, []string{"cat /etc/os-release"}, testutil.CommandLines(t, phaseLog))
 		})
 	}
 }

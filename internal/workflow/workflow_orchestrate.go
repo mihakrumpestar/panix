@@ -41,7 +41,7 @@ func (w *Workflow) StartWorkflow() error {
 		close(w.done)
 	}()
 
-	subPool := w.state.Pool.NewGroup()
+	subPool := w.pool.NewGroup()
 
 	w.groupCtx = subPool.Context()
 

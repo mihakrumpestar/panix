@@ -206,16 +206,18 @@ func detectSystemInfo(exc *executioner.Executioner, machineI *machine.Machine) e
 // detectOSVersion branches on the OS family detected by detectOS: macOS
 // reports its version via sw_vers, everything else parses /etc/os-release.
 func detectOSVersion(exc *executioner.Executioner, machineI *machine.Machine) error {
-	if isDarwinHost(machineI) {
-		return detectMacOSVersion(exc, machineI)
-	}
+	var (
+		args   []string
+		result executioner.ExecOption
+	)
 
-	err := exc.Exec(
-		"system info",
-		"detecting system info",
-		"system info detection failed",
-		[]string{"cat", "/etc/os-release"},
-		inspectResult(machineI, map[string]string{"VERSION": dryRunSystemInfo},
+	if isDarwinHost(machineI) {
+		args = []string{"sw_vers", "-productVersion"}
+		result = inspectResult(machineI, dryRunSystemInfo, requiredText("macOS ", ErrMacOSVersionEmpty),
+			func(mi *machine.MetaInspect, version string) { mi.OSVersion = stringbyte.StringByte(version) })
+	} else {
+		args = []string{"cat", "/etc/os-release"}
+		result = inspectResult(machineI, map[string]string{"VERSION": dryRunSystemInfo},
 			func(output string) (map[string]string, error) {
 				osr, err := osrelease.ReadString(output)
 
@@ -230,20 +232,15 @@ func detectOSVersion(exc *executioner.Executioner, machineI *machine.Machine) er
 				if ok {
 					meta.OSVersion = stringbyte.StringByte(version)
 				}
-			}),
-	)
+			})
+	}
 
-	return errors.Wrap(err, "system info detection failed")
-}
-
-func detectMacOSVersion(exc *executioner.Executioner, machineI *machine.Machine) error {
 	err := exc.Exec(
 		"system info",
 		"detecting system info",
 		"system info detection failed",
-		[]string{"sw_vers", "-productVersion"},
-		inspectResult(machineI, dryRunSystemInfo, requiredText("macOS ", ErrMacOSVersionEmpty),
-			func(mi *machine.MetaInspect, version string) { mi.OSVersion = stringbyte.StringByte(version) }),
+		args,
+		result,
 	)
 
 	return errors.Wrap(err, "system info detection failed")
@@ -275,53 +272,26 @@ func classifyBootstrapStatus(output string, machineI *machine.Machine) error {
 		return errors.Wrap(err, "error parsing /etc/os-release")
 	}
 
-	if osr["ID"] == "nixos" && osr["VARIANT_ID"] == "installer" {
-		machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-			mi.Bootstrapped = false
-			mi.OSVersion = stringbyte.StringByte(osr["VERSION"])
-		})
-
-		return nil
-	}
-
-	if osr["ID"] != "nixos" {
-		machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-			mi.RequiresKexec = true
-			mi.Bootstrapped = false
-			mi.OSVersion = stringbyte.StringByte(osr["VERSION"])
-		})
-
-		err = machineI.Bootstrap.Kexec.Image.IfDefaultImageIsArchSupported(machineI.MetaInspect.Load().Architecture.String())
-		if err != nil {
-			return errors.Wrap(err, "kexec arch validation failed")
-		}
-
-		return nil
-	}
-
-	if machineI.Bootstrap.ForceBootstrap {
-		machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-			mi.Bootstrapped = false
-			mi.RequiresKexec = machineI.Bootstrap.ForceBootstrapKexec
-			mi.OSVersion = stringbyte.StringByte(osr["VERSION"])
-		})
-
-		if machineI.Bootstrap.ForceBootstrapKexec {
-			err = machineI.Bootstrap.Kexec.Image.IfDefaultImageIsArchSupported(machineI.MetaInspect.Load().Architecture.String())
-			if err != nil {
-				return errors.Wrap(err, "kexec arch validation failed")
-			}
-		}
-
-		return nil
-	}
-
+	nixos := osr["ID"] == "nixos"
+	installed := nixos && osr["VARIANT_ID"] != "installer"
+	forced := installed && machineI.Bootstrap.ForceBootstrap
+	requiresKexec := !nixos || (forced && machineI.Bootstrap.ForceBootstrapKexec)
 	machineI.MetaInspect.Update(func(mi *machine.MetaInspect) {
-		mi.Bootstrapped = true
+		mi.Bootstrapped = installed && !forced
 		mi.OSVersion = stringbyte.StringByte(osr["VERSION"])
+		// Installer and ordinary NixOS detection leave the existing flag alone.
+		if !nixos || forced {
+			mi.RequiresKexec = requiresKexec
+		}
 	})
 
-	return nil
+	if !requiresKexec {
+		return nil
+	}
+
+	err = machineI.Bootstrap.Kexec.Image.IfDefaultImageIsArchSupported(machineI.MetaInspect.Load().Architecture.String())
+
+	return errors.Wrap(err, "kexec arch validation failed")
 }
 
 // handleUnbootstrapped generates the hardware config during Inspect, via

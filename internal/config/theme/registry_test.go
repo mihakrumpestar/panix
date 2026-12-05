@@ -82,6 +82,8 @@ func TestRegistryUserThemeShadowsBuiltin(t *testing.T) {
 }`)
 
 	reg := NewRegistry()
+	untouched := NewRegistry()
+
 	require.NoError(t, reg.loadThemesFiles(path, ""))
 
 	assert.Equal(t, sortedBuiltinNamesPlus("custom"), reg.Names(), "names must be sorted and deduped")
@@ -92,6 +94,12 @@ func TestRegistryUserThemeShadowsBuiltin(t *testing.T) {
 	assert.Equal(t, "builtin", reg.Source("rose-pine"))
 	assert.Equal(t, path, reg.Source("panix"), "shadowing theme provenance is the user file")
 	assert.Equal(t, path, reg.Source("custom"))
+
+	custom, ok := reg.Build("custom")
+	require.True(t, ok)
+	assert.Equal(t, style.Color("#50FA7B"), custom.Status.OK.Style.GetForeground(), "partial themes inherit the embedded default, not its user shadow")
+	assert.False(t, untouched.Has("custom"), "user entries must stay in the registry that loaded them")
+	assert.Equal(t, SourceBuiltin, untouched.Source(DefaultName), "built-in provenance in another registry must not change")
 }
 
 func TestRegistryBuildUnknownName(t *testing.T) {
@@ -130,19 +138,23 @@ func TestRegistryBuildIsAlwaysFresh(t *testing.T) {
 
 	assert.NotSame(t, first, second)
 
-	// Deep-mutate the first instance: the spinner frame slice and pointer fields
-	// must be independent copies.
-	first.Spinner.Frames[0] = "X"
-
 	require.NotNil(t, first.PhaseStatus.Pill.Bold)
+
+	first.Spinner.Frames[0] = "X"
+	first.Spinner.FrameBytes[0][0] = 'X'
 	*first.PhaseStatus.Pill.Bold = false
 
 	third, ok := reg.Build("panix")
 	require.True(t, ok)
 
-	assert.Equal(t, "⣾", third.Spinner.Frames[0])
-	assert.Equal(t, "⣾", second.Spinner.Frames[0], "earlier instances must be independent")
-	assert.True(t, derefBool(third.PhaseStatus.Pill.Bold))
+	other, ok := NewRegistry().Build("panix")
+	require.True(t, ok)
+
+	for _, theme := range []*Theme{second, third, other, DefaultTheme()} {
+		assert.Equal(t, "⣾", theme.Spinner.Frames[0], "each theme must own its raw frames")
+		assert.Equal(t, []byte("⣾"), theme.Spinner.FrameBytes[0], "each theme must own its derived frames")
+		assert.Equal(t, new(true), theme.PhaseStatus.Pill.Bold, "each theme must own its bold pointer")
+	}
 }
 
 func TestRegistryBuildPartialMergesOntoDefault(t *testing.T) {

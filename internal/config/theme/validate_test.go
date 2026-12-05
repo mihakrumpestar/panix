@@ -281,7 +281,7 @@ func TestDefaultAndBuiltinThemesAreValid(t *testing.T) {
 
 	require.NoError(t, defaultTheme().Validate())
 
-	for name, theme := range builtinThemes() {
+	for name, theme := range mustEmbeddedThemes() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 

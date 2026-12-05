@@ -62,7 +62,7 @@ func themeColorFields(theme Theme) map[string]string {
 func TestBuiltinThemesColorsAreOpaqueHex(t *testing.T) {
 	t.Parallel()
 
-	for name, theme := range builtinThemes() {
+	for name, theme := range mustEmbeddedThemes() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -162,7 +162,7 @@ func TestBuiltinThemeValuePins(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			theme, ok := builtinTheme(tt.theme)
+			theme, ok := mustEmbeddedThemes()[tt.theme]
 			require.True(t, ok, "embedded theme %q must exist", tt.theme)
 
 			fields := themeColorFields(theme)
@@ -215,7 +215,7 @@ func TestBuiltinThemeGradientPins(t *testing.T) {
 		t.Run(tt.theme, func(t *testing.T) {
 			t.Parallel()
 
-			theme, ok := builtinTheme(tt.theme)
+			theme, ok := mustEmbeddedThemes()[tt.theme]
 			require.True(t, ok, "embedded theme %q must exist", tt.theme)
 
 			assert.Equal(t, tt.running, theme.PhaseStatus.Running)
@@ -328,7 +328,7 @@ func assertThemeSpinner(t *testing.T, theme Theme) {
 func TestBuiltinThemesAreStructural(t *testing.T) {
 	t.Parallel()
 
-	for name, theme := range builtinThemes() {
+	for name, theme := range mustEmbeddedThemes() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -397,7 +397,7 @@ func TestBuiltinThemeTuplesAreUnique(t *testing.T) {
 
 	seen := map[string]string{}
 
-	for name, theme := range builtinThemes() {
+	for name, theme := range mustEmbeddedThemes() {
 		key := fmt.Sprintf("%#v", signatureOf(theme))
 
 		owner, exists := seen[key]
@@ -432,7 +432,7 @@ func TestBuiltinThemeSpinnersAreUnique(t *testing.T) {
 	t.Parallel()
 
 	spinners := map[string][]string{}
-	for name, theme := range builtinThemes() {
+	for name, theme := range mustEmbeddedThemes() {
 		spinners[name] = theme.Spinner.Frames
 	}
 

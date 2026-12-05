@@ -91,22 +91,18 @@ func findKeyDef(defs []footer.KeyDef, key string) (footer.KeyDef, bool) {
 	return footer.KeyDef{}, false
 }
 
-func keyDefKeys(defs []footer.KeyDef) []string {
-	keys := make([]string, len(defs))
-	for idx := range defs {
-		keys[idx] = defs[idx].Keys[0]
-	}
-
-	return keys
+type keyDefLabel struct {
+	key  string
+	help string
 }
 
-func keyDefHelps(defs []footer.KeyDef) []string {
-	helps := make([]string, len(defs))
-	for idx := range defs {
-		helps[idx] = defs[idx].Help
+func keyDefLabels(defs []footer.KeyDef) []keyDefLabel {
+	labels := make([]keyDefLabel, len(defs))
+	for idx, def := range defs {
+		labels[idx] = keyDefLabel{def.Keys[0], def.Help}
 	}
 
-	return helps
+	return labels
 }
 
 // themedWidgetOutputs returns the per-widget themed output without the footer: the
@@ -172,14 +168,19 @@ func TestThemePickerFooterShowsPickerKeybinds(t *testing.T) {
 
 	mdl := themeOverlayModel(t, themeConfigContent)
 
-	assert.Contains(t, keyDefHelps(mdl.footer.KeyDefs()), "quit", "closed picker: global bindings")
+	assert.Contains(t, keyDefLabels(mdl.footer.KeyDefs()), keyDefLabel{"q", "quit"}, "closed picker: global bindings")
 
 	mustOpenThemePicker(t, mdl)
 
 	frame := renderModelFrame(mdl)
 
-	assert.Equal(t, []string{"enter", "up/down", "esc", "q", "ctrl+q"}, keyDefKeys(mdl.footer.KeyDefs()))
-	assert.Equal(t, []string{"apply", "select", "cancel", "quit", "force quit"}, keyDefHelps(mdl.footer.KeyDefs()))
+	assert.Equal(t, []keyDefLabel{
+		{"enter", "apply"},
+		{"up/down", "select"},
+		{"esc", "cancel"},
+		{"q", "quit"},
+		{"ctrl+q", "force quit"},
+	}, keyDefLabels(mdl.footer.KeyDefs()))
 	assert.Contains(t, frame, "apply")
 	assert.Contains(t, frame, "select")
 	assert.Contains(t, frame, "cancel")
@@ -198,8 +199,7 @@ func TestThemePickerFooterShowsPickerKeybinds(t *testing.T) {
 
 	frame = renderModelFrame(mdl)
 
-	assert.Equal(t, keyDefKeys(mdl.keyDefs()), keyDefKeys(mdl.footer.KeyDefs()), "closed picker: global bindings restored")
-	assert.Equal(t, keyDefHelps(mdl.keyDefs()), keyDefHelps(mdl.footer.KeyDefs()), "closed picker: global bindings restored")
+	assert.Equal(t, keyDefLabels(mdl.keyDefs()), keyDefLabels(mdl.footer.KeyDefs()), "closed picker: global bindings restored")
 	assert.Contains(t, frame, "quit", "the footer must render the global keybinds again")
 }
 

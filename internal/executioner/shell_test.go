@@ -1,9 +1,9 @@
 package executioner
 
 import (
-	"bytes"
 	"context"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/mihakrumpestar/panix/pkg/buffer"
@@ -16,14 +16,15 @@ func TestProcessTerminalOutput_BasicWrites(t *testing.T) {
 	t.Parallel()
 
 	runTerminalReadCases(t, []terminalReadCase{
-		{"first output", "hello", []string{"hello"}},
-		{"trailing newline", "hello\r\n", []string{"hello"}},
-		{"CRLF output", "line1\r\nline2\r\nline3", []string{"line1", "line2", "line3"}},
-		{"CRLF trailing", "line1\r\nline2\r\n", []string{"line1", "line2"}},
-		{"bare newline", "a\nb\nc", []string{"a", "b", "c"}},
-		{"bare newline trailing", "a\nb\nc\n", []string{"a", "b", "c"}},
-		{"intentional empty line", "hello\n\nworld\n", []string{"hello", "", "world"}},
-		{"intentional empty CRLF", "hello\r\n\r\nworld\r\n", []string{"hello", "", "world"}},
+		{"first output", []string{"hello"}, []string{"hello"}},
+		{"trailing newline", []string{"hello\r\n"}, []string{"hello"}},
+		{"CRLF output", []string{"line1\r\nline2\r\nline3"}, []string{"line1", "line2", "line3"}},
+		{"CRLF trailing", []string{"line1\r\nline2\r\n"}, []string{"line1", "line2"}},
+		{"bare newline", []string{"a\nb\nc"}, []string{"a", "b", "c"}},
+		{"bare newline trailing", []string{"a\nb\nc\n"}, []string{"a", "b", "c"}},
+		{"bare newline in first segment", []string{"line1\nline2"}, []string{"line1", "line2"}},
+		{"intentional empty line", []string{"hello\n\nworld\n"}, []string{"hello", "", "world"}},
+		{"intentional empty CRLF", []string{"hello\r\n\r\nworld\r\n"}, []string{"hello", "", "world"}},
 	})
 }
 
@@ -31,38 +32,26 @@ func TestProcessTerminalOutput_CarriageReturn(t *testing.T) {
 	t.Parallel()
 
 	runTerminalReadCases(t, []terminalReadCase{
-		{"overwrite", "old\rnew", []string{"new"}},
-		{"progress bar", "10%\r50%\r100%", []string{"100%"}},
-		{"progress then newline", "[===   ]\r[======]\r[=========]\r\n", []string{"[=========]"}},
-		{"CR then content", "\rnew", []string{"new"}},
-		{"trailing CR", "hello\r", []string{"hello"}},
+		{"overwrite", []string{"old\rnew"}, []string{"new"}},
+		{"progress bar", []string{"10%\r50%\r100%"}, []string{"100%"}},
+		{"progress then newline", []string{"[===   ]\r[======]\r[=========]\r\n"}, []string{"[=========]"}},
+		{"CR then content", []string{"\rnew"}, []string{"new"}},
+		{"trailing CR", []string{"hello\r"}, []string{"hello"}},
 	})
 }
 
 func TestProcessTerminalOutput_MultiRead(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name  string
-		reads []string
-		want  []string
-	}{
+	runTerminalReadCases(t, []terminalReadCase{
 		{"two reads separate lines", []string{"hello\r\n", "world\r\n"}, []string{"hello", "world"}},
 		{"three reads", []string{"line1\r\n", "line2\r\n", "line3\r\n"}, []string{"line1", "line2", "line3"}},
 		{"append then new line", []string{"hello", " world\r\n"}, []string{"hello world"}},
+		{"append to last line", []string{"hello", " world"}, []string{"hello world"}},
 		{"nix output then next", []string{"\x1b[0m/nix/store/abc\r\n", "Checking...\r\n"}, []string{"\x1b[0m/nix/store/abc", "Checking..."}},
 		{"progress then done", []string{"[===   ]\r[======]\r[=========]\r\n", "Done!\r\n"}, []string{"[=========]", "Done!"}},
 		{"multi-read intentional empty", []string{"hello\r\n", "\r\n", "world\r\n"}, []string{"hello", "", "world"}},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			proc := processTestReads(test.reads...)
-			assertLines(t, proc.output, test.want)
-		})
-	}
+	})
 }
 
 func TestProcessTerminalOutput_PendingNewline(t *testing.T) {
@@ -76,25 +65,57 @@ func TestProcessTerminalOutput_PendingNewline(t *testing.T) {
 	assertLines(t, proc.output, []string{"hello", "world"})
 }
 
-func TestProcessTerminalOutput_PendingNewlineOverwrite(t *testing.T) {
+func TestProcessTerminalOutput_CursorAcrossReads(t *testing.T) {
 	t.Parallel()
 
-	proc := processTestReads("hello\r\n")
-	assert.Equal(t, cursorOnNewLine, proc.cursor)
+	tests := []struct {
+		name       string
+		firstRead  string
+		wantCursor terminalCursor
+		nextRead   string
+		want       []string
+	}{
+		{"pending newline then overwrite", "hello\r\n", cursorOnNewLine, "\roverwritten", []string{"hello", "overwritten"}},
+		{"pending newline then CR and CRLF", "line1\r\n", cursorOnNewLine, "\rline2\r\n", []string{"line1", "line2"}},
+		{
+			"progress then Nix error",
+			"[0/1 built] building foo\x1b[0m\x1b[K\r", cursorAtColZero,
+			"\x1b[K\x1b[31;1merror:\x1b[0m hash mismatch\r\n",
+			[]string{"\x1b[31;1merror:\x1b[0m hash mismatch"},
+		},
+		{
+			"Nix error then progress",
+			"            got:    sha256-cafebabe\x1b[0m\x1b[0m\r\n", cursorOnNewLine,
+			"\r[8/835 built (1 failed)] building rust\x1b[0m\x1b[K\r",
+			[]string{
+				"            got:    sha256-cafebabe\x1b[0m\x1b[0m",
+				"[8/835 built (1 failed)] building rust\x1b[0m",
+			},
+		},
+	}
 
-	proc.process([]byte("\roverwritten"))
-	assertLines(t, proc.output, []string{"hello", "overwritten"})
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			proc := processTestReads(test.firstRead)
+			assert.Equal(t, test.wantCursor, proc.cursor, "cursor after first read %q", test.firstRead)
+
+			proc.process([]byte(test.nextRead))
+			assertLines(t, proc.output, test.want)
+		})
+	}
 }
 
 func TestProcessTerminalOutput_ANSIOnly(t *testing.T) {
 	t.Parallel()
 
 	runTerminalReadCases(t, []terminalReadCase{
-		{"ANSI reset only", "\x1b[0m\n", nil},
-		{"ANSI color only", "\x1b[31m\n", nil},
-		{"multiple ANSI only", "\x1b[1;32m\x1b[0m\n", nil},
-		{"ANSI reset overwrite", "real content\r\x1b[0m\n", nil},
-		{"ANSI with visible content", "\x1b[31mred\x1b[0m\n", []string{"\x1b[31mred\x1b[0m"}},
+		{"ANSI reset only", []string{"\x1b[0m\n"}, nil},
+		{"ANSI color only", []string{"\x1b[31m\n"}, nil},
+		{"multiple ANSI only", []string{"\x1b[1;32m\x1b[0m\n"}, nil},
+		{"ANSI reset overwrite", []string{"real content\r\x1b[0m\n"}, nil},
+		{"ANSI with visible content", []string{"\x1b[31mred\x1b[0m\n"}, []string{"\x1b[31mred\x1b[0m"}},
 	})
 }
 
@@ -102,24 +123,21 @@ func TestProcessTerminalOutput_SanitizesControlSequences(t *testing.T) {
 	t.Parallel()
 
 	runTerminalReadCases(t, []terminalReadCase{
-		{"SGR kept", "\x1b[31mred\x1b[0m\r\n", []string{"\x1b[31mred\x1b[0m"}},
-		{"OSC 52 stripped", "ok\x1b]52;c;c2VjcmV0\x07done\r\n", []string{"okdone"}},
-		{"OSC 8 stripped", "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\\r\n", []string{"link"}},
-		{"DCS stripped", "a\x1bPpayload\x1b\\b\r\n", []string{"ab"}},
-		{"CSI cursor and erase stripped", "a\x1b[2J\x1b[1;1H\x1b[Kb\r\n", []string{"ab"}},
-		{"DEC private mode stripped", "a\x1b[?25lb\x1b[?25h\r\n", []string{"ab"}},
-		{"plain text and newlines kept", "line1\nline2\r\n", []string{"line1", "line2"}},
+		{"SGR kept", []string{"\x1b[31mred\x1b[0m\r\n"}, []string{"\x1b[31mred\x1b[0m"}},
+		{"OSC 52 stripped", []string{"ok\x1b]52;c;c2VjcmV0\x07done\r\n"}, []string{"okdone"}},
+		{"OSC 8 stripped", []string{"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\\r\n"}, []string{"link"}},
+		{"DCS stripped", []string{"a\x1bPpayload\x1b\\b\r\n"}, []string{"ab"}},
+		{"CSI cursor and erase stripped", []string{"a\x1b[2J\x1b[1;1H\x1b[Kb\r\n"}, []string{"ab"}},
+		{"erase line stripped", []string{"before\x1b[Kafter\r\n"}, []string{"beforeafter"}},
+		{"DEC private mode stripped", []string{"a\x1b[?25lb\x1b[?25h\r\n"}, []string{"ab"}},
+		{"plain text and newlines kept", []string{"line1\nline2\r\n"}, []string{"line1", "line2"}},
 	})
 }
 
 func TestProcessTerminalOutput_EscapeSplitAcrossReads(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name  string
-		reads []string
-		want  []string
-	}{
+	tests := []terminalReadCase{
 		{"SGR split", []string{"\x1b[3", "1mgreen\r\n"}, []string{"\x1b[31mgreen"}},
 		{"OSC split", []string{"a\x1b]52;c;c2Vj", "cmV0\x07b\r\n"}, []string{"ab"}},
 		{"DCS split", []string{"a\x1bPsecret", "\x1b\\b\r\n"}, []string{"ab"}},
@@ -146,13 +164,6 @@ func TestProcessTerminalOutput_EscapeSplitAcrossReads(t *testing.T) {
 	}
 }
 
-func TestProcessTerminalOutput_EraseLineStripped(t *testing.T) {
-	t.Parallel()
-
-	proc := processTestReads("before\x1b[Kafter\r\n")
-	assertLines(t, proc.output, []string{"beforeafter"})
-}
-
 func TestProcessTerminalOutput_EmptyInput(t *testing.T) {
 	t.Parallel()
 
@@ -161,20 +172,6 @@ func TestProcessTerminalOutput_EmptyInput(t *testing.T) {
 
 	proc.process([]byte("\x1b[K"))
 	assertLines(t, proc.output, nil)
-}
-
-func TestProcessTerminalOutput_BareNewlineWithinFirstSegment(t *testing.T) {
-	t.Parallel()
-
-	proc := processTestReads("line1\nline2")
-	assertLines(t, proc.output, []string{"line1", "line2"})
-}
-
-func TestProcessTerminalOutput_AppendToLastLine(t *testing.T) {
-	t.Parallel()
-
-	proc := processTestReads("hello", " world")
-	assertLines(t, proc.output, []string{"hello world"})
 }
 
 func TestProcessTerminalOutput_CarriageReturnAcrossReads(t *testing.T) {
@@ -252,48 +249,28 @@ func TestProcessTerminalOutput_RealNixBuildOutput(t *testing.T) {
 	t.Parallel()
 
 	// Exact raw bytes captured from PTY (see /tmp/opencode capture).
-	raw := []byte(
-		"\x1b[?25l\r\x1b[0m\x1b[K\r\x1b[K" +
-			"\x1b[35;1mwarning:\x1b[0m Git tree '/home/krumpy-miha/repos/personal/infrastructure' is dirty\x1b[0m\r\n" +
-			"\revaluating derivation 'git+file:///home/krumpy-miha/repos/personal/infrastructure#nixosConfigurations.personal-workstation.config.system.build.toplevel'\x1b[0m\x1b[K\r" + //nolint:lll
-			"\x1b[K\x1b[?25h/nix/store/5wnyk59dnz2mf9k5mclg1bhk68i2whbp-nixos-system-personal-workstation-26.11.20260719.241313f\r\n",
-	)
+	raw := "\x1b[?25l\r\x1b[0m\x1b[K\r\x1b[K" +
+		"\x1b[35;1mwarning:\x1b[0m Git tree '/home/krumpy-miha/repos/personal/infrastructure' is dirty\x1b[0m\r\n" +
+		"\revaluating derivation 'git+file:///home/krumpy-miha/repos/personal/infrastructure#nixosConfigurations.personal-workstation.config.system.build.toplevel'\x1b[0m\x1b[K\r" + //nolint:lll
+		"\x1b[K\x1b[?25h/nix/store/5wnyk59dnz2mf9k5mclg1bhk68i2whbp-nixos-system-personal-workstation-26.11.20260719.241313f\r\n"
 	want := []string{
 		"\x1b[35;1mwarning:\x1b[0m Git tree '/home/krumpy-miha/repos/personal/infrastructure' is dirty\x1b[0m",
 		"/nix/store/5wnyk59dnz2mf9k5mclg1bhk68i2whbp-nixos-system-personal-workstation-26.11.20260719.241313f",
 	}
 
-	t.Run("single read", func(t *testing.T) {
-		t.Parallel()
+	// This boundary, after show-cursor and before the store path, triggered the original bug.
+	const showCursor = "\x1b[?25h"
 
-		proc := processTestReads()
-		proc.process(raw)
-		assertLines(t, proc.output, want)
-	})
-
-	t.Run("split after ANSI-only segment", func(t *testing.T) {
-		t.Parallel()
-
-		// Split point: after \x1b[?25h, before /nix/store/...
-		// This is the exact boundary that triggered the original bug.
-		splitAt := bytes.Index(raw, []byte("\x1b[?25h")) + len("\x1b[?25h")
-
-		proc := processTestReads()
-		proc.process(raw[:splitAt])
-		proc.process(raw[splitAt:])
-		assertLines(t, proc.output, want)
+	splitAt := strings.Index(raw, showCursor) + len(showCursor)
+	runTerminalReadCases(t, []terminalReadCase{
+		{"single read", []string{raw}, want},
+		{"split after ANSI-only segment", []string{raw[:splitAt], raw[splitAt:]}, want},
 	})
 
 	t.Run("chunked reads", func(t *testing.T) {
 		t.Parallel()
 
-		proc := processTestReads()
-
-		chunkSize := 15
-		for i := 0; i < len(raw); i += chunkSize {
-			end := min(i+chunkSize, len(raw))
-			proc.process(raw[i:end])
-		}
+		proc := processChunkedTestReads([]byte(raw))
 
 		require.GreaterOrEqual(t, proc.output.Len(), 2)
 		assert.Contains(t, string(proc.output.Line(0)), "warning:")
@@ -301,26 +278,6 @@ func TestProcessTerminalOutput_RealNixBuildOutput(t *testing.T) {
 		assert.NotContains(t, string(proc.output.Line(1)), "evaluating derivation",
 			"progress line must be overwritten, not retained")
 	})
-}
-
-func TestProcessTerminalOutput_CrossReadPendingNewlineCR(t *testing.T) {
-	t.Parallel()
-
-	proc := processTestReads("line1\r\n")
-	assert.Equal(t, cursorOnNewLine, proc.cursor)
-
-	proc.process([]byte("\rline2\r\n"))
-	assertLines(t, proc.output, []string{"line1", "line2"})
-}
-
-func TestProcessTerminalOutput_NixErrorOverwrite(t *testing.T) {
-	t.Parallel()
-
-	proc := processTestReads("[0/1 built] building foo\x1b[0m\x1b[K\r")
-	assert.Equal(t, cursorAtColZero, proc.cursor, "progress line ends with \\r")
-
-	proc.process([]byte("\x1b[K\x1b[31;1merror:\x1b[0m hash mismatch\r\n"))
-	assertLines(t, proc.output, []string{"\x1b[31;1merror:\x1b[0m hash mismatch"})
 }
 
 func TestProcessTerminalOutput_NixMultilineError(t *testing.T) {
@@ -337,19 +294,6 @@ func TestProcessTerminalOutput_NixMultilineError(t *testing.T) {
 		"\x1b[31;1merror:\x1b[0m hash mismatch in fixed-output derivation '...drv':\x1b[0m",
 		"         specified: sha256-deadbeef\x1b[0m",
 		"            got:    sha256-cafebabe\x1b[0m\x1b[0m",
-	})
-}
-
-func TestProcessTerminalOutput_NixErrorFollowedByProgress(t *testing.T) {
-	t.Parallel()
-
-	proc := processTestReads("            got:    sha256-cafebabe\x1b[0m\x1b[0m\r\n")
-	assert.Equal(t, cursorOnNewLine, proc.cursor)
-
-	proc.process([]byte("\r[8/835 built (1 failed)] building rust\x1b[0m\x1b[K\r"))
-	assertLines(t, proc.output, []string{
-		"            got:    sha256-cafebabe\x1b[0m\x1b[0m",
-		"[8/835 built (1 failed)] building rust\x1b[0m",
 	})
 }
 
@@ -398,8 +342,6 @@ func TestProcessTerminalOutput_NixWarningSurvivesProgressBars(t *testing.T) {
 func TestProcessTerminalOutput_NixFullWarningToError(t *testing.T) {
 	t.Parallel()
 
-	proc := processTestReads()
-
 	raw := []byte(
 		"\x1b[0m\x1b[K\r" +
 			"\x1b[K" +
@@ -415,13 +357,7 @@ func TestProcessTerminalOutput_NixFullWarningToError(t *testing.T) {
 			"\r[8/835 built (1 failed)] building rust\x1b[0m\x1b[K\r",
 	)
 
-	chunkSize := 15
-	for i := 0; i < len(raw); i += chunkSize {
-		end := min(i+chunkSize, len(raw))
-
-		proc.process(raw[i:end])
-	}
-
+	proc := processChunkedTestReads(raw)
 	proc.finish()
 
 	require.GreaterOrEqual(t, proc.output.Len(), 2)
@@ -432,11 +368,7 @@ func TestProcessTerminalOutput_NixFullWarningToError(t *testing.T) {
 func TestTerminalProcessor_Finish(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name  string
-		reads []string
-		want  []string
-	}{
+	tests := []terminalReadCase{
 		{
 			"nix copy progress removed",
 			[]string{"[1/614/615 copied (1.2 GiB)] copying 615 paths\r"},
@@ -480,31 +412,31 @@ func TestProcessTerminalOutput_Backspaces(t *testing.T) {
 	t.Parallel()
 
 	runTerminalReadCases(t, []terminalReadCase{
-		{"simple backspace", "abc\b\b\bdone\n", []string{"done"}},
+		{"simple backspace", []string{"abc\b\b\bdone\n"}, []string{"done"}},
 		{
 			"progress pattern with done",
-			"Allocating group tables:  0/80\b\b\b\b\b     \b\b\b\b\bdone                            \n",
+			[]string{"Allocating group tables:  0/80\b\b\b\b\b     \b\b\b\b\bdone                            \n"},
 			[]string{"Allocating group tables: done                            "},
 		},
 		{
 			"backspace across combined content",
-			"Creating filesystem with 2620672 4k blocks and 655360 inodes\n\t32768, 98304\n",
+			[]string{"Creating filesystem with 2620672 4k blocks and 655360 inodes\n\t32768, 98304\n"},
 			[]string{
 				"Creating filesystem with 2620672 4k blocks and 655360 inodes",
 				"    32768, 98304",
 			},
 		},
-		{"backspace with carriage return", "first\rsecond\b\bdone\n", []string{"secodone"}},
-		{"backspace at start of segment", "\b\ba\n", []string{"a"}},
-		{"backspace erasing everything", "abc\b\b\b\n", nil},
+		{"backspace with carriage return", []string{"first\rsecond\b\bdone\n"}, []string{"secodone"}},
+		{"backspace at start of segment", []string{"\b\ba\n"}, []string{"a"}},
+		{"backspace erasing everything", []string{"abc\b\b\b\n"}, nil},
 		{
 			"multiple progress lines with backspaces",
-			"Discarding device blocks:       0/2620672" +
+			[]string{"Discarding device blocks:       0/2620672" +
 				"\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b               " +
-				"\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bdone                            \n",
+				"\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bdone                            \n"},
 			[]string{"Discarding device blocks: done                            "},
 		},
-		{"no backspaces", "normal line\n", []string{"normal line"}},
+		{"no backspaces", []string{"normal line\n"}, []string{"normal line"}},
 	})
 }
 
@@ -541,12 +473,12 @@ func TestProcessTerminalOutput_TabExpansion(t *testing.T) {
 	t.Parallel()
 
 	runTerminalReadCases(t, []terminalReadCase{
-		{"simple tab", "\t32768\n", []string{"    32768"}},
-		{"tab mid line", "hello\tworld\n", []string{"hello    world"}},
-		{"multiple tabs", "a\tb\tc\n", []string{"a    b    c"}},
-		{"tab at start", "\tdone\n", []string{"    done"}},
-		{"no tabs", "plain text\n", []string{"plain text"}},
-		{"tab with backspaces", "0/80\b\b\t\bdone\n", []string{"0/   done"}},
+		{"simple tab", []string{"\t32768\n"}, []string{"    32768"}},
+		{"tab mid line", []string{"hello\tworld\n"}, []string{"hello    world"}},
+		{"multiple tabs", []string{"a\tb\tc\n"}, []string{"a    b    c"}},
+		{"tab at start", []string{"\tdone\n"}, []string{"    done"}},
+		{"no tabs", []string{"plain text\n"}, []string{"plain text"}},
+		{"tab with backspaces", []string{"0/80\b\b\t\bdone\n"}, []string{"0/   done"}},
 	})
 }
 
@@ -664,7 +596,7 @@ func TestConsolidateErrors_PreservesContextCanceled(t *testing.T) {
 
 type terminalReadCase struct {
 	name  string
-	input string
+	reads []string
 	want  []string
 }
 
@@ -675,7 +607,7 @@ func runTerminalReadCases(t *testing.T, tests []terminalReadCase) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			proc := processTestReads(test.input)
+			proc := processTestReads(test.reads...)
 			assertLines(t, proc.output, test.want)
 		})
 	}
@@ -685,6 +617,17 @@ func processTestReads(reads ...string) *terminalProcessor {
 	proc := &terminalProcessor{output: buffer.NewLinesBufVer()}
 	for _, read := range reads {
 		proc.process([]byte(read))
+	}
+
+	return proc
+}
+
+func processChunkedTestReads(raw []byte) *terminalProcessor {
+	const chunkSize = 15
+
+	proc := processTestReads()
+	for start := 0; start < len(raw); start += chunkSize {
+		proc.process(raw[start:min(start+chunkSize, len(raw))])
 	}
 
 	return proc

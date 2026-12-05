@@ -48,9 +48,9 @@ func displayOnlyKeyDefs(defs []footer.KeyDef) []footer.KeyDef {
 func (m *model) keyDefs() []footer.KeyDef {
 	kds := m.quittingKeyDefs()
 	kds = append(kds, []footer.KeyDef{
-		{Keys: []string{"h"}, Help: "toggle inspect/secrets logs", Active: func() bool { return m.conf.Flags.Tui.ShowAllBuildLogs }, Handler: m.handleToggle},
-		{Keys: []string{"a"}, Help: "toggle active only", Active: func() bool { return m.conf.Flags.Tui.ShowActiveOnly }, Handler: m.handleToggleActiveOnly},
-		{Keys: []string{"c"}, Help: "toggle descriptions/commands", Active: func() bool { return m.conf.Flags.Tui.ShowCommandsInLabels }, Handler: m.handleToggleCommands},
+		m.logToggleKey("h", "toggle inspect/secrets logs", &m.conf.Flags.Tui.ShowAllBuildLogs),
+		m.logToggleKey("a", "toggle active only", &m.conf.Flags.Tui.ShowActiveOnly),
+		m.logToggleKey("c", "toggle descriptions/commands", &m.conf.Flags.Tui.ShowCommandsInLabels),
 		{Keys: []string{"ctrl+c"}, Help: "copy", Handler: m.handleCopy},
 		{Keys: []string{"m"}, Help: "fullscreen", Active: func() bool { return m.viewports.IsFullscreen() }, Handler: m.handleFullscreen},
 		{Keys: []string{"ctrl+t"}, Help: "themes", Active: func() bool { return m.themePicker.open }, Handler: m.handleThemePickerToggle},
@@ -168,12 +168,7 @@ func (m *model) HandleKeyInput(msg zeroterm.KeyPressMsg) zeroterm.Cmd {
 				return nil
 			}
 
-			cmd := keyDef.Handler()
-			if cmd != nil {
-				return cmd
-			}
-
-			return nil
+			return keyDef.Handler()
 		}
 	}
 
@@ -283,25 +278,19 @@ func (m *model) setFailedMachinesErrorIfNil() {
 	}
 }
 
-func (m *model) handleToggle() zeroterm.Cmd {
-	m.conf.Flags.Tui.ShowAllBuildLogs = !m.conf.Flags.Tui.ShowAllBuildLogs
-	m.cachedTree.InvalidateCache()
+func (m *model) logToggleKey(key, help string, flag *bool) footer.KeyDef {
+	return footer.KeyDef{
+		Keys:   []string{key},
+		Help:   help,
+		Active: func() bool { return *flag },
+		Handler: func() zeroterm.Cmd {
+			*flag = !*flag
 
-	return nil
-}
+			m.cachedTree.InvalidateCache()
 
-func (m *model) handleToggleCommands() zeroterm.Cmd {
-	m.conf.Flags.Tui.ShowCommandsInLabels = !m.conf.Flags.Tui.ShowCommandsInLabels
-	m.cachedTree.InvalidateCache()
-
-	return nil
-}
-
-func (m *model) handleToggleActiveOnly() zeroterm.Cmd {
-	m.conf.Flags.Tui.ShowActiveOnly = !m.conf.Flags.Tui.ShowActiveOnly
-	m.cachedTree.InvalidateCache()
-
-	return nil
+			return nil
+		},
+	}
 }
 
 func (m *model) handleRetry() zeroterm.Cmd {

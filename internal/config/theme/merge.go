@@ -6,7 +6,7 @@ import "reflect"
 // non-empty string/slice/map/pair, non-nil pointer) replaced by the override
 // value; zero fields of override inherit from the receiver. This implements
 // partial themes: missing fields inherit from the base theme, theme-set values
-// win. The base for user and built-in partial themes is defaultTheme().
+// win. Registry.Build uses the embedded default as the base for partial themes.
 //
 // Pointer fields (bold, pad_y, pad_x) distinguish unset (nil) from an explicit
 // zero value: a non-nil pointer to false or 0 deliberately overrides. Empty
@@ -22,11 +22,14 @@ import "reflect"
 // merged theme shares backing memory with its inputs. Callers that need an
 // independent value must clone the result.
 func (t Theme) Merge(override Theme) Theme {
+	return t.mergeRaw(override).derive()
+}
+
+// mergeRaw selects serializable fields without cloning or deriving them.
+func (t Theme) mergeRaw(override Theme) Theme {
 	merged := mergeValue(reflect.ValueOf(t), reflect.ValueOf(override))
 
-	result := merged.Interface().(Theme) //nolint:forcetypeassert // mergeValue preserves the Theme type
-
-	return result.derive()
+	return merged.Interface().(Theme) //nolint:forcetypeassert // mergeValue preserves the Theme type
 }
 
 // mergeValue recursively merges two values of the same type: structs merge

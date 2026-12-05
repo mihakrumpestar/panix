@@ -610,7 +610,15 @@ func TestScrollbarVisibility(t *testing.T) {
 func TestRenderedRows(t *testing.T) {
 	t.Parallel()
 
+	const (
+		wideWidth  = 540
+		emptyWidth = 1200
+		wideGlyph  = "\x1b[31m\u754c\x1b[0m"
+	)
+
 	lines := []string{"line1", "line2", "line3", "line4"}
+	wideBorder := strings.Repeat("─", emptyWidth-2)
+	wideBlank := "│" + strings.Repeat(" ", emptyWidth-2) + "│"
 
 	for _, tt := range []struct {
 		name          string
@@ -629,6 +637,10 @@ func TestRenderedRows(t *testing.T) {
 			[]string{"      ", "      ", "      ", "      "}},
 		{"empty_main/bordered", 6, 4, nil, []Option{WithMain(), testScrollbar(), WithScrollbarReserve(), WithBorder("")},
 			[]string{"╭────╮", "│    │", "│    │", "╰────╯"}},
+		{"wide_content", wideWidth, 2, []string{"short", wideGlyph}, nil,
+			[]string{"short" + strings.Repeat(" ", wideWidth-len("short")), wideGlyph + strings.Repeat(" ", wideWidth-2)}},
+		{"wide_empty_main", emptyWidth, 4, nil, []Option{WithMain(), testScrollbar(), WithBorder("")},
+			[]string{"╭" + wideBorder + "╮", wideBlank, wideBlank, "╰" + wideBorder + "╯"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

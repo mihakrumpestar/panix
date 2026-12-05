@@ -19,28 +19,16 @@ import (
 func (w *Workflow) runPhaseWithRetry(phaseI phase.Phase, fleetLeaf *fleet.FleetLeaf, entityLogs *logs.Logs, entityXpath xpath.Xpath) error {
 	for {
 		err := w.runPhase(phaseI, fleetLeaf, entityLogs, entityXpath)
-		if err == nil {
-			return nil
-		}
-
-		if w.conf.Flags.RequireAllSuccess {
+		if err == nil || w.conf.Flags.RequireAllSuccess || w.conf.Flags.ExitOnComplete {
 			return err
 		}
 
-		if w.conf.Flags.ExitOnComplete {
-			return err
-		}
-
-		err = w.state.Retry.Wait(w.ctx)
+		err = w.retry.Wait(w.ctx)
 		if err != nil {
 			return errors.Wrap(err, "retry wait failed")
 		}
 
-		phaseLog, ok := entityLogs.PhaseLogs.Get(phaseI)
-		if !ok {
-			continue
-		}
-
+		phaseLog, _ := entityLogs.PhaseLogs.Get(phaseI)
 		phaseLog.Clear()
 	}
 }

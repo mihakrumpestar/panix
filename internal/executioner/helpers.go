@@ -30,33 +30,30 @@ func (ex *Executioner) ExecuteHooks(hooks []attributes.HookCommand, hookName str
 	machine := ex.conf.Machine
 
 	for idx, hook := range hooks {
+		var err error
+
 		switch hook {
 		case attributes.HookWaitForOnline:
-			activeSSH := machine.GetActiveSSH()
-
-			err := WaitForReconnect(ex, activeSSH, fmt.Sprintf("waiting for %s to be online", hookName), hookName+" did not come online")
-			if err != nil {
-				return err
-			}
+			err = WaitForReconnect(
+				ex, machine.GetActiveSSH(),
+				fmt.Sprintf("waiting for %s to be online", hookName),
+				hookName+" did not come online",
+			)
 		case attributes.HookWaitForOffline:
-			activeSSH := machine.GetActiveSSH()
-
-			err := WaitForDisconnect(ex, activeSSH, fmt.Sprintf("waiting for %s to go offline", hookName))
-			if err != nil {
-				return err
-			}
+			err = WaitForDisconnect(ex, machine.GetActiveSSH(), fmt.Sprintf("waiting for %s to go offline", hookName))
 		default:
 			// Hook commands are shell script strings: one argv element run
 			// via sh -c on both transports (SSH quotes it as a literal).
-			err := ex.Exec(
+			err = ex.Exec(
 				fmt.Sprintf("%s %d", hookName, idx+1),
 				fmt.Sprintf("running %s: %s", hookName, hook),
 				hookName+" failed",
 				WithEnv(env, []string{"sh", "-c", string(hook)}),
 			)
-			if err != nil {
-				return err
-			}
+		}
+
+		if err != nil {
+			return err
 		}
 	}
 
@@ -69,21 +66,7 @@ func WaitForDisconnect(exc *Executioner, sshClient ssh.SSHClient, statusMsg stri
 		statusMsg,
 		"failed to wait for disconnect",
 		func(_ *logs_command.CommandLog) error {
-			deadline := time.Now().Add(exc.conf.Timeouts.Disconnect)
-			for time.Now().Before(deadline) {
-				select {
-				case <-exc.conf.Ctx.Done():
-					return exc.conf.Ctx.Err()
-				default:
-					if !sshClient.ReachabilityCheck(waitPollReachabilityTimeout) {
-						return nil
-					}
-
-					time.Sleep(waitPollInterval)
-				}
-			}
-
-			return errors.Wrap(ErrHostDisconnectTimeout, sshClient.HostPortString())
+			return exc.waitForReachability(sshClient, exc.conf.Timeouts.Disconnect, false, ErrHostDisconnectTimeout)
 		},
 	)
 }
@@ -94,21 +77,26 @@ func WaitForReconnect(exc *Executioner, sshClient ssh.SSHClient, statusMsg, fail
 		statusMsg,
 		failMsg,
 		func(_ *logs_command.CommandLog) error {
-			deadline := time.Now().Add(exc.conf.Timeouts.Reconnect)
-			for time.Now().Before(deadline) {
-				select {
-				case <-exc.conf.Ctx.Done():
-					return exc.conf.Ctx.Err()
-				default:
-					if sshClient.ReachabilityCheck(waitPollReachabilityTimeout) {
-						return nil
-					}
-
-					time.Sleep(waitPollInterval)
-				}
-			}
-
-			return errors.Wrap(ErrHostReconnectTimeout, sshClient.HostPortString())
+			return exc.waitForReachability(sshClient, exc.conf.Timeouts.Reconnect, true, ErrHostReconnectTimeout)
 		},
 	)
+}
+
+func (ex *Executioner) waitForReachability(sshClient ssh.SSHClient, timeout time.Duration, wantReachable bool, timeoutErr error) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ex.conf.Ctx.Done():
+			return ex.conf.Ctx.Err() //nolint:wrapcheck // Preserve the unchanged context error for ExecFn callers.
+		default:
+		}
+
+		if sshClient.ReachabilityCheck(waitPollReachabilityTimeout) == wantReachable {
+			return nil
+		}
+
+		time.Sleep(waitPollInterval)
+	}
+
+	return errors.Wrap(timeoutErr, sshClient.HostPortString())
 }

@@ -8,26 +8,16 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// newLocalTransferMachine builds a LOCAL machine with a controlled runtime
-// IsRoot: the local transport records the bare command line, so the
-// elevation form (plain prefix vs --rsync-path) is directly visible.
+// On a local machine the elevation is a direct sudo prefix, not --rsync-path.
 func newLocalTransferMachine(t *testing.T, isRoot bool) *machine.Machine {
 	t.Helper()
 
-	mach := testutil.NewMachine()
-	client := &ssh.SSHClient{Hostname: "local-test"}
-	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
-
-	mach.SSH = *client
-	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
-
-	return mach
+	return testutil.NewLocalMachine(t, isRoot)
 }
 
 // newRemoteTransferMachine builds a remote (SSH) machine: the recorded

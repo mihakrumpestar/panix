@@ -674,29 +674,7 @@ func TestTransferCommand_RefusesUnsafeDestination(t *testing.T) {
 func TestTransferCommand_CleansTempFileOnFailure(t *testing.T) {
 	t.Parallel()
 
-	mach := newLocalTransferMachine(t, true)
-	exc, _ := realExecutionerFor(t, mach)
-
-	dir := t.TempDir()
-	destination := filepath.Join(dir, "secret.bin")
-	invalid := uint(4294967295)
-
-	source := attributes.TransferSource{
-		Command:    "printf secret",
-		RemotePath: destination,
-		UID:        &invalid,
-		GID:        &invalid,
-	}
-
-	err := TransferCommand(exc, mach, source, "secrets", false)
-	require.Error(t, err)
-
-	_, err = os.Stat(destination)
-	require.ErrorIs(t, err, os.ErrNotExist, "a failed transfer must not leave a final file")
-
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	assert.Empty(t, entries, "the trap must remove the temp file")
+	assertFailedOwnerTransferCleansUp(t, "printf secret")
 }
 
 // TestTransferCommand_StreamedPayloadLandsAtomically covers the >4 MiB stream
@@ -735,31 +713,36 @@ func TestTransferCommand_StreamedPayloadLandsAtomically(t *testing.T) {
 func TestTransferCommand_StreamFailureLeavesNoPartialFile(t *testing.T) {
 	t.Parallel()
 
+	const streamSize = (4 << 20) + 1024
+
+	assertFailedOwnerTransferCleansUp(t, fmt.Sprintf("head -c %d /dev/zero | tr '\\0' 'A'", streamSize))
+}
+
+func assertFailedOwnerTransferCleansUp(t *testing.T, sourceCommand string) {
+	t.Helper()
+
 	mach := newLocalTransferMachine(t, true)
 	exc, _ := realExecutionerFor(t, mach)
-
-	const streamSize = (4 << 20) + 1024
 
 	dir := t.TempDir()
 	destination := filepath.Join(dir, "secret.bin")
 	invalid := uint(4294967295)
 
 	source := attributes.TransferSource{
-		Command:    fmt.Sprintf("head -c %d /dev/zero | tr '\\0' 'A'", streamSize),
+		Command:    sourceCommand,
 		RemotePath: destination,
 		UID:        &invalid,
 		GID:        &invalid,
 	}
 
-	err := TransferCommand(exc, mach, source, "secrets", false)
-	require.Error(t, err)
+	require.Error(t, TransferCommand(exc, mach, source, "secrets", false))
 
-	_, err = os.Stat(destination)
-	require.ErrorIs(t, err, os.ErrNotExist, "the streamed write must not land a partial final file")
+	_, err := os.Stat(destination)
+	require.ErrorIs(t, err, os.ErrNotExist, "a failed transfer must not leave a final file")
 
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
-	assert.Empty(t, entries, "the trap must remove the streamed temp file")
+	assert.Empty(t, entries, "the trap must remove the temp file")
 }
 
 // TestTransferCommand_StreamedSourceFailureLeavesNothing pins the >4 MiB path:

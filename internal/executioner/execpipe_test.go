@@ -70,6 +70,14 @@ func writeToFileScript(path string) []string {
 	return []string{"sh", "-c", `cat > "$1"`, "--", path}
 }
 
+func staleFilePipeSpec(source []string, path string) PipeSpec {
+	return PipeSpec{
+		Source: source,
+		Probe:  hashProbeArgv(staleProbeHash()),
+		Write:  writeToFileScript(path),
+	}
+}
+
 func streamTestPipe(exc *Executioner, spec PipeSpec, opts ...ExecOption) error {
 	return exc.ExecPipe("stream secret", "streaming secret", "secret stream failed", spec, opts...)
 }
@@ -232,6 +240,10 @@ func payloadSHA256(payload []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func staleProbeHash() string {
+	return payloadSHA256([]byte("stale content"))
+}
+
 // witnessWriteArgv renders a write argv that records its execution at
 // witnessPath without consuming content; absence of the witness proves the
 // write was skipped.
@@ -263,11 +275,7 @@ func TestExecPipe_BinaryExactRoundtrip(t *testing.T) {
 	payload := secretPayload()
 	destinationPath := filepath.Join(t.TempDir(), "payload.bin")
 
-	err := streamTestPipe(exc, PipeSpec{
-		Source: []string{"sh", "-c", printfScript(payload)},
-		Probe:  hashProbeArgv(payloadSHA256([]byte("stale content"))),
-		Write:  writeToFileScript(destinationPath),
-	})
+	err := streamTestPipe(exc, staleFilePipeSpec([]string{"sh", "-c", printfScript(payload)}, destinationPath))
 	require.NoError(t, err)
 
 	assert.Equal(t, payload, readTestFile(t, destinationPath), "payload must survive the pipe byte for byte")
@@ -301,12 +309,10 @@ func TestExecPipe_DisplaySourceMasksSecretCommand(t *testing.T) {
 
 	destinationPath := filepath.Join(t.TempDir(), "secret.bin")
 
-	err := streamTestPipe(exc, PipeSpec{
-		Source:        []string{"sh", "-u", "-c", rawCommand},
-		DisplaySource: []string{"command source", "/var/secrets/key"},
-		Probe:         hashProbeArgv(payloadSHA256([]byte("stale content"))),
-		Write:         writeToFileScript(destinationPath),
-	})
+	spec := staleFilePipeSpec([]string{"sh", "-u", "-c", rawCommand}, destinationPath)
+	spec.DisplaySource = []string{"command source", "/var/secrets/key"}
+
+	err := streamTestPipe(exc, spec)
 	require.NoError(t, err)
 	assert.Equal(t, "super-secret-command-text", string(readTestFile(t, destinationPath)),
 		"execution must still use Source")
@@ -329,13 +335,7 @@ func TestExecPipe_SourceFailureIncludesStderr(t *testing.T) {
 	destinationPath := filepath.Join(t.TempDir(), "partial.bin")
 	sourceScript := `printf 'partial-output'; printf 'source-boom' >&2; exit 3`
 
-	err := streamTestPipe(exc, PipeSpec{
-		Source: []string{"sh", "-c", sourceScript},
-		Probe:  hashProbeArgv(payloadSHA256([]byte("stale content"))),
-		Write:  writeToFileScript(destinationPath),
-	})
-	require.Error(t, err)
-
+	err := streamTestPipe(exc, staleFilePipeSpec([]string{"sh", "-c", sourceScript}, destinationPath))
 	require.ErrorContains(t, err, "secret stream failed")
 	require.ErrorContains(t, err, "source command failed")
 	require.ErrorContains(t, err, "exit status 3")
@@ -354,13 +354,10 @@ func TestExecPipe_SourceFailureSkipsCleanup(t *testing.T) {
 	destinationPath := filepath.Join(t.TempDir(), "secret.bin")
 	cleanupMarker := filepath.Join(t.TempDir(), "cleanup-ran")
 
-	err := streamTestPipe(exc, PipeSpec{
-		Source:  []string{"sh", "-c", "printf partial; printf 'source-boom' >&2; exit 3"},
-		Probe:   hashProbeArgv(payloadSHA256([]byte("stale content"))),
-		Write:   writeToFileScript(destinationPath),
-		Cleanup: []string{"sh", "-c", `printf cleaned > "$1"`, "--", cleanupMarker},
-	})
-	require.Error(t, err)
+	spec := staleFilePipeSpec([]string{"sh", "-c", "printf partial; printf 'source-boom' >&2; exit 3"}, destinationPath)
+	spec.Cleanup = []string{"sh", "-c", `printf cleaned > "$1"`, "--", cleanupMarker}
+
+	err := streamTestPipe(exc, spec)
 	require.ErrorContains(t, err, "source command failed")
 
 	assert.NoFileExists(t, destinationPath)
@@ -400,8 +397,6 @@ func TestExecPipe_DestinationFailurePropagates(t *testing.T) {
 		Probe:  []string{"sh", "-c", "printf 'different-hash'"},
 		Write:  []string{"sh", "-c", `printf 'destination-boom' >&2; exit 7`},
 	})
-	require.Error(t, err)
-
 	require.ErrorContains(t, err, "secret stream failed")
 	require.ErrorContains(t, err, "destination command failed")
 	require.ErrorContains(t, err, "exit status 7")
@@ -480,11 +475,7 @@ func TestExecPipe_OnSuccessAndOnFailureHooks(t *testing.T) {
 	successCalled := false
 
 	err := streamTestPipe(exc,
-		PipeSpec{
-			Source: []string{"sh", "-c", `printf 'ok'`},
-			Probe:  hashProbeArgv(payloadSHA256([]byte("stale content"))),
-			Write:  writeToFileScript(destinationPath),
-		},
+		staleFilePipeSpec([]string{"sh", "-c", `printf 'ok'`}, destinationPath),
 		OnSuccess(func(*command.CommandLog) error {
 			successCalled = true
 
@@ -525,12 +516,7 @@ func TestExecPipe_SecretNeverEntersLogsOrErrors(t *testing.T) {
 	destinationPath := filepath.Join(t.TempDir(), "secret.bin")
 	sourceScript := printfScript(secretPayload()) + `; printf 'source-boom' >&2; exit 4`
 
-	err := streamTestPipe(exc, PipeSpec{
-		Source: []string{"sh", "-c", sourceScript},
-		Probe:  hashProbeArgv(payloadSHA256([]byte("stale content"))),
-		Write:  writeToFileScript(destinationPath),
-	})
-	require.Error(t, err)
+	err := streamTestPipe(exc, staleFilePipeSpec([]string{"sh", "-c", sourceScript}, destinationPath))
 	require.ErrorContains(t, err, "source-boom")
 	assert.NotContains(t, err.Error(), pipeSecretMarker)
 
@@ -586,10 +572,9 @@ func TestExecPipe_DestinationStdoutDiscarded(t *testing.T) {
 
 	err := streamTestPipe(exc, PipeSpec{
 		Source: []string{"sh", "-c", printfScript(payload)},
-		Probe:  hashProbeArgv(payloadSHA256([]byte("stale content"))),
+		Probe:  hashProbeArgv(staleProbeHash()),
 		Write:  []string{"sh", "-c", destinationScript, "--", destinationPath},
 	})
-	require.Error(t, err)
 	require.ErrorContains(t, err, "destination command failed")
 	require.ErrorContains(t, err, "exit status 9")
 	assert.NotContains(t, err.Error(), pipeStdoutNoise, "destination stdout must never reach errors")
@@ -618,10 +603,9 @@ func TestExecPipe_OversizedDestinationStderrIsBounded(t *testing.T) {
 
 	err := streamTestPipe(exc, PipeSpec{
 		Source: []string{"sh", "-c", `printf 'payload'`},
-		Probe:  hashProbeArgv(payloadSHA256([]byte("stale content"))),
+		Probe:  hashProbeArgv(staleProbeHash()),
 		Write:  []string{"sh", "-c", destinationScript, "--", destinationPath},
 	})
-	require.Error(t, err)
 	require.ErrorContains(t, err, "destination command failed")
 	require.ErrorContains(t, err, "exit status 6")
 
@@ -642,10 +626,9 @@ func TestExecPipe_BothFailuresReported(t *testing.T) {
 
 	err := streamTestPipe(exc, PipeSpec{
 		Source: []string{"sh", "-c", sourceScript},
-		Probe:  hashProbeArgv(payloadSHA256([]byte("stale content"))),
+		Probe:  hashProbeArgv(staleProbeHash()),
 		Write:  []string{"sh", "-c", `printf 'destination-boom\n\n' >&2; cat > /dev/null; exit 5`},
 	})
-	require.Error(t, err)
 	require.ErrorIs(t, err, ErrPipeCommandFailed)
 	require.ErrorContains(t, err, "source command failed")
 	require.ErrorContains(t, err, "exit status 2")
@@ -780,7 +763,7 @@ func TestExecPipe_BufferedProbe(t *testing.T) {
 		skip  bool
 	}{
 		{name: "matching hash skips write", probe: "printf %s " + payloadSHA256(payload), skip: true},
-		{name: "changed hash writes", probe: "printf %s " + payloadSHA256([]byte("stale content"))},
+		{name: "changed hash writes", probe: "printf %s " + staleProbeHash()},
 		{name: "missing target writes", probe: "true"},
 		{name: "failed probe writes", probe: "printf 'probe-boom' >&2; exit 3"},
 		{name: "malformed hash writes", probe: "printf 'not-a-hash'"},
@@ -923,16 +906,8 @@ func TestExecPipe_PayloadNeverLogged(t *testing.T) {
 
 		destinationPath := filepath.Join(t.TempDir(), "secret.bin")
 
-		err := exc.ExecPipe(
-			"update secret",
-			"updating secret",
-			"secret update failed",
-			PipeSpec{
-				Source: []string{"sh", "-c", printfScript(payload)},
-				Probe:  hashProbeArgv(payloadSHA256([]byte("stale content"))),
-				Write:  writeToFileScript(destinationPath),
-			},
-		)
+		spec := staleFilePipeSpec([]string{"sh", "-c", printfScript(payload)}, destinationPath)
+		err := exc.ExecPipe("update secret", "updating secret", "secret update failed", spec)
 		require.NoError(t, err)
 		assert.Equal(t, payload, readTestFile(t, destinationPath))
 		assertPayloadAbsentFromPhaseLog(t, phaseLog)
@@ -949,11 +924,10 @@ func TestExecPipe_PayloadNeverLogged(t *testing.T) {
 			"secret update failed",
 			PipeSpec{
 				Source: []string{"sh", "-c", printfScript(payload)},
-				Probe:  hashProbeArgv(payloadSHA256([]byte("stale content"))),
+				Probe:  hashProbeArgv(staleProbeHash()),
 				Write:  []string{"sh", "-c", "printf 'write-boom' >&2; exit 8"},
 			},
 		)
-		require.Error(t, err)
 		require.ErrorContains(t, err, "write-boom")
 		assert.NotContains(t, err.Error(), pipeSecretMarker)
 
@@ -1069,7 +1043,6 @@ func TestExecPipe_HashesOnlyAfterSourceWait(t *testing.T) {
 			Write:  writeToFileScript(targetPath),
 		},
 	)
-	require.Error(t, err)
 	require.ErrorIs(t, err, ErrPipeCommandFailed)
 	require.ErrorContains(t, err, "source command failed")
 	require.ErrorContains(t, err, "exit status 3")
@@ -1105,7 +1078,6 @@ func TestExecPipe_StreamStartFailureReapsSource(t *testing.T) {
 			Write:  []string{missingWrite},
 		},
 	)
-	require.Error(t, err)
 	require.ErrorContains(t, err, "failed to start destination command")
 
 	assertProcessGoneWithin(t, sourcePidPath, 5*time.Second)

@@ -75,18 +75,13 @@ func writeWithSuffix(dir string, conf *config.Config, suffix string) error {
 	}
 
 	_, err = data.WriteTo(file)
-	if err != nil {
-		_ = file.Close()
+	closeErr := file.Close()
 
-		return errors.Wrap(err, "failed to write snapshot")
-	}
-
-	err = file.Close()
 	if err != nil {
 		return errors.Wrap(err, "failed to write snapshot")
 	}
 
-	return nil
+	return errors.Wrap(closeErr, "failed to write snapshot")
 }
 
 // Helpers

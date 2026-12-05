@@ -74,56 +74,53 @@ func Activate(
 	nixCfg *nix.NixConfig,
 	nixFlavor nixver.Flavor,
 ) error {
-	err := maybeSetProfile(exc, mach, preset, closure, mode, targetUser, nixCfg)
-	if err != nil {
-		return err
+	// Profile skipping is independent of whether activation mutates the system:
+	// NixOS test mode activates the closure without committing it to the profile.
+	if preset.ProfilePath != "" && preset.SetProfile != nil && *preset.SetProfile &&
+		!slices.Contains(preset.ProfileSkipModes, mode) {
+		err := SetProfile(exc, mach, preset, preset.ProfilePath, closure, targetUser, nixCfg)
+		if err != nil {
+			return err
+		}
 	}
+
+	var (
+		args                   []string
+		status, statusIfFailed string
+	)
 
 	if preset.ActivationPath == "" {
-		return activatePackage(exc, mach, preset, closure, targetUser, nixCfg, nixFlavor)
+		var err error
+
+		args, err = packageActivationArgv(closure, nixCfg, nixFlavor)
+		if err != nil {
+			return err
+		}
+
+		status, statusIfFailed = "installing package", "package installation failed"
+	} else {
+		var modeArgs []string
+		if len(preset.ActivationModes) > 0 {
+			modeArgs = []string{mode}
+		}
+
+		args = argv.Argv([]string{closure + "/" + preset.ActivationPath}, modeArgs)
+		status, statusIfFailed = "activating", "activation failed"
 	}
 
-	return activateScript(exc, mach, preset, closure, mode, targetUser)
+	return exc.Exec( //nolint:wrapcheck // error is pre-annotated with statusIfFailed
+		"activate", status, statusIfFailed,
+		WrapAsTargetUser(mach, preset, targetUser, args),
+		executioner.Trim(),
+	)
 }
 
-func maybeSetProfile(
-	exc *executioner.Executioner,
-	mach *machine.Machine,
-	preset installable.Preset,
-	closure string,
-	mode string,
-	targetUser string,
-	nixCfg *nix.NixConfig,
-) error {
-	if preset.ProfilePath == "" || preset.SetProfile == nil || !*preset.SetProfile {
-		return nil
-	}
-
-	// Modes declared as profile-skipping by the preset (for NixOS: test and
-	// dry-activate) evaluate the closure without committing to it, so the
-	// profile keeps pointing at the current generation.
-	if slices.Contains(preset.ProfileSkipModes, mode) {
-		return nil
-	}
-
-	// No wrap: the executioner prefixes errors with the command's statusIfFailed.
-	return SetProfile(exc, mach, preset, preset.ProfilePath, closure, targetUser, nixCfg)
-}
-
-func activatePackage(
-	exc *executioner.Executioner,
-	mach *machine.Machine,
-	preset installable.Preset,
-	closure string,
-	targetUser string,
-	nixCfg *nix.NixConfig,
-	nixFlavor nixver.Flavor,
-) error {
+func packageActivationArgv(closure string, nixCfg *nix.NixConfig, nixFlavor nixver.Flavor) ([]string, error) {
 	// The catalog leaves ProfileAddCommand unset so the installed Nix flavor
 	// can choose the subcommand at runtime.
-	builtinCommand := len(nixCfg.ProfileAddCommand) == 0
-
 	command := nixCfg.ProfileAddCommand
+	builtinCommand := len(command) == 0
+
 	if builtinCommand {
 		command = []string{"nix", "profile", profileSubcmdForFlavor(nixFlavor)}
 	}
@@ -132,7 +129,7 @@ func activatePackage(
 
 	flags, err := ExpandFlags(field, nixCfg.ProfileAddDefaultFlags, runtimevars.Vars{runtimevars.Closure: closure})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Without the closure the built-in command installs the default package of
@@ -140,48 +137,14 @@ func activatePackage(
 	if builtinCommand {
 		err = RequireExpandedOperand(field, "$PANIX_CLOSURE", flags, closure)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	args := argv.Argv(
-		command,
-		nixCfg.ExperimentalFeatures,
-		flags,
-	)
+	args := argv.Argv(command, nixCfg.ExperimentalFeatures, flags)
 
-	// Wrap the full argv: system-level package types (custom presets) own
-	// root-owned profiles, so MaybeSudo applies with no target user. The env
-	// prefix stays inside the wrap so the variables survive sudo's env_reset.
-	args = WrapAsTargetUser(mach, preset, targetUser, executioner.WithEnv(nixCfg.GetProfileAddEnv(), args))
-
-	return exc.Exec( //nolint:wrapcheck // error is pre-annotated with statusIfFailed
-		"activate", "installing package", "package installation failed",
-		args,
-		executioner.Trim(),
-	)
-}
-
-func activateScript(
-	exc *executioner.Executioner,
-	mach *machine.Machine,
-	preset installable.Preset,
-	closure string,
-	mode string,
-	targetUser string,
-) error {
-	var modeArgs []string
-	if len(preset.ActivationModes) > 0 {
-		modeArgs = []string{mode}
-	}
-
-	args := argv.Argv([]string{closure + "/" + preset.ActivationPath}, modeArgs)
-
-	return exc.Exec( //nolint:wrapcheck // error is pre-annotated with statusIfFailed
-		"activate", "activating", "activation failed",
-		WrapAsTargetUser(mach, preset, targetUser, args),
-		executioner.Trim(),
-	)
+	// Prefix the env before wrapping privileges so it survives sudo's env_reset.
+	return executioner.WithEnv(nixCfg.GetProfileAddEnv(), args), nil
 }
 
 // asUser is the quoting core of WrapAsTargetUser: it wraps a command as

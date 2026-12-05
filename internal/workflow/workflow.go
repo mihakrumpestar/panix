@@ -22,22 +22,16 @@ import (
 )
 
 type Workflow struct {
-	parentCtx context.Context
-	ctx       context.Context
-
+	ctx        context.Context
 	cancel     context.CancelFunc
 	conf       *config.Config
-	state      *WorkflowState
+	pool       *pool.Pool
+	retry      *retry.Retry
 	updateHook *hook.Hook
 	done       chan struct{}
 
 	handlers map[phase.Phase]phasehandler.Handler
 	groupCtx context.Context
-}
-
-type WorkflowState struct {
-	Pool  *pool.Pool
-	Retry *retry.Retry
 }
 
 func NewWorkflow(ctx context.Context, conf *config.Config) (*Workflow, error) {
@@ -49,15 +43,11 @@ func NewWorkflow(ctx context.Context, conf *config.Config) (*Workflow, error) {
 	}
 
 	workflow := &Workflow{
-		parentCtx: ctx,
-		ctx:       ctxWithCancel,
-
-		cancel: cancel,
-		conf:   conf,
-		state: &WorkflowState{
-			Pool:  pool.New(conf.Flags.Runtime.MaxConcurrency, ctxWithCancel),
-			Retry: retry.NewTaskRetry(),
-		},
+		ctx:        ctxWithCancel,
+		cancel:     cancel,
+		conf:       conf,
+		pool:       pool.New(conf.Flags.Runtime.MaxConcurrency, ctxWithCancel),
+		retry:      retry.NewTaskRetry(),
 		updateHook: hook.NewHook(),
 		done:       make(chan struct{}),
 
@@ -82,8 +72,8 @@ func NewWorkflow(ctx context.Context, conf *config.Config) (*Workflow, error) {
 	return workflow, nil
 }
 
-func (w *Workflow) State() *WorkflowState {
-	return w.state
+func (w *Workflow) Retry() {
+	w.retry.Trigger()
 }
 
 func (w *Workflow) WaitForUpdate() <-chan struct{} {
@@ -117,11 +107,5 @@ func (w *Workflow) Done() <-chan struct{} {
 }
 
 func (w *Workflow) MachineCount() int {
-	count := 0
-
-	for range w.conf.Fleet.AllMachines() {
-		count++
-	}
-
-	return count
+	return w.conf.Fleet.MachineCount()
 }

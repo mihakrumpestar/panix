@@ -817,19 +817,7 @@ func makeTestConfigWithSingleMachine() *config.Config {
 }
 
 func getFirstOutput(conf *config.Config) *installable.Installable {
-	for _, entry := range conf.Fleet.Flakes {
-		if entry.Value == nil {
-			continue
-		}
-
-		for _, output := range entry.Value.AllInstallables() {
-			if output.Value != nil {
-				return output.Value
-			}
-		}
-	}
-
-	return nil
+	return conf.Fleet.Flakes[0].Value.Installables[0].Value[0].Value
 }
 
 func TestAddCommandChildren_RetryDoesNotReuseStaleOutput(t *testing.T) {

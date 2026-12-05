@@ -46,12 +46,17 @@ func TestActivate_Composition(t *testing.T) {
 
 			require.NoError(t, Activate(exc, mach, tt.preset, compositionClosure, "switch", tt.targetUser, nixCfg, nixver.FlavorNix))
 			assert.Equal(t, tt.wantLines, testutil.CommandLines(t, phaseLog))
+
+			activation, ok := phaseLog.CommandLogs.Last()
+			require.True(t, ok)
+			assert.Equal(t, "activating", activation.StatusIfRunning)
+			assert.Equal(t, "activation failed", activation.StatusIfFailed)
 		})
 	}
 }
 
 // TestActivate_SuEnvRedactedInCommandLog pins the display redaction for the
-// real activatePackage shape: secret token values inside the joined `su -c`
+// package activation: secret token values inside the joined `su -c`
 // string must never reach the command log.
 func TestActivate_SuEnvRedactedInCommandLog(t *testing.T) {
 	t.Parallel()
@@ -59,8 +64,8 @@ func TestActivate_SuEnvRedactedInCommandLog(t *testing.T) {
 	mach, exc, phaseLog, nixCfg := dryActivation(t, true)
 	nixCfg.Env = map[string]string{"NIX_CONFIG": "access-tokens=SUPERSECRET"}
 
-	// A package activation (no ActivationPath) is the real activatePackage
-	// shape: it injects the nix env pair before asUser joins the argv.
+	// With no ActivationPath, activation injects the nix env pair before
+	// asUser joins the argv.
 	preset := systemPackageCompositionPreset()
 
 	require.NoError(t, Activate(exc, mach, preset, compositionClosure, "switch", "bob", nixCfg, nixver.FlavorNix))
@@ -74,9 +79,8 @@ func TestActivate_SuEnvRedactedInCommandLog(t *testing.T) {
 	assert.Contains(t, joined, "'env' 'NIX_CONFIG=access-tokens=***'")
 }
 
-// TestActivate_ProfileSkipModes pins maybeSetProfile's skip branch: modes
-// the preset declares profile-skipping (nixos: test, dry-activate) must
-// not touch the profile.
+// TestActivate_ProfileSkipModes pins that profile-skipping modes leave the
+// profile untouched even if the activation itself mutates the system.
 func TestActivate_ProfileSkipModes(t *testing.T) {
 	t.Parallel()
 
@@ -194,11 +198,16 @@ func TestActivate_StockProfileCommandByFlavor(t *testing.T) {
 		{nixver.FlavorNix, "add"},
 		{nixver.FlavorLix, "install"},
 	} {
-		exc, _ := realExecutionerFor(t, mach)
+		exc, phaseLog := realExecutionerFor(t, mach)
 		require.NoError(t, Activate(exc, mach, installable.Preset{}, compositionClosure, "", "", nixCfg, tt.flavor))
 		assert.Equal(t, []string{
 			"profile", tt.subcommand, "--extra-experimental-features", "nix-command flakes", compositionClosure,
 		}, readStubArgv(t, recorded))
+
+		activation, ok := phaseLog.CommandLogs.Last()
+		require.True(t, ok)
+		assert.Equal(t, "installing package", activation.StatusIfRunning)
+		assert.Equal(t, "package installation failed", activation.StatusIfFailed)
 	}
 }
 

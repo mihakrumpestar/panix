@@ -8,7 +8,7 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/tui/zeroterm"
 )
 
-const maxSpacesLen = 512
+const sharedSpacesLen = 512
 const scrollbarColWidth = 2
 
 // borderOverhead is the vertical border height (top + bottom). Glyphs are
@@ -16,7 +16,7 @@ const scrollbarColWidth = 2
 const borderOverhead = 2
 const mouseWheelDelta = 3
 
-var spaces = bytes.Repeat([]byte(" "), maxSpacesLen)
+var spaces = bytes.Repeat([]byte(" "), sharedSpacesLen)
 
 // Viewport renders scrollable, optionally bordered content with a scrollbar.
 type Viewport struct {
@@ -59,6 +59,8 @@ type Viewport struct {
 	paddedBufCW     int   // contentW paddedBuf was built for; -1 = invalid
 	paddedLineCount int   // how many lines are in paddedBuf; for incremental builds
 	contentChanged  bool  // padding refresh pending, including the main snapshot
+
+	wideSpaceRow []byte // reusable padding when the content width exceeds the shared block
 
 	// Previous-frame snapshot for diff-based incremental rebuild (main viewport).
 	prevPaddedBuf   []byte
@@ -563,8 +565,21 @@ func (m *Viewport) padNewLine(idx int, contentW int) {
 	m.paddedBuf = append(m.paddedBuf, line...)
 
 	if lineWidth < contentW {
-		m.paddedBuf = append(m.paddedBuf, spaces[:contentW-lineWidth]...)
+		padding := m.spaceRow(contentW)
+		m.paddedBuf = append(m.paddedBuf, padding[:contentW-lineWidth]...)
 	}
+}
+
+func (m *Viewport) spaceRow(width int) []byte {
+	if width <= len(spaces) {
+		return spaces[:width]
+	}
+
+	if width > len(m.wideSpaceRow) {
+		m.wideSpaceRow = bytes.Repeat(spaces[:1], width)
+	}
+
+	return m.wideSpaceRow[:width]
 }
 
 func (m *Viewport) invalidatePadding() {
@@ -624,7 +639,7 @@ func (m *Viewport) renderRows(
 		if idx := start + row; idx < end {
 			line = m.paddedBuf[m.lineOffsets[idx]:m.lineOffsets[idx+1]]
 		} else {
-			line = spaces[:contentW]
+			line = m.spaceRow(contentW)
 		}
 
 		cell := m.scrollbarCell(showBar, hasBar, row >= thumbPos && row < thumbEnd)

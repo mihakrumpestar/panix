@@ -69,16 +69,17 @@ func validateGlyphField(path, value string) error {
 	return nil
 }
 
-// validateThemeValue dispatches custom validators and scalar colors, or walks
+// validateThemeValue dispatches custom validators and scalar rules, or walks
 // plain structs in field order using their JSON paths and glyph tags.
 func validateThemeValue(path string, value reflect.Value) error {
 	if value.CanInterface() {
-		if validatable, ok := reflect.TypeAssert[validator](value); ok {
-			return validatable.validate(path)
-		}
-
-		if color, ok := reflect.TypeAssert[style.Color](value); ok {
-			return validateColorField(path, color)
+		switch typed := value.Interface().(type) {
+		case validator:
+			return typed.validate(path)
+		case style.Color:
+			return validateColorField(path, typed)
+		case *int: // The only serializable *int fields in Theme are style padding.
+			return validatePaddingField(path, typed)
 		}
 	}
 
@@ -129,26 +130,6 @@ func validateColorField(path string, value style.Color) error {
 	return errors.Wrapf(err, "%s", path)
 }
 
-// validate checks the style's color and padding fields.
-func (s ThemeStyle) validate(path string) error {
-	err := validateColorField(path+".fg", s.Fg)
-	if err != nil {
-		return err
-	}
-
-	err = validateColorField(path+".bg", s.Bg)
-	if err != nil {
-		return err
-	}
-
-	err = validatePaddingField(path+".pad_y", s.PadY)
-	if err != nil {
-		return err
-	}
-
-	return validatePaddingField(path+".pad_x", s.PadX)
-}
-
 // validatePaddingField checks one padding pointer against the theme bounds; nil
 // (unset) is valid.
 func validatePaddingField(path string, value *int) error {
@@ -187,24 +168,16 @@ func (p ThemePair) validate(path string) error {
 // validate checks the border preset names against the style.BorderByName
 // registry; "" names are valid (unset).
 func (b ThemeBorder) validate(path string) error {
-	regions := []struct {
-		name  string
-		value string
-	}{
-		{"table", b.Table},
-		{"overlay", b.Overlay},
-		{"viewport", b.Viewport},
-		{"notification", b.Notification},
-	}
-
-	for _, region := range regions {
-		if region.value == "" {
+	value := reflect.ValueOf(b)
+	for index, field := range rawFields(value.Type()) {
+		preset := value.Field(index).String()
+		if preset == "" {
 			continue
 		}
 
-		if _, ok := style.BorderByName(region.value); !ok {
-			return errors.Errorf("%s.%s: unknown border preset %q (available: %s)",
-				path, region.name, region.value, strings.Join(style.BorderNames(), ", "))
+		if _, ok := style.BorderByName(preset); !ok {
+			return errors.Errorf("%s: unknown border preset %q (available: %s)",
+				jsonFieldPath(path, field), preset, strings.Join(style.BorderNames(), ", "))
 		}
 	}
 
@@ -305,5 +278,5 @@ func (t ThemeTree) validate(path string) error {
 		}
 	}
 
-	return t.Enumerator.validate(path + ".enumerator")
+	return validateThemeValue(path+".enumerator", reflect.ValueOf(t.Enumerator))
 }

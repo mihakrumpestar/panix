@@ -1,38 +1,22 @@
 package phaseops
 
 import (
-	"context"
 	"os/user"
 	"testing"
-	"time"
 
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// realExecutionerFor builds a non-dry-run executioner on the local machine, for
-// tests that execute actual commands through the local PTY transport.
 func realExecutionerFor(t *testing.T, mach *machine.Machine) (*executioner.Executioner, *phaselogs.PhaseLog) {
 	t.Helper()
 
-	phaseLog := phaselogs.NewPhaseLog()
-	exc := executioner.NewExecutioner(executioner.ExecutionerConf{
-		Ctx:          context.Background(),
-		Timeout:      10 * time.Second,
-		Xpath:        xpath.New("test"),
-		Machine:      mach,
-		Phase:        phase.Inspect,
-		PhaseLog:     phaseLog,
-		OnUpdateHook: func() {},
-	})
-
-	return exc, phaseLog
+	return testutil.NewRealExecutioner(t, mach, phase.Inspect)
 }
 
 // TestRefreshSuperuser_LocalProbe runs the real probe through the local

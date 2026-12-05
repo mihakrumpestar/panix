@@ -24,7 +24,6 @@ type PhaseFlow struct {
 	pf       *flow.PhaseFlow
 	phases   []phase.Phase
 	Selected Selected
-	content  *buffer.LinesBuf
 	data     []flow.PhaseData
 }
 
@@ -47,7 +46,6 @@ func New(fleet *fleet.Fleet, scheme *theme.Theme, workflowPhases []phase.Phase) 
 		pf:       phaseFlow,
 		phases:   workflowPhases,
 		Selected: Selected{Index: -1},
-		content:  buffer.NewLinesBuf(),
 		data:     make([]flow.PhaseData, len(names)),
 	}
 	phaseFlowState.ApplyTheme(scheme)
@@ -81,23 +79,19 @@ func flowStyles(scheme *theme.Theme) flow.Styles {
 	}
 }
 
-// Render renders the phase flow and returns the output buffer.
-func (p *PhaseFlow) Render(width int) *buffer.LinesBuf {
-	p.content.Reset()
-
+// RenderInto appends the phase flow to target. With no phases, it appends nothing.
+func (p *PhaseFlow) RenderInto(target *buffer.LinesBuf, width int) {
 	if len(p.phases) == 0 {
-		return p.content
+		return
 	}
 
 	p.updateCounts()
 	p.pf.Width(width).SetDataNoCopy(p.data)
 
-	p.scheme.Header.Title.Style.RenderLineInto(p.content, phaseFlowHeader)
-	p.content.EmptyLine()
-	p.content.AppendFrom(p.pf.Render())
-	p.content.EmptyLine()
-
-	return p.content
+	p.scheme.Header.Title.Style.RenderLineInto(target, phaseFlowHeader)
+	target.EmptyLine()
+	p.pf.RenderInto(target)
+	target.EmptyLine()
 }
 
 func (p *PhaseFlow) Reset() {

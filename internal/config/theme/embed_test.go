@@ -28,10 +28,9 @@ func TestBuiltinJSONInvariants(t *testing.T) {
 	assert.Equal(t, new(0), themes["panix"].PhaseStatus.Pill.PadY)
 	assert.Nil(t, themes["catppuccin-mocha"].PhaseStatus.Pill.PadY, "omitted padding must still inherit")
 
-	embedded := builtinThemes()
-	require.Len(t, embedded, len(expectedBuiltinNames))
+	require.Len(t, themes, len(expectedBuiltinNames))
 
-	for name, theme := range embedded {
+	for name, theme := range themes {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -53,12 +52,13 @@ func TestBuiltinThemeParity(t *testing.T) {
 
 	const want = "9fea5c8114e7b1d87aa7f9bc3b7be09d723d61c2ad140dae3e8ae19e520a8c88"
 
+	embedded := mustEmbeddedThemes()
 	registry := NewRegistry()
 
 	var manifest bytes.Buffer
 
 	for _, name := range registry.Names() {
-		raw, ok := builtinTheme(name)
+		raw, ok := embedded[name]
 		require.True(t, ok)
 
 		resolved, ok := registry.Build(name)
@@ -76,27 +76,21 @@ func TestBuiltinThemeParity(t *testing.T) {
 	assert.Equal(t, want, fmt.Sprintf("%x", sha256.Sum256(manifest.Bytes())))
 }
 
-// TestBuiltinThemesAreDeepCopies proves every accessor hands out fresh backing
-// memory: mutating a returned theme (including pointers and spinner frames) never
-// corrupts the embedded cache.
-func TestBuiltinThemesAreDeepCopies(t *testing.T) {
+func TestDefaultThemeIsIndependentFromRegistry(t *testing.T) {
 	t.Parallel()
 
-	first := builtinThemes()
-	first["panix"].Spinner.Frames[0] = "x"
-	*first["panix"].Header.Title.Bold = false
+	registry := NewRegistry()
+	defaultCopy := DefaultTheme()
+	require.NotNil(t, defaultCopy.Header.Title.Bold)
 
-	second := builtinThemes()
-	assert.Equal(t, "⣾", second["panix"].Spinner.Frames[0], "frames must be cloned")
-	assert.Equal(t, new(true), second["panix"].Header.Title.Bold, "pointers must be cloned")
+	defaultCopy.Spinner.Frames[0] = "x"
+	*defaultCopy.Header.Title.Bold = false
 
-	single, ok := builtinTheme("panix")
+	freshDefault := DefaultTheme()
+	built, ok := registry.Build(DefaultName)
 	require.True(t, ok)
-
-	single.Spinner.Frames[0] = "y"
-
-	assert.Equal(t, "⣾", defaultTheme().Spinner.Frames[0], "defaultTheme must be a deep copy")
-
-	_, ok = builtinTheme("does-not-exist")
-	assert.False(t, ok)
+	assert.Equal(t, "⣾", freshDefault.Spinner.Frames[0], "later defaults must own their frames")
+	assert.Equal(t, new(true), freshDefault.Header.Title.Bold, "later defaults must own their pointers")
+	assert.Equal(t, "⣾", built.Spinner.Frames[0], "default edits must not reach the registry")
+	assert.Equal(t, new(true), built.Header.Title.Bold, "default edits must not reach the registry")
 }

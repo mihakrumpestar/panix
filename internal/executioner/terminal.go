@@ -42,8 +42,7 @@ type terminalProcessor struct {
 //
 // SGR sequences (\x1b[...m) are preserved - they carry color/style info.
 func (tp *terminalProcessor) process(buf []byte) {
-	buf = tp.prependPending(buf)
-	buf = tp.stripPendingANSI(buf)
+	buf = tp.joinSplitEscape(buf)
 	buf = style.SanitizeTerminalOutput(nil, buf)
 	buf = expandTabs(buf)
 
@@ -76,34 +75,18 @@ func (tp *terminalProcessor) process(buf []byte) {
 	tp.trimANSIOnlyTrailingLines()
 }
 
-// prependPending combines any partial trailing bytes from the previous read
-// with the current read's buffer.
-func (tp *terminalProcessor) prependPending(buf []byte) []byte {
-	if len(tp.pending) == 0 {
-		return buf
-	}
-
-	combined := make([]byte, 0, len(tp.pending)+len(buf))
-	combined = append(combined, tp.pending...)
-	combined = append(combined, buf...)
-	tp.pending = tp.pending[:0]
-
-	return combined
-}
-
-// stripPendingANSI detects and saves any incomplete ANSI escape sequence at
-// the end of buf (split by a PTY read boundary) so it can be prepended to the
-// next read. Returns buf with the incomplete suffix removed.
-func (tp *terminalProcessor) stripPendingANSI(buf []byte) []byte {
-	pending := trailingIncompleteANSI(buf)
-	if len(pending) == 0 {
-		tp.pending = tp.pending[:0]
-
-		return buf
+// joinSplitEscape rejoins the previous partial escape and saves any incomplete suffix.
+func (tp *terminalProcessor) joinSplitEscape(buf []byte) []byte {
+	if len(tp.pending) != 0 {
+		combined := make([]byte, 0, len(tp.pending)+len(buf))
+		combined = append(combined, tp.pending...)
+		buf = append(combined, buf...)
 	}
 
 	// Copy: callers reuse the read buffer, so a subslice would be overwritten
 	// before the next read is processed.
+	pending := trailingIncompleteANSI(buf)
+
 	tp.pending = append(tp.pending[:0], pending...)
 
 	return buf[:len(buf)-len(pending)]
@@ -132,122 +115,48 @@ func trailingIncompleteANSI(buf []byte) []byte {
 		return nil
 	}
 
-	if escIdx == len(buf)-1 {
-		return buf[escIdx:] // lone ESC, incomplete
+	escape := buf[escIdx:]
+	if len(escape) == 1 {
+		return escape // lone ESC, incomplete
 	}
 
-	switch buf[escIdx+1] {
+	// This is the last ESC, so there is no later ST terminator.
+	switch escape[1] {
 	case 'P', 'X', '^', '_':
-		return trailingIncompleteSTString(buf, escIdx)
-	}
-
-	end := style.SkipANSI(buf, escIdx)
-	if end < len(buf) {
-		return nil // complete sequence with content after it
-	}
-
-	return trailingIncompleteByType(buf, escIdx)
-}
-
-// trailingIncompleteSTString returns buf[escIdx:] when the string sequence
-// starting at escIdx has no ST terminator before the end of the buffer.
-func trailingIncompleteSTString(buf []byte, escIdx int) []byte {
-	for pos := escIdx + 2; pos+1 < len(buf); pos++ {
-		if buf[pos] == escByte && buf[pos+1] == '\\' {
-			return nil // complete
+		return escape
+	case '[':
+		if incompleteCSI(escape) {
+			return escape
+		}
+	case ']':
+		if bytes.IndexByte(escape[2:], '\a') < 0 {
+			return escape
 		}
 	}
 
-	return buf[escIdx:] // incomplete
+	return nil
 }
 
-// trailingIncompleteByType checks whether the ANSI escape starting at escIdx
-// is complete based on its type (CSI, OSC, or bare ESC). Returns the partial
-// bytes if incomplete, nil if complete.
-func trailingIncompleteByType(buf []byte, escIdx int) []byte {
-	switch buf[escIdx+1] {
-	case '[':
-		return trailingIncompleteCSI(buf, escIdx)
-	case ']':
-		return trailingIncompleteOSC(buf, escIdx)
-	default:
-		// Bare ESC (2-byte C1 code like \x1bM): always complete with 2 bytes
-		return nil
-	}
-}
+func incompleteCSI(escape []byte) bool {
+	end := style.SkipANSI(escape, 0)
+	final := escape[end-1]
 
-// trailingIncompleteCSI checks if a CSI sequence (\x1b[...<final>) starting at
-// escIdx is complete. A CSI is complete iff SkipANSI found a final byte
-// (0x40-0x7E) that is not the '[' introducer itself.
-func trailingIncompleteCSI(buf []byte, escIdx int) []byte {
-	end := style.SkipANSI(buf, escIdx)
-	if end-1 > escIdx+1 && buf[end-1] >= 0x40 && buf[end-1] <= 0x7E {
-		return nil // complete
-	}
-
-	return buf[escIdx:] // incomplete
-}
-
-// trailingIncompleteOSC checks if an OSC sequence (\x1b]...<BEL/ST>) starting
-// at escIdx is complete. An OSC is complete iff it ends with BEL (0x07) or
-// ST (\x1b\\).
-func trailingIncompleteOSC(buf []byte, escIdx int) []byte {
-	last := buf[len(buf)-1]
-	if last == 0x07 { //nolint:mnd
-		return nil // complete (BEL terminator)
-	}
-
-	if len(buf) >= 2 && buf[len(buf)-2] == escByte && last == '\\' {
-		return nil // complete (ST terminator)
-	}
-
-	return buf[escIdx:] // incomplete
+	// The introducer '[' cannot itself count as the final byte.
+	return end == len(escape) && (end == 2 || final < 0x40 || final > 0x7E)
 }
 
 func (tp *terminalProcessor) processSegment(seg []byte, segIdx int, isLast, endsWithNewline bool) {
-	nlIdx := bytes.IndexByte(seg, '\n')
-	if nlIdx < 0 {
-		tp.processNoNewlineSegment(seg, segIdx)
+	firstLine, rest, lineFeed := bytes.Cut(seg, []byte{'\n'})
 
-		return
-	}
-
-	tp.processPreNewlineContent(seg[:nlIdx], segIdx, nlIdx)
-	tp.processPostNewlines(seg[nlIdx+1:], isLast, endsWithNewline)
-}
-
-// processNoNewlineSegment handles a segment with no \n.
-// segIdx==0: first segment (no preceding \r in this read).
-// segIdx>0:  content after a \r, cursor at column 0, overwrite.
-func (tp *terminalProcessor) processNoNewlineSegment(seg []byte, segIdx int) {
 	if segIdx == 0 {
-		tp.writeFirstSegmentContent(seg)
-
-		return
+		tp.writeFirstSegmentContent(firstLine)
+	} else {
+		tp.writeAfterCR(firstLine, lineFeed)
 	}
 
-	if len(seg) == 0 {
-		return
+	if lineFeed {
+		tp.processPostNewlines(rest, isLast, endsWithNewline)
 	}
-
-	if style.HasVisibleContent(seg) {
-		tp.output.OverrideLastLine(seg)
-	}
-
-	tp.cursor = cursorInLine
-}
-
-// processPreNewlineContent handles content before the first \n in a segment.
-// segIdx==0: first segment (no preceding \r).
-// segIdx>0:  after a \r, cursor at column 0.
-func (tp *terminalProcessor) processPreNewlineContent(preChunk []byte, segIdx, nlIdx int) {
-	if segIdx == 0 {
-		tp.writeFirstSegmentContent(preChunk)
-
-		return
-	}
-
-	tp.writeOverridePreChunk(preChunk, nlIdx)
 }
 
 // writeFirstSegmentContent writes content that is NOT preceded by \r in this
@@ -271,17 +180,20 @@ func (tp *terminalProcessor) writeFirstSegmentContent(data []byte) {
 	}
 }
 
-// writeOverridePreChunk handles pre-\n content after a \r.
-// \r returns cursor to column 0, so this overwrites the current line.
-func (tp *terminalProcessor) writeOverridePreChunk(preChunk []byte, nlIdx int) {
+// A line feed commits even ANSI-only content. Otherwise only visible text overwrites the line.
+func (tp *terminalProcessor) writeAfterCR(data []byte, lineFeed bool) {
 	switch {
-	case nlIdx > 0:
-		tp.output.OverrideLastLine(preChunk)
-		tp.cursor = cursorInLine
-	case nlIdx == 0 && tp.cursor != cursorInLine:
+	case len(data) > 0:
+		if lineFeed || style.HasVisibleContent(data) {
+			tp.output.OverrideLastLine(data)
+		}
+	case lineFeed && tp.cursor != cursorInLine:
 		tp.output.Write(nil)
-		tp.cursor = cursorInLine
+	default:
+		return
 	}
+
+	tp.cursor = cursorInLine
 }
 
 // processPostNewlines processes data after the first \n in a segment,
@@ -309,11 +221,7 @@ func (tp *terminalProcessor) processPostNewlines(data []byte, isLast, endsWithNe
 func (tp *terminalProcessor) trimANSIOnlyTrailingLines() {
 	for tp.output.Len() > 0 {
 		last := tp.output.LastLine()
-		if len(last) == 0 {
-			break
-		}
-
-		if style.HasVisibleContent(last) {
+		if len(last) == 0 || style.HasVisibleContent(last) {
 			break
 		}
 
@@ -386,7 +294,7 @@ func applyBackspaces(data []byte) []byte {
 
 		out = append(out, char)
 
-		if char == '\n' || char == '\r' || byteWidth(char) > 0 {
+		if backspaceStop(char) {
 			lastVisible = len(out) - 1
 		}
 	}
@@ -398,7 +306,7 @@ func applyBackspaces(data []byte) []byte {
 // data, or -1 if none is found.
 func findLastVisible(data []byte) int {
 	for i, v := range slices.Backward(data) {
-		if byteWidth(v) > 0 || v == '\n' || v == '\r' {
+		if backspaceStop(v) {
 			return i
 		}
 	}
@@ -406,14 +314,7 @@ func findLastVisible(data []byte) int {
 	return -1
 }
 
-// byteWidth returns the terminal cell width of a single byte.
-func byteWidth(b byte) int {
-	switch {
-	case b >= 0x20 && b < 0x7F:
-		return 1
-	case b == '\t':
-		return 4 //nolint:mnd
-	default:
-		return 0
-	}
+// Backspaces stop on printable ASCII, tabs and line breaks.
+func backspaceStop(b byte) bool {
+	return (b >= 0x20 && b < 0x7F) || b == '\t' || b == '\n' || b == '\r'
 }

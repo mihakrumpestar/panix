@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -9,68 +8,26 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
-	"github.com/mihakrumpestar/panix/internal/tui/buildlogs"
-	"github.com/mihakrumpestar/panix/internal/tui/footer"
-	"github.com/mihakrumpestar/panix/internal/tui/header"
-	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
-	"github.com/mihakrumpestar/panix/internal/tui/statstable"
 	"github.com/mihakrumpestar/panix/internal/workflow"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
-	"github.com/mihakrumpestar/panix/pkg/tui/spinners"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
-	"github.com/mihakrumpestar/panix/pkg/tui/tree"
-	"github.com/mihakrumpestar/panix/pkg/tui/viewports"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// themeTestModel builds a snapshot-mode model by hand for the theme overlay
-// tests: a rendered header (so the overlay region starts below it), every widget
-// wired, and a cached tree so a full frame render works.
-func themeTestModel(t *testing.T) *model {
-	t.Helper()
-
-	conf := makeTestConfig()
-	conf.Flags.DryRun = true
-
-	scheme := theme.DefaultTheme()
-	dims := &viewports.Dimensions{Width: 200, Height: 80}
-
-	mdl := &model{
-		ctx:        context.Background(),
-		conf:       conf,
-		dimensions: dims,
-		isSnapshot: true,
-		theme:      scheme,
-		header:     header.New(true, config.Snapshot{}, scheme),
-		spinners:   spinners.New(scheme.Spinner.FrameBytes, scheme.Spinner.Interval.Duration()),
-		statsTable: statstable.New(conf.Fleet, scheme),
-		phaseFlow:  phaseflow.New(conf.Fleet, scheme, conf.Phases),
-		cachedTree: tree.NewTree(scheme.Tree.Enumerator.Style, buildlogs.TreeStep, treeGlyphs(scheme.Tree)),
-		content:    buffer.NewLinesBuf(),
-		viewports: viewports.New(dims, 0, scheme.Table.Border.Style,
-			scheme.Table.SelectionHighlightBackground.Style, scheme.Table.SelectionHighlightBorder.Style),
-	}
-	mdl.footer = footer.New(mdl.keyDefs(), scheme)
-
-	return mdl
-}
-
 // themeConfigContent is a minimal panix config with a resolvable theme flag; the
 // enter tests pin that theme choices are never written back into it.
 const themeConfigContent = "flags:\n  tui:\n    theme: panix\n\nfleet: {}\n"
 
-// themeOverlayModel returns a themeTestModel wired for the modal overlay tests: a
+// themeOverlayModel returns a snapshot model wired for the modal overlay tests: a
 // resolved theme registry, a runnable workflow and a temp panix config file that
 // theme choices are never written back to.
 func themeOverlayModel(t *testing.T, configContent string) *model {
 	t.Helper()
 
-	mdl := themeTestModel(t)
-	mdl.content = buffer.NewLinesBuf() // set by New(); themeTestModel builds the model by hand
+	mdl := newTestModel(true)
 
 	w, err := workflow.NewWorkflow(mdl.ctx, mdl.conf)
 	require.NoError(t, err)

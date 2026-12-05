@@ -18,10 +18,6 @@ func (m *model) Render(buf *buffer.LinesBufDiff, renderCounter uint64) {
 		return
 	}
 
-	if m.buildLogs == nil {
-		m.buildLogs = buildlogs.New(m.conf, m.theme, m.statsTable, m.phaseFlow)
-	}
-
 	header := m.header.Render(m.dimensions.Width)
 	buf.AppendFrom(header)
 
@@ -57,10 +53,6 @@ func (m *model) viewMainContentInto(buf *buffer.LinesBufDiff, renderCounter uint
 		m.conf.Fleet.Recalculate(m.conf.Phases)
 	}
 
-	if m.buildLogs == nil {
-		m.buildLogs = buildlogs.New(m.conf, m.theme, m.statsTable, m.phaseFlow)
-	}
-
 	content := m.renderMainContent()
 
 	var viewportHeight int
@@ -82,10 +74,10 @@ func (m *model) renderMainContent() *buffer.LinesBuf {
 			m.content.AppendFrom(m.statsTable.Render(contentWidth))
 		}
 
-		m.content.AppendFrom(m.phaseFlow.Render(contentWidth))
+		m.phaseFlow.RenderInto(m.content, contentWidth)
 	}
 
-	m.buildLogs.RenderInto(m.content, m.cachedTree, m.viewports, m.spinners)
+	m.renderBuildLogs()
 
 	if m.err != nil {
 		m.renderError(m.content)
@@ -96,6 +88,14 @@ func (m *model) renderMainContent() *buffer.LinesBuf {
 	}
 
 	return m.content
+}
+
+func (m *model) renderBuildLogs() {
+	if m.buildLogs == nil {
+		m.buildLogs = buildlogs.New(m.conf, m.theme, m.statsTable, m.phaseFlow)
+	}
+
+	m.buildLogs.RenderInto(m.content, m.cachedTree, m.viewports, m.spinners)
 }
 
 func (m *model) renderError(content *buffer.LinesBuf) {
@@ -129,7 +129,7 @@ func (m *model) renderFullscreenViewportInto(buf *buffer.LinesBufDiff, renderCou
 
 	// Refresh viewport content buffers so the fullscreen viewport shows live data.
 	m.content.Reset()
-	m.buildLogs.RenderInto(m.content, m.cachedTree, m.viewports, m.spinners)
+	m.renderBuildLogs()
 
 	fullscreenXpath := m.viewports.GetFullscreenXpath()
 	content := m.viewports.GetViewportContent(fullscreenXpath)

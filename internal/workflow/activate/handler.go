@@ -125,26 +125,29 @@ func executeActivation(
 	}
 
 	activationErr := phaseops.Activate(exc, fleetLeaf.Machine, *preset, closure, mode, fleetLeaf.Installable.User, nixCfg, nixFlavor)
+	// A non-mutating activation needs neither follow-up hooks nor rollback.
+	if slices.Contains(preset.NonMutatingModes, mode) {
+		return activationErr //nolint:wrapcheck // error already reports the failing step
+	}
+
 	if activationErr == nil {
-		return runPostActivationHooks(exc, fleetLeaf, mode, closure)
+		// A hook failure must not roll back a successful activation.
+		postErr := exc.ExecuteHooks(
+			fleetLeaf.Machine.ActivationHooks.Post,
+			"post activation hook",
+			activationHookEnv(fleetLeaf, hookPhasePost, mode, closure),
+		)
+
+		return errors.Wrap(postErr, "post activation hooks failed")
 	}
 
-	// No wrap here: the underlying command already prefixes its error with
-	// statusIfFailed ("activation failed"); only the rollback outcome adds
-	// context at this layer.
-	originalErr := activationErr
-
-	// Skip auto-rollback for non-mutating modes (nothing to restore), types
-	// without a profile, and cancellations: rollback on a cancelled context
-	// would fail instantly and bury the real error under rollback noise.
-	if !fleetLeaf.Machine.AutoRollback ||
-		slices.Contains(preset.NonMutatingModes, mode) ||
-		preset.ProfilePath == "" ||
-		errors.Is(activationErr, context.Canceled) {
-		return originalErr
+	// Rollback needs a profile and a live context; a cancelled context would
+	// bury the original failure under rollback noise.
+	if !fleetLeaf.Machine.AutoRollback || preset.ProfilePath == "" || errors.Is(activationErr, context.Canceled) {
+		return activationErr //nolint:wrapcheck // error already reports the failing step
 	}
 
-	return autoRollbackToPreviousGeneration(exc, fleetLeaf, *preset, nixCfg, nixFlavor, originalErr)
+	return autoRollbackToPreviousGeneration(exc, fleetLeaf, *preset, nixCfg, nixFlavor, activationErr)
 }
 
 // Hook phases exported to hooks as PANIX_HOOK_PHASE.
@@ -173,28 +176,6 @@ func activationHookEnv(fleetLeaf *fleet.FleetLeaf, hookPhase, mode, closure stri
 		"PANIX_INSTALLABLE=" + fleetLeaf.Installable.Name.String(),
 		"PANIX_MACHINE=" + fleetLeaf.Machine.Name.String(),
 	}
-}
-
-// runPostActivationHooks runs post activation hooks after a successful
-// activation, skipped for non-mutating modes (nothing changed, nothing to
-// follow up). A post-hook failure fails the phase without triggering auto
-// rollback: the rollback path only runs for a failed activation, and rolling
-// back a generation that activated fine would discard the deploy.
-func runPostActivationHooks(exc *executioner.Executioner, fleetLeaf *fleet.FleetLeaf, mode, closure string) error {
-	if slices.Contains(fleetLeaf.Installable.Preset.NonMutatingModes, mode) {
-		return nil
-	}
-
-	postErr := exc.ExecuteHooks(
-		fleetLeaf.Machine.ActivationHooks.Post,
-		"post activation hook",
-		activationHookEnv(fleetLeaf, hookPhasePost, mode, closure),
-	)
-	if postErr != nil {
-		return errors.Wrap(postErr, "post activation hooks failed")
-	}
-
-	return nil
 }
 
 func autoRollbackToPreviousGeneration(
@@ -264,11 +245,9 @@ func executeBootstrap(exc *executioner.Executioner, machine *machine.Machine, ni
 		return errors.Wrap(err, installLabel+" failed")
 	}
 
-	if len(machine.Bootstrap.PostBootstrapInstallHooks) > 0 {
-		err = exc.ExecuteHooks(machine.Bootstrap.PostBootstrapInstallHooks, "post bootstrap install hook", nil)
-		if err != nil {
-			return errors.Wrap(err, "post bootstrap install hooks failed")
-		}
+	err = exc.ExecuteHooks(machine.Bootstrap.PostBootstrapInstallHooks, "post bootstrap install hook", nil)
+	if err != nil {
+		return errors.Wrap(err, "post bootstrap install hooks failed")
 	}
 
 	if !machine.Bootstrap.DisableAutomaticReboot {
@@ -283,14 +262,9 @@ func executeBootstrap(exc *executioner.Executioner, machine *machine.Machine, ni
 		}
 	}
 
-	if len(machine.Bootstrap.PostBootstrapProvisionedHooks) > 0 {
-		err = exc.ExecuteHooks(machine.Bootstrap.PostBootstrapProvisionedHooks, "post bootstrap provisioned hook", nil)
-		if err != nil {
-			return errors.Wrap(err, "post bootstrap provisioned hooks failed")
-		}
-	}
+	err = exc.ExecuteHooks(machine.Bootstrap.PostBootstrapProvisionedHooks, "post bootstrap provisioned hook", nil)
 
-	return nil
+	return errors.Wrap(err, "post bootstrap provisioned hooks failed")
 }
 
 // installedSystemProfile is the profile nixos-install writes under --root /mnt

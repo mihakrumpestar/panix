@@ -20,8 +20,7 @@ const builtinDir = "builtin"
 var builtinFS embed.FS
 
 // embeddedThemes caches the parsed embedded built-in themes. Parsing and
-// validation run exactly once; every accessor returns a deep copy so callers
-// cannot mutate the cache.
+// validation run exactly once.
 var (
 	embeddedThemesOnce sync.Once
 	embeddedThemes     map[string]Theme
@@ -29,8 +28,8 @@ var (
 )
 
 // loadEmbeddedThemes parses every embedded builtin/*.json exactly once and returns
-// the name-keyed themes. The returned map is the shared cache: callers must not
-// mutate it (use the accessors, which deep copy). Failures are cached too.
+// the name-keyed themes. The map and its theme values are shared and must not be
+// mutated. Failures are cached too.
 func loadEmbeddedThemes() (map[string]Theme, error) {
 	embeddedThemesOnce.Do(func() {
 		entries, err := builtinFS.ReadDir(builtinDir)
@@ -75,7 +74,7 @@ func loadEmbeddedThemes() (map[string]Theme, error) {
 	return embeddedThemes, errEmbeddedThemes
 }
 
-// mustEmbeddedThemes returns the embedded built-in theme cache, panicking when
+// mustEmbeddedThemes returns the read-only built-in theme cache, panicking when
 // the committed data cannot be parsed or validated.
 func mustEmbeddedThemes() map[string]Theme {
 	themes, err := loadEmbeddedThemes()
@@ -84,30 +83,6 @@ func mustEmbeddedThemes() map[string]Theme {
 	}
 
 	return themes
-}
-
-// builtinThemes returns the embedded built-in themes keyed by name, including the
-// full "panix" default. Every value is a deep copy.
-func builtinThemes() map[string]Theme {
-	themes := mustEmbeddedThemes()
-	builtins := make(map[string]Theme, len(themes))
-
-	for name, theme := range themes {
-		builtins[name] = theme.clone()
-	}
-
-	return builtins
-}
-
-// builtinTheme returns a deep copy of the embedded theme name. ok is
-// false when the name is unknown.
-func builtinTheme(name string) (Theme, bool) {
-	theme, ok := mustEmbeddedThemes()[name]
-	if !ok {
-		return Theme{}, false
-	}
-
-	return theme.clone(), true
 }
 
 // BuiltinThemeModes returns the embedded built-in theme name to terminal
@@ -123,10 +98,14 @@ func BuiltinThemeModes() map[string]string {
 	return modes
 }
 
-// defaultTheme returns a deep copy of the embedded full "panix" theme: the
-// merge base for every partial theme and the source of DefaultTheme.
+// defaultTheme returns an independent copy of the embedded full "panix" theme.
 func defaultTheme() Theme {
-	theme, ok := builtinTheme(DefaultName)
+	return embeddedDefaultTheme().clone()
+}
+
+// embeddedDefaultTheme is the read-only merge base for all partial themes.
+func embeddedDefaultTheme() Theme {
+	theme, ok := mustEmbeddedThemes()[DefaultName]
 	if !ok {
 		panic(errors.Errorf("embedded theme %q is missing", DefaultName))
 	}

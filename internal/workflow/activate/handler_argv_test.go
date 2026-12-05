@@ -15,25 +15,17 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/nixver"
-	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// newActivateMachine builds a LOCAL machine with a controlled runtime
-// IsRoot, so recorded argv shows privilege prefixes directly.
+// newActivateMachine opts out of reboot unless a test explicitly enables it.
 func newActivateMachine(t *testing.T, isRoot bool) *machine.Machine {
 	t.Helper()
 
-	mach := testutil.NewMachine()
-	client := &ssh.SSHClient{Hostname: "local-test"}
-	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
-
-	mach.SSH = *client
+	mach := testutil.NewLocalMachine(t, isRoot)
 	mach.Bootstrap.DisableAutomaticReboot = true
-	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
 
 	return mach
 }

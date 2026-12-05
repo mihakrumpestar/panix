@@ -37,15 +37,7 @@ func TestThemeMergeSemantics(t *testing.T) {
 
 				assert.Equal(t, style.Color("#31748f"), merged.Status.OK.Fg)
 				assert.Equal(t, base.Status.Warning.Fg, merged.Status.Warning.Fg, "unset sibling fields must inherit")
-			},
-		},
-		{
-			name:     "empty color inherits from base",
-			override: Theme{Status: ThemeStatus{OK: ThemeStyle{}}},
-			check: func(t *testing.T, merged Theme) {
-				t.Helper()
-
-				assert.Equal(t, base.Status.OK.Fg, merged.Status.OK.Fg)
+				assert.Equal(t, base.Status.Icons, merged.Status.Icons, "status icons must inherit when only colors are set")
 			},
 		},
 		{
@@ -92,15 +84,6 @@ func TestThemeMergeSemantics(t *testing.T) {
 			},
 		},
 		{
-			name:     "empty gradient pair inherits",
-			override: Theme{PhaseStatus: ThemePhaseStatus{Running: ThemePair{}}},
-			check: func(t *testing.T, merged Theme) {
-				t.Helper()
-
-				assert.Equal(t, base.PhaseStatus.Running, merged.PhaseStatus.Running)
-			},
-		},
-		{
 			name:     "glyph wins when set",
 			override: Theme{Chars: ThemeChars{PhaseArrow: "->"}},
 			check: func(t *testing.T, merged Theme) {
@@ -121,15 +104,6 @@ func TestThemeMergeSemantics(t *testing.T) {
 			},
 		},
 		{
-			name:     "empty spinner inherits",
-			override: Theme{Spinner: ThemeSpinner{}},
-			check: func(t *testing.T, merged Theme) {
-				t.Helper()
-
-				assert.Equal(t, base.Spinner, merged.Spinner)
-			},
-		},
-		{
 			name:     "empty non-nil spinner frames inherit",
 			override: Theme{Spinner: ThemeSpinner{Frames: []string{}}},
 			check: func(t *testing.T, merged Theme) {
@@ -147,15 +121,6 @@ func TestThemeMergeSemantics(t *testing.T) {
 				assert.Equal(t, style.Color("#f6c177"), merged.Flake.Color)
 				assert.Equal(t, base.Flake.Icon, merged.Flake.Icon, "icon must inherit")
 				assert.Equal(t, base.Flake.Bold, merged.Flake.Bold, "bold must inherit")
-			},
-		},
-		{
-			name:     "status icons inherit when only colors are set",
-			override: Theme{Status: ThemeStatus{OK: ThemeStyle{Fg: "#31748f"}}},
-			check: func(t *testing.T, merged Theme) {
-				t.Helper()
-
-				assert.Equal(t, base.Status.Icons, merged.Status.Icons)
 			},
 		},
 	}

@@ -126,15 +126,8 @@ func (m *Machine) InitSSH(localMachineHostname string, nixInfo nixver.Info) erro
 func (m *Machine) GetActiveSSH() ssh.SSHClient {
 	var sshClient ssh.SSHClient
 
-	state := m.State.Load()
-
-	activeSSH := state.ActiveSSH
-	if activeSSH == "" {
-		activeSSH = SSHTypeRegular
-	}
-
-	switch activeSSH {
-	case SSHTypeRegular:
+	switch m.State.Load().ActiveSSH {
+	case "", SSHTypeRegular:
 		sshClient = m.SSH
 	case SSHTypeBootstrap:
 		sshClient = m.Bootstrap.SSH
@@ -157,12 +150,7 @@ func (m *Machine) GetActiveSSH() ssh.SSHClient {
 // MaybeSudo returns the elevation prefix for SSH-user commands: the sudo
 // program unless the user is root (rootness is known only at runtime).
 func (m *Machine) MaybeSudo() []string {
-	mi := m.MetaInspect.Load()
-	if mi != nil && mi.IsRoot {
-		return []string{}
-	}
-
-	return []string{m.SudoProgram.String()}
+	return m.MaybeSudoFor("")
 }
 
 // MaybeSudoFor is MaybeSudo extended to a target user, and the single predicate
@@ -171,11 +159,13 @@ func (m *Machine) MaybeSudo() []string {
 // name-based (su -l and the config speak usernames; a UID-0 alias under another
 // name merely gets a redundant, fail-safe prefix), unlike the SSH user's UID probe.
 func (m *Machine) MaybeSudoFor(user string) []string {
+	isRoot := user == "root"
 	if user == "" {
-		return m.MaybeSudo()
+		mi := m.MetaInspect.Load()
+		isRoot = mi != nil && mi.IsRoot
 	}
 
-	if user == "root" {
+	if isRoot {
 		return []string{}
 	}
 
