@@ -8,9 +8,9 @@
     tui.themes_file = "./panix-themes.nix";
   };
 
-  fleet.flakes.zeta = {
+  fleet.zeta = {
     url = "path:../target";
-    installables.packages.tool.machines.host = { };
+    packages.tool.machines.host = { };
   };
 
   output_types.zCustom = {

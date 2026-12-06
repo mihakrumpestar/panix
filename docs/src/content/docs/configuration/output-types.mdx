@@ -65,15 +65,16 @@ If your flake exposes outputs under a non-standard attribute name, or you need c
     activation_default_mode = "apply";
   };
 
-  fleet.flakes.my-infra.installables.myApps.editor.machines.workstation = { };
+  fleet.my-infra.myApps.editor.machines.workstation = { };
 }
 ```
 
-The flake must expose the matching output under `myApps.editor`. Every installable under `myApps` uses the declared preset.
+Use `myApps` directly under the flake name, just like a built-in type. Every installable under `myApps` uses the declared preset. By default the flake must expose the matching output under `myApps.editor`.
 
 ## Validation Rules
 
-- Custom type names must not collide with built-in type names.
+- Custom type names must not collide with built-in type names or the flake settings `url` and `disabled`. To target a flake output with a reserved name, choose a different type key and set `output_type_attr` to the actual output attribute.
+- Panix rejects undeclared type keys even on disabled or tag-filtered targets.
 - `system_level` must be set (validation error if missing).
 - If `activation_supported_modes` is declared, `activation_default_mode` must also be set.
 - `activation_default_mode` must be one of `activation_supported_modes`.
@@ -109,6 +110,6 @@ Use `output_type_attr` when your flake exposes NixOS systems under `nixosConf.*`
     set_profile = true;
   };
 
-  fleet.flakes.my-infra.installables.mySystems.workstation.machines.workstation = { };
+  fleet.my-infra.mySystems.workstation.machines.workstation = { };
 }
 ```

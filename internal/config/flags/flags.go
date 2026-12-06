@@ -64,7 +64,7 @@ type EvalFlags struct {
 	TargetFlags
 
 	SkipPhases           []phase.Phase  `json:"skip_phases,omitempty" short:"s" help:"Declare phases to skip (not all phases can be skipped)" completion-predictor:"phase"`
-	ActivationMode       ActivationMode `json:"activation_mode" help:"Activation mode override. Bare value (e.g. 'test') applies to all types. Per-type: 'nixosConfigurations=test;homeConfigurations=switch'" completion-predictor:"activation-mode"`
+	ActivationMode       ActivationMode `json:"activation_mode" help:"Activation mode override. Use a single value (e.g. 'test') or semicolon-separated TYPE=MODE pairs (e.g. 'nixosConfigurations=test'). Only presets with supported modes pass it to the activation command." completion-predictor:"activation-mode"`
 	LocalMachineHostname string         `json:"local_machine_hostname,omitempty" help:"Hostname of the machine that is local (won't use ssh to connect to it) (default: your deployment machine hostname)"`
 }
 

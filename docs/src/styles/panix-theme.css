@@ -152,6 +152,19 @@
 	/* muted cyan                        */
 }
 
+/* ── Navbar surface ──────────────────────────────────────────── */
+/* Keep Starlight's opaque surface unless tint and blur are both supported. */
+@media screen and (forced-colors: none) {
+	@supports (background-color: color-mix(in srgb, black, transparent))
+		and ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+		header.header {
+			background-color: color-mix(in srgb, var(--sl-color-bg-nav) 85%, transparent);
+			-webkit-backdrop-filter: blur(0.75rem);
+			backdrop-filter: blur(0.75rem);
+		}
+	}
+}
+
 /* ── Navbar text links ───────────────────────────────────────── */
 /* Shared metrics for the starlight-utils leading links ("Docs") and the
    version link; only the nav link gets the chip background (active state). */
@@ -262,6 +275,54 @@
 @media (min-width: 50rem) {
 	header.header > .header {
 		grid-template-columns: auto 1fr auto;
+	}
+}
+
+/* ── Page-entry backdrop ─────────────────────────────────────── */
+/* Etched grid, pinpoints at wider intervals, and a soft cyan glow.
+   Paint only the title panel on docs; the hero and finder have room
+   for a deeper fade. Follow content pages and leave utility pages
+   untouched. The layer scrolls away with the page. */
+@media screen and (forced-colors: none) {
+	:where(
+		[data-has-sidebar] .main-pane > main[data-pagefind-body] > .content-panel:has(> .sl-container > #_top),
+		.main-pane > main[data-pagefind-body]:has(.hero-bleed, [data-options-index])
+	) {
+		position: relative;
+		isolation: isolate;
+
+		&::before {
+			--grid-ink: color-mix(in srgb, var(--sl-color-accent) var(--panix-field-grid, 7%), transparent);
+			--grid-point: color-mix(in srgb, var(--sl-color-accent-high) var(--panix-field-points, 0%), transparent);
+			--glow: color-mix(in srgb, var(--sl-color-accent-low) var(--panix-field-glow, 48%), transparent);
+			--radius: var(--panix-field-radius, 95%);
+			content: '';
+			position: absolute;
+			z-index: -1;
+			inset: 0 0 auto;
+			block-size: min(100%, var(--panix-field-depth, 9rem));
+			pointer-events: none;
+			background-image:
+				radial-gradient(circle at 1px 1px, var(--grid-point) 1px, transparent 2px),
+				linear-gradient(to right, var(--grid-ink) 1px, transparent 1px),
+				linear-gradient(to bottom, var(--grid-ink) 1px, transparent 1px),
+				radial-gradient(ellipse var(--radius) 108% at 76% -12%, var(--glow), transparent);
+			background-size: 8rem 8rem, 2rem 2rem, 2rem 2rem, 100% 100%;
+			mask-image: radial-gradient(ellipse var(--radius) 108% at 76% -12%,
+				black 8%, rgb(0 0 0 / 0.83) 28%, transparent 96%);
+		}
+	}
+
+	.main-pane > main[data-pagefind-body]:has(.hero-bleed, [data-options-index]) {
+		--panix-field-grid: 12%;
+		--panix-field-points: 24%;
+		--panix-field-glow: 78%;
+		--panix-field-radius: 108%;
+		--panix-field-depth: clamp(19rem, 30vw, 29rem);
+	}
+
+	.main-pane > main[data-pagefind-body]:has([data-options-index]) {
+		--panix-field-depth: clamp(15rem, 26vw, 23rem);
 	}
 }
 

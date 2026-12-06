@@ -2,6 +2,8 @@
   lib,
   modules ? [ ],
   tagOverride ? null,
+  # Supplied by the CLI from its preset registry; not needed by options consumers.
+  builtinOutputTypes ? [ ],
 }:
 let
   evaluated = lib.evalModules {
@@ -9,6 +11,35 @@ let
     modules = [ ./schema.nix ] ++ modules;
   };
   inherit (evaluated) config;
+
+  normalizeFlake =
+    name: flake:
+    let
+      metadata = { inherit (flake) url disabled; };
+      installables = removeAttrs flake (builtins.attrNames metadata);
+      optionPath = [
+        "fleet"
+        name
+      ];
+      unknown = builtins.filter (
+        type: !(builtins.elem type builtinOutputTypes || builtins.hasAttr type config.output_types)
+      ) (builtins.attrNames installables);
+    in
+    if unknown != [ ] then
+      let
+        type = builtins.head unknown;
+        path = lib.showOption (optionPath ++ [ type ]);
+      in
+      throw "${path}: unknown output type '${type}'. Declare custom output types under 'output_types'."
+    else if !builtins.any (byName: byName != { }) (builtins.attrValues installables) then
+      throw "${lib.showOption optionPath}: at least one installable is required."
+    else
+      metadata // { inherit installables; };
+
+  # Normalize only the result. Project modules see the flat configuration.
+  project = config // {
+    fleet.flakes = builtins.mapAttrs normalizeFlake config.fleet;
+  };
 
   # Invocation tags only affect the result, not what project modules see.
   tags = if tagOverride == null then config.flags.tags else tagOverride;
@@ -79,11 +110,11 @@ in
 
   # Force every setting before filtering, including disabled nodes.
   # Leave options independent so documentation works without a project.
-  result = builtins.deepSeq config (
+  result = builtins.deepSeq project (
     projectFields {
       flags = flags: flags // { inherit tags; };
       fleet = projectFields { flakes = selectPairs toFlake [ ]; };
       output_types = lib.mapAttrsToList pair;
-    } config
+    } project
   );
 }

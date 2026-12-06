@@ -29,7 +29,7 @@ func evaluateProject(path string, tagOverride []string) (*projectConfig, error) 
 		return nil, err
 	}
 
-	data, err := nixconfig.EvaluateProject(file, tagOverride)
+	data, err := nixconfig.EvaluateProject(file, tagOverride, installable.KnownOutputTypeNames())
 	if err != nil {
 		return nil, err //nolint:wrapcheck // The runner provides the existing path-specific diagnostic.
 	}

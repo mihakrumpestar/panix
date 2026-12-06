@@ -29,7 +29,7 @@ Plain `go build` and `go run` need no generation step. The devenv shells with Go
 
 After changing CLI flags, the [init example](examples/panix.demo.nix), output types, or built-in themes, run `task generate` and include the regenerated `gen/` artifacts and synced docs blocks. CI's clean-tree check fails when they diverge.
 
-Large docs assets (demo gif) are not committed to git; `task docs:assets` fetches them into `docs/public/` (run automatically by `docs:dev`/`docs:build`).
+`task docs:dev` and `task docs:build` fetch the demo GIF and generate the searchable options catalog from the Panix schema. Do not edit the generated `docs/src/generated/options.json`; update the option definitions in `nix/config/schema.nix`.
 
 ## Binary cache
 

@@ -1,7 +1,7 @@
 {
   imports = [ ./common.nix ];
 
-  fleet.flakes.local.installables.nixosConfigurations = {
+  fleet.local.nixosConfigurations = {
     web = {
       build_on = "z-builder";
       nix.build_command = [

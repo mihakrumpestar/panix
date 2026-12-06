@@ -72,7 +72,7 @@ The configuration below replaces two base flag lists and appends flags for indiv
 
 ```nix
 {
-  fleet.flakes.my-flake.installables.nixosConfigurations.webserver = {
+  fleet.my-flake.nixosConfigurations.webserver = {
     nix = {
       build_default_flags = [ "--no-link" "--print-out-paths" ];
       copy_default_flags = [ "--to" "$PANIX_STORE_URL" "--no-check-sigs" "--verbose" ];
@@ -170,7 +170,7 @@ The available fields are:
 
 ```nix
 {
-  fleet.flakes.my-flake.installables.nixosConfigurations.webserver = {
+  fleet.my-flake.nixosConfigurations.webserver = {
     nix.build_command = [ "nom" "build" ];
     machines.web-01.bootstrap.kexec.tar_command = [ "bsdtar" ];
   };

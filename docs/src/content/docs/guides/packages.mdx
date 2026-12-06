@@ -44,9 +44,9 @@ Panix does not pass `--system` to `nix build`. Ensure your flake exports package
 
 ```nix
 {
-  fleet.flakes.my-tools = {
+  fleet.my-tools = {
     url = "path:../my-tools-flake";
-    installables.packages.my-tool = {
+    packages.my-tool = {
       user = "alice"; # Install into Alice's profile.
       machines.workstation.ssh = {
         hostname = "ws.lan";
@@ -108,7 +108,7 @@ maidConfigurations.my-config = nix-maid pkgs {
 
 ```nix
 {
-  fleet.flakes.my-infra.installables.maidConfigurations.my-config = {
+  fleet.my-infra.maidConfigurations.my-config = {
     user = "myuser";
     machines.workstation = { };
   };

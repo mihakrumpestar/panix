@@ -1,5 +1,5 @@
 {
-  fleet.flakes.alpha.installables = {
+  fleet.alpha = {
     zCustom.example.machines.target = { };
     packages = {
       zulu.machines.here = { };

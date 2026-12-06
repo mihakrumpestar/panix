@@ -1,12 +1,18 @@
-{ lib }:
+{ lib, builtinOutputTypes }:
 let
   fixture = {
     flags.tags = lib.mkDefault [ "canary" ];
 
-    fleet.flakes = {
-      zeta.installables.packages.remote.machines.host = { };
-      "lab/flake".installables = {
-        packages.other.machines.here = { };
+    fleet = {
+      zeta.packages.remote.machines.host = { };
+      "lab/flake" = {
+        packages = {
+          other.machines.here = { };
+          disabled-output = {
+            disabled = true;
+            machines.disabled-output-child.tags = [ "canary" ];
+          };
+        };
         nixosConfigurations = {
           zulu.machines.peer = { };
           cfg0.machines = {
@@ -19,21 +25,17 @@ let
           };
           empty-after-disable.machines.never-enabled.disabled = true;
         };
-        pruned.disabled-output = {
-          disabled = true;
-          machines.disabled-output-child.tags = [ "canary" ];
-        };
       };
       disabled-flake = {
         disabled = true;
-        installables.nixosConfigurations.cfg0.machines.disabled-flake-child.tags = [ "canary" ];
+        nixosConfigurations.cfg0.machines.disabled-flake-child.tags = [ "canary" ];
       };
     };
   };
   evaluate =
     tagOverride: modules:
     (import ./eval.nix {
-      inherit lib tagOverride;
+      inherit lib tagOverride builtinOutputTypes;
       modules = [ fixture ] ++ modules;
     }).result;
   select = tagOverride: evaluate tagOverride [ ];
@@ -124,7 +126,7 @@ in
       (evaluate
         [ "" ]
         [
-          { fleet.flakes."".installables.packages.output.machines.host = { }; }
+          { fleet."".packages.output.machines.host = { }; }
         ]
       ).fleet.flakes == [ ];
     true;
@@ -165,8 +167,7 @@ in
           [ "m1" ]
           [
             {
-              fleet.flakes."lab/flake".installables.nixosConfigurations.cfg0.machines.m0.bootstrap.ssh.hostnmae =
-                "typo";
+              fleet."lab/flake".nixosConfigurations.cfg0.machines.m0.bootstrap.ssh.hostnmae = "typo";
             }
           ]
       )).success;

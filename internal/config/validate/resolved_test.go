@@ -339,7 +339,7 @@ func TestDeploymentFlakeReferenceWithoutProbes(t *testing.T) {
 
 			if tt.wantErr {
 				require.ErrorContains(t, deploymentErr,
-					`fleet.flakes["flake0"].url: must be a valid URL or an existing local directory, got: `+tt.ref)
+					`fleet."flake0".url: must be a valid URL or an existing local directory, got: `+tt.ref)
 
 				return
 			}

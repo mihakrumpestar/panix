@@ -9,10 +9,10 @@ Your infrastructure may span multiple flakes and repositories. A Panix fleet can
 
 ```nix
 {
-  fleet.flakes = {
+  fleet = {
     infrastructure = {
       url = "path:../infra-flake";
-      installables.nixosConfigurations.servers.machines = {
+      nixosConfigurations.servers.machines = {
         server-01 = { };
         server-02 = { };
       };
@@ -20,12 +20,12 @@ Your infrastructure may span multiple flakes and repositories. A Panix fleet can
 
     monitoring = {
       url = "github:myorg/monitoring-flake";
-      installables.nixosConfigurations.prometheus.machines.prom-01 = { };
+      nixosConfigurations.prometheus.machines.prom-01 = { };
     };
 
     secrets-management = {
       url = "git+ssh://git@github.com/myorg/vault-nixos";
-      installables.nixosConfigurations.vault.machines.vault-01 = { };
+      nixosConfigurations.vault.machines.vault-01 = { };
     };
   };
 }

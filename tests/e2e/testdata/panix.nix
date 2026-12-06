@@ -111,82 +111,80 @@ in
     ] (name: "${profileDir}/${name}.prof");
   };
 
-  fleet.flakes.test = {
+  fleet.test = {
     url = "path:${testflakesDir}";
-    installables = {
-      nixosConfigurations =
-        lib.optionalAttrs (inScope "local") {
-          test-vm = mkInstallable {
-            nixos-iso-vm = mkInstallerMachine sshMachines.nixos-iso-vm {
-              # Inspect in the installer generates this on the runner.
-              hardwareConfigPath = inputs.isoHardwareConfigPath;
-            };
-          };
-
-          test-vm-kexec = mkInstallable {
-            kexec-vm = mkInstallerMachine sshMachines.kexec-vm {
-              # The target flake imports this file from its own source tree;
-              # generate it after kexec and before the disko build.
-              hardwareConfigPath = inputs.kexecHardwareConfigPath;
-              kexec = true;
-              hooks = [ "touch /tmp/e2e-hook-ran" ];
-            };
-          };
-        }
-        // lib.optionalAttrs (inScope "remote") {
-          test-vm-remote =
-            mkInstallable {
-              nixos-iso-vm-remote = mkInstallerMachine sshMachines.nixos-iso-vm-remote { };
-              kexec-vm-remote = mkInstallerMachine sshMachines.kexec-vm-remote { kexec = true; };
-            }
-            // {
-              build_on = "nixos-iso-vm-remote";
-            };
-        }
-        // lib.optionalAttrs isLocalDeploy {
-          test-vm-failing = mkInstallable {
-            nixos-iso-vm-failing = sshMachines.nixos-iso-vm // {
-              auto_rollback = true;
-            };
+    nixosConfigurations =
+      lib.optionalAttrs (inScope "local") {
+        test-vm = mkInstallable {
+          nixos-iso-vm = mkInstallerMachine sshMachines.nixos-iso-vm {
+            # Inspect in the installer generates this on the runner.
+            hardwareConfigPath = inputs.isoHardwareConfigPath;
           };
         };
-    }
-    // lib.optionalAttrs isLocalDeploy {
-      homeConfigurations = {
-        test-home = isoAndDebianNix;
-        test-home-alice = isoAndDebianNix // {
-          user = "alice";
+
+        test-vm-kexec = mkInstallable {
+          kexec-vm = mkInstallerMachine sshMachines.kexec-vm {
+            # The target flake imports this file from its own source tree;
+            # generate it after kexec and before the disko build.
+            hardwareConfigPath = inputs.kexecHardwareConfigPath;
+            kexec = true;
+            hooks = [ "touch /tmp/e2e-hook-ran" ];
+          };
+        };
+      }
+      // lib.optionalAttrs (inScope "remote") {
+        test-vm-remote =
+          mkInstallable {
+            nixos-iso-vm-remote = mkInstallerMachine sshMachines.nixos-iso-vm-remote { };
+            kexec-vm-remote = mkInstallerMachine sshMachines.kexec-vm-remote { kexec = true; };
+          }
+          // {
+            build_on = "nixos-iso-vm-remote";
+          };
+      }
+      // lib.optionalAttrs isLocalDeploy {
+        test-vm-failing = mkInstallable {
+          nixos-iso-vm-failing = sshMachines.nixos-iso-vm // {
+            auto_rollback = true;
+          };
         };
       };
+  }
+  // lib.optionalAttrs isLocalDeploy {
+    homeConfigurations = {
+      test-home = isoAndDebianNix;
+      test-home-alice = isoAndDebianNix // {
+        user = "alice";
+      };
+    };
 
-      # Use root's login shell to source /etc/profile.d/nix.sh on Debian.
-      packages.test-package = rootInstallable;
+    # Use root's login shell to source /etc/profile.d/nix.sh on Debian.
+    packages.test-package = rootInstallable;
 
-      # Run with root's home so verification finds the marker there.
-      maidConfigurations.test-maid = rootInstallable;
+    # Run with root's home so verification finds the marker there.
+    maidConfigurations.test-maid = rootInstallable;
 
-      systemConfigs = {
-        test-system-manager = mkInstallable {
-          inherit (sshMachines) debian-nix-vm;
-        };
+    systemConfigs = {
+      test-system-manager = mkInstallable {
+        inherit (sshMachines) debian-nix-vm;
+      };
 
-        # Separate tag for deploying to the Debian VM without preinstalled Nix.
-        test-system-manager-nixinstall = mkInstallable {
-          debian-nonix-vm = sshMachines.debian-nonix-vm // {
-            bootstrap.nix = {
-              # Transfer a pre-built installer rather than downloading it.
-              url = inputs.nixInstallerPath;
-              args = [
-                "install"
-                "--no-confirm"
-                "--diagnostic-endpoint="
-              ];
-            };
-            # Nix-install bootstrap writes this to the live root, not /mnt.
-            secrets = [
-              (rootFileSecret "${testflakesDir}/secret-nixinstall-fixture.txt" "/etc/panix-e2e-secret-nixinstall" "0600")
+      # Separate tag for deploying to the Debian VM without preinstalled Nix.
+      test-system-manager-nixinstall = mkInstallable {
+        debian-nonix-vm = sshMachines.debian-nonix-vm // {
+          bootstrap.nix = {
+            # Transfer a pre-built installer rather than downloading it.
+            url = inputs.nixInstallerPath;
+            args = [
+              "install"
+              "--no-confirm"
+              "--diagnostic-endpoint="
             ];
           };
+          # Nix-install bootstrap writes this to the live root, not /mnt.
+          secrets = [
+            (rootFileSecret "${testflakesDir}/secret-nixinstall-fixture.txt" "/etc/panix-e2e-secret-nixinstall" "0600")
+          ];
         };
       };
     };

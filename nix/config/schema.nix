@@ -29,13 +29,14 @@ let
       description = ''non-zero four-digit octal string (e.g. "0600")'';
     };
 
-  record =
-    options:
+  recordModule =
+    module:
     types.addCheck (types.submoduleWith {
       class = "panix";
       shorthandOnlyDefinesConfig = true;
-      modules = [ { inherit options; } ];
+      modules = [ module ];
     }) builtins.isAttrs;
+  record = options: recordModule { inherit options; };
   section = options: field (record options) { };
   named = options: types.attrsOf (record options);
   nonEmpty =
@@ -58,7 +59,11 @@ let
   })) [ ];
 
   ssh = {
-    hostname = string "SSH hostname or IP address; unset regular SSH uses the machine key as its alias.";
+    hostname =
+      string "SSH hostname or IP address; unset regular SSH uses the machine key as its alias."
+      // {
+        example = "web-01.example.com";
+      };
     port = port "SSH port; unset leaves it to SSH resolution and Panix's fallback.";
     username = string "SSH username; unset leaves it to SSH resolution and Panix's fallback.";
     identity_file = string "Runtime path to the SSH private key.";
@@ -151,17 +156,74 @@ let
         "Nix command settings for this installable. Unset commands and base flags use Panix's defaults; an empty base flag list passes none.";
   };
 
-  flake = {
+  # In the single-machine form, `disabled` still belongs to the installable.
+  inlineMachine = builtins.mapAttrs (_: option: removeAttrs option [ "default" ]) (
+    removeAttrs machine [ "disabled" ]
+  );
+  nixosInstallable =
+    {
+      config,
+      name,
+      options,
+      ...
+    }:
+    let
+      definedInline = lib.filterAttrs (_: option: option.isDefined) (
+        builtins.intersectAttrs inlineMachine options
+      );
+      inferredMachine =
+        (lib.evalModules {
+          class = "panix";
+          modules = [
+            {
+              options = machine;
+              config = builtins.intersectAttrs definedInline config;
+            }
+          ];
+        }).config;
+    in
+    {
+      options =
+        installable
+        // inlineMachine
+        // {
+          machines = installable.machines // {
+            description = "Deployment targets keyed by machine name. Omit to use the NixOS output name and any inline machine settings.";
+            apply =
+              values:
+              # Do not define a module default that could merge with a low-priority explicit map.
+              if !options.machines.isDefined then
+                { ${name} = inferredMachine; }
+              else if definedInline != { } then
+                throw "Use either `${lib.showOption options.machines.loc}` or inline machine settings, not both."
+              else
+                installable.machines.apply values;
+          };
+        };
+    };
+
+  flakeMetadata = {
     url = field text "." "Target flake reference or runtime path.";
     disabled = boolean "Disable this flake.";
-    installables = nonEmpty (types.attrsOf (named installable)) (
-      values: builtins.any (byName: byName != { }) (builtins.attrValues values)
-    ) "Installables keyed by output type, then by attribute name.";
+  };
+  flake = recordModule {
+    config._module.freeformType = types.attrsOf (named installable);
+    options = flakeMetadata // {
+      nixosConfigurations =
+        field (types.attrsOf (recordModule nixosInstallable)) { }
+          "NixOS installables keyed by output name. Single targets can put machine settings directly on the installable."
+        // {
+          # Evaluated installables keep only the normalized machine map.
+          apply = builtins.mapAttrs (_: value: removeAttrs value (builtins.attrNames inlineMachine));
+        };
+    };
   };
 
   outputType = {
     system_level = required types.bool "Whether the output runs at system (root) level instead of user level.";
-    output_type_attr = string "Top-level flake output attribute; unset uses the output type key.";
+    output_type_attr = string "Top-level flake output attribute; unset uses the output type key." // {
+      example = "desktopProfiles";
+    };
     build_path = string "Build attribute path within the flake output.";
     profile_path = string "Runtime path to the Nix profile.";
     activation_path = string "Relative path of the activation script in the closure.";
@@ -190,7 +252,12 @@ let
       "console"
       "json"
     ]) "" "Output mode; empty chooses automatically based on the terminal.";
-    tags = list "Filter targets by tags.";
+    tags = list "Filter targets by tags." // {
+      example = [
+        "production"
+        "web"
+      ];
+    };
     skip_phases = list "Workflow phases to skip.";
     timeout = workflowText "timeout" "Per-command timeout as a Go duration string.";
     activation_mode = section {
@@ -252,10 +319,20 @@ let
 in
 {
   options = {
-    fleet = required (record {
-      flakes = requiredNamed flake "Target flakes keyed by name.";
-    }) "Fleet topology.";
+    fleet = nonEmpty (types.attrsOf flake) (
+      values: values != { }
+    ) "Target flakes keyed by name. Define output types directly on each flake alongside its settings.";
     flags = section savedFlags "Saved workflow flags; CLI flags and environment overrides take precedence.";
-    output_types = field (named outputType) { } "Custom output type declarations keyed by type.";
+    output_types = field (named outputType) { } "Custom output type declarations keyed by type." // {
+      apply =
+        outputTypes:
+        let
+          reserved = builtins.attrNames (builtins.intersectAttrs flakeMetadata outputTypes);
+        in
+        if reserved == [ ] then
+          outputTypes
+        else
+          throw "Custom output type '${builtins.head reserved}' is reserved for flake settings. Choose another type key and use 'output_type_attr' to point at the flake output.";
+    };
   };
 }

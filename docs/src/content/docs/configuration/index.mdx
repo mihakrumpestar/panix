@@ -15,9 +15,17 @@ The Nix package includes the pinned `nixpkgs.lib` in its store closure. Use a mo
 
 ```nix
 {
-  fleet.flakes.my-flake.installables.nixosConfigurations.webserver.machines.web-01 = { };
+  fleet.my-flake.nixosConfigurations.webserver = {
+    ssh.hostname = "web-01.example.com";
+  };
 }
 ```
+
+Each key under `fleet` names a flake. Put built-in or [custom output types](/configuration/output-types/#custom-output-types) directly under that key, alongside flake settings such as `url` and `disabled`.
+
+Without `machines`, this NixOS output deploys to one machine named `webserver`. Put machine settings such as `ssh`, `tags`, and `bootstrap` directly on the output. If you omit `ssh.hostname`, Panix uses `webserver` as the SSH alias.
+
+Use `machines.<name>` instead when you need different machine names or several targets. Do not mix inline machine settings with an explicit `machines` map on the same output. Other output types still require `machines`.
 
 See the [Quick Start](/getting-started/) and [configuration model](/concepts/configuration-model/) for examples.
 
@@ -25,7 +33,7 @@ See the [Quick Start](/getting-started/) and [configuration model](/concepts/con
 
 | Key | Purpose |
 |-----|---------|
-| `fleet` | Deployment topology |
+| `fleet` | Deployment targets grouped by flake |
 | [`flags`](/configuration/reference/#saved-workflow-flags) | Saved workflow options, such as tag filtering, activation, logging, and TUI settings; see the reference for override precedence |
 | `output_types` | Reusable presets for custom output types |
 

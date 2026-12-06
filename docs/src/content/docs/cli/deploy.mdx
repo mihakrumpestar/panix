@@ -40,10 +40,12 @@ Flags:
                                    Declare phases to skip (not all phases can be
                                    skipped) ($PANIX_SKIP_PHASES)
       --activation-mode=ACTIVATION-MODE
-                                   Activation mode override. Bare value (e.g.
-                                   'test') applies to all types. Per-type:
-                                   'nixosConfigurations=test;homeConfigurations=switch'
-                                   ($PANIX_ACTIVATION_MODE)
+                                   Activation mode override.
+                                   Use a single value (e.g. 'test') or
+                                   semicolon-separated TYPE=MODE pairs (e.g.
+                                   'nixosConfigurations=test'). Only presets
+                                   with supported modes pass it to the
+                                   activation command ($PANIX_ACTIVATION_MODE).
       --local-machine-hostname=STRING
                                    Hostname of the machine that is local
                                    (won't use ssh to connect to it) (default:

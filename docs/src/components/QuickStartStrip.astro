@@ -10,13 +10,7 @@ const steps = [
     lang: "nix",
     meta: 'title="panix.nix" frame="terminal"',
     code: `{
-  fleet.flakes = {
-    my-infra.installables = {
-      nixosConfigurations.web = {
-        machines.web-01 = { };
-      };
-    };
-  };
+  fleet.my-infra.nixosConfigurations.home-server = { };
 }
 `,
   },

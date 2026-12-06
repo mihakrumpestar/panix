@@ -62,7 +62,7 @@ func themeConfigArgs(t *testing.T, themesPath string) flags.Args {
 	t.Helper()
 
 	content := fmt.Sprintf(`{
-  fleet.flakes.test.installables.nixosConfigurations.test.machines.test.ssh.hostname = "127.0.0.1";
+  fleet.test.nixosConfigurations.test.machines.test.ssh.hostname = "127.0.0.1";
   flags.tui = { theme = "custom"; themes_file = %q; };
 }`, themesPath)
 	path := writeThemeFixture(t, t.TempDir(), "panix.nix", content)

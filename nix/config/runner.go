@@ -14,10 +14,10 @@ import (
 
 const evalTimeout = 30 * time.Second
 
-const projectDriver = `{ configFile, tagOverrideJSON }: import <panix/eval.nix> {
+const projectDriver = `{ configFile, projectArgsJSON }: import <panix/eval.nix> {
 		lib = import <panix-lib>;
 		modules = [ (/. + configFile) ];
-		tagOverride = builtins.fromJSON tagOverrideJSON;
+		inherit (builtins.fromJSON projectArgsJSON) tagOverride builtinOutputTypes;
 	}`
 
 // Evaluate returns the JSON result of an internal driver taking a configFile
@@ -29,13 +29,16 @@ func Evaluate(file, driver string) ([]byte, error) {
 
 // EvaluateProject evaluates the project at file under the same restrictions as
 // Evaluate. A nil tag override uses saved tags; an empty list selects all enabled targets.
-func EvaluateProject(file string, tagOverride []string) ([]byte, error) {
-	data, err := json.Marshal(tagOverride)
+func EvaluateProject(file string, tagOverride, builtinOutputTypes []string) ([]byte, error) {
+	data, err := json.Marshal(struct {
+		TagOverride        []string `json:"tagOverride"`
+		BuiltinOutputTypes []string `json:"builtinOutputTypes"`
+	}{TagOverride: tagOverride, BuiltinOutputTypes: builtinOutputTypes})
 	if err != nil {
-		return nil, errors.Wrap(err, "encode tag override")
+		return nil, errors.Wrap(err, "encode project evaluator arguments")
 	}
 
-	return evaluate(file, projectDriver, "--argstr", "tagOverrideJSON", string(data))
+	return evaluate(file, projectDriver, "--argstr", "projectArgsJSON", string(data))
 }
 
 func evaluate(file, driver string, driverArgs ...string) ([]byte, error) {

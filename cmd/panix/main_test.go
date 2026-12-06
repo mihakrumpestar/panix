@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -165,6 +167,61 @@ func TestConfigEvalTagSelection(t *testing.T) {
 	}
 }
 
+func TestConfigEvalNixOSShorthand(t *testing.T) {
+	t.Parallel()
+
+	const config = `{
+  fleet.local.nixosConfigurations = {
+    web%s = {
+      ssh.hostname = "127.0.0.2";
+      ssh.port = 2222;
+      tags = [ "frontend" ];
+    };
+    excluded.machines.excluded.ssh.hostname = "127.0.0.3";
+  };
+}`
+
+	root := nixTestProject(t)
+	writeFixtureFile(t, filepath.Join(root, "flake.nix"), `{
+  outputs = { self }: {
+    nixosConfigurations.web.config.system.build.toplevel = true;
+    nixosConfigurations.excluded.config.system.build.toplevel = true;
+  };
+}`)
+
+	configPath := filepath.Join(root, "panix.nix")
+	env := []string{"NIX_CONFIG=flake-registry =\nsubstitute = false"}
+
+	writeFixtureFile(t, configPath, fmt.Sprintf(config, ""))
+	shorthand, _ := runSuccessfulCLI(t, root, env, "config", "eval", "--tags", "frontend")
+
+	writeFixtureFile(t, configPath, fmt.Sprintf(config, ".machines.web"))
+	explicit, _ := runSuccessfulCLI(t, root, env, "config", "eval", "--tags", "frontend")
+	assert.JSONEq(t, string(explicit), string(shorthand))
+
+	var result struct {
+		Fleet fleet.Fleet `json:"fleet"`
+	}
+
+	require.NoError(t, json.Unmarshal(shorthand, &result), "%s", shorthand)
+	flakes := result.Fleet.Flakes
+	require.Len(t, flakes, 1)
+
+	groups := flakes[0].Value.Installables
+	require.Len(t, groups, 1)
+
+	outputs := groups[0].Value
+	require.Len(t, outputs, 1, "the custom tag must exclude the untagged output")
+	assert.Equal(t, "web", outputs[0].Key)
+
+	machines := outputs[0].Value.Machines
+	require.Len(t, machines, 1)
+	assert.Equal(t, "web", machines[0].Key)
+	assert.Equal(t, "127.0.0.2", machines[0].Value.SSH.Hostname)
+	assert.Equal(t, uint16(2222), machines[0].Value.SSH.Port)
+	assert.Equal(t, []string{"frontend"}, machines[0].Value.Tags)
+}
+
 func TestNoTagMatchesPreservesEvaluationOrder(t *testing.T) {
 	t.Parallel()
 
@@ -202,7 +259,7 @@ func TestConfigEvalWithPinnedLib(t *testing.T) {
 	root := nixTestProject(t)
 	writeFixtureFile(t, filepath.Join(root, "generated.nix"), `{ lib, ... }: {
   imports = [ ./panix.nix ];
-  fleet.flakes.local.installables.nixosConfigurations.web.machines =
+  fleet.local.nixosConfigurations.web.machines =
     lib.genAttrs [ "a-peer" "z-builder" ] (name: { tags = [ "generated-${name}" ]; });
 }`)
 
@@ -279,7 +336,7 @@ func TestDeployRejectsDisabledBuilder(t *testing.T) {
 
 	root := nixTestProject(t)
 	writePanixExtension(t, root, "disabled-builder.nix", `
-  fleet.flakes.local.installables.nixosConfigurations.web.machines.z-builder.disabled = true;`)
+  fleet.local.nixosConfigurations.web.machines.z-builder.disabled = true;`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "deploy", "-c", "disabled-builder.nix", "--dry-run")
 	require.Error(t, err, "%s\n%s", stdout, stderr)
@@ -315,7 +372,7 @@ func TestConfigEvalRejectsLocalBootstrapPeerOfRemoteBuild(t *testing.T) {
 	root := nixTestProject(t)
 	writePanixExtension(t, root, "local-bootstrap.nix", `
   flags.local_machine_hostname = "controller.invalid";
-  fleet.flakes.local.installables.nixosConfigurations.web.machines.a-peer.bootstrap.ssh.hostname = "controller.invalid";`)
+  fleet.local.nixosConfigurations.web.machines.a-peer.bootstrap.ssh.hostname = "controller.invalid";`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "local-bootstrap.nix")
 	require.Error(t, err)
@@ -375,7 +432,7 @@ func TestConfigEvalDeploymentSafetyAfterSelection(t *testing.T) {
   source = { command = "printf panix-test-secret-command"; remote_path = "/run/panix-test-key"; };
 in {
   imports = [ ./panix.nix ];
-  fleet.flakes.local.installables.nixosConfigurations.web.machines.a-peer = {`+tt.policy+`
+  fleet.local.nixosConfigurations.web.machines.a-peer = {`+tt.policy+`
   };
 }`)
 
@@ -413,7 +470,7 @@ func TestDeployRejectsBuiltInCopyWithoutDestination(t *testing.T) {
 
 	root := nixTestProject(t)
 	writePanixExtension(t, root, "no-destination.nix", `
-  fleet.flakes.local.installables.nixosConfigurations.web.nix.copy_default_flags = [ ];`)
+  fleet.local.nixosConfigurations.web.nix.copy_default_flags = [ ];`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "deploy", "-c", "no-destination.nix", "--dry-run", "--require-all-success")
 	require.Error(t, err)
@@ -444,7 +501,7 @@ func TestConfigEvalAndDeployTreatDashPrefixedFlakeAsPath(t *testing.T) {
   outputs = { self }: { nixosConfigurations.web.config.system.build.toplevel = true; };
 }`)
 	writePanixExtension(t, root, "with-target.nix", `
-  fleet.flakes.local.url = "--target";`)
+  fleet.local.url = "--target";`)
 
 	stdout, _ := runSuccessfulCLI(t, root, nil, "config", "eval", "-c", "with-target.nix")
 	assert.Contains(t, string(stdout), `"url": "./--target"`)
@@ -458,7 +515,7 @@ func TestConfigEvalChecksBootstrapSourceEvenWhenDisabled(t *testing.T) {
 
 	root := nixTestProject(t)
 	writePanixExtension(t, root, "with-bootstrap-source.nix", `
-  fleet.flakes.local.installables.nixosConfigurations.web.machines.a-peer.bootstrap.disk_encryption_keys = [{
+  fleet.local.nixosConfigurations.web.machines.a-peer.bootstrap.disk_encryption_keys = [{
     local_path = "./missing-test-source";
     remote_path = "/run/panix-test-source";
   }];`)

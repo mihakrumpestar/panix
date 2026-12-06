@@ -11,12 +11,14 @@ Flakes contain installables, installables contain machines:
 **Fleet → Flake → Installable → Machine**
 </center>
 
-Use `fleet.flakes.<flake>.installables.<type>.<name>.machines.<machine>`. Each level owns its settings; Panix does not copy policy down the tree. Use Nix values and functions to share settings explicitly.
+For a NixOS output that deploys to one machine, you can omit `machines` and put machine settings directly on the output. Panix evaluates it into a single machine with the output name as its key. For multiple machines, a different machine key, or non-NixOS output types, use `fleet.<flake>.<type>.<name>.machines.<machine>`.
+
+Each level owns its settings; Panix does not copy policy down the tree. Use Nix values and functions to share settings explicitly.
 
 | Level | Owns |
 |-------|------|
-| `fleet` | Topology only |
-| Flake | `url` (defaults to `"."`), `disabled`, and its `installables` |
+| `fleet` | Map of named flakes |
+| Flake | `url` (defaults to `"."`), `disabled`, and output-type groups |
 | Installable | `nix` command, flags, and environment settings; `build_on`; `disabled`; `activation_mode`; `user`; and its `machines` |
 | Machine | SSH, custom tags, secrets, bootstrap, hardware config, activation hooks, rollback policy, and other physical target settings |
 
@@ -39,8 +41,8 @@ A machine often needs more than a system configuration, for example a NixOS syst
 
 ```nix
 {
-  fleet.flakes.my-flake.installables = {
-    nixosConfigurations.server1.machines.server1 = { }; # System-level activation.
+  fleet.my-flake = {
+    nixosConfigurations.server1 = { }; # One machine named server1.
 
     homeConfigurations.alice = {
       user = "alice"; # Activate as alice via su -l.

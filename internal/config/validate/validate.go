@@ -149,17 +149,8 @@ func OutputType(typ installablepkg.FlakeOutputType, declared installablepkg.Cust
 		}
 	}
 
-	types := installablepkg.KnownOutputTypes()
-
-	names := make([]string, len(types))
-	for i, t := range types {
-		names[i] = t.String()
-	}
-
-	slices.Sort(names)
-
 	return errors.Errorf("unknown output type '%s', known types: %s. "+
-		"Custom output types can be declared under 'output_types'", typ, strings.Join(names, ", "))
+		"Custom output types can be declared under 'output_types'", typ, strings.Join(installablepkg.KnownOutputTypeNames(), ", "))
 }
 
 // validateDeclaredPresets checks that the custom output types declared under

@@ -44,7 +44,7 @@ Prefer an already provisioned builder or bootstrap it in a separate run. Peers c
 
 ```nix
 {
-  fleet.flakes.my-flake.installables.nixosConfigurations.my-server = {
+  fleet.my-flake.nixosConfigurations.my-server = {
     build_on = "builder";
     machines = {
       app-01.ssh.hostname = "192.0.2.101";

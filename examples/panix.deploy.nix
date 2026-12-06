@@ -1,6 +1,5 @@
 let
   keyPath = "/tmp/disko-encryption-password.txt";
-  disk = "/dev/nvme0n1p2";
 
   encryptedMachine = name: hooks: {
     machines.${name}.bootstrap = {
@@ -14,7 +13,8 @@ let
     };
   };
 
-  enrollTpm = device:
+  enrollTpm =
+    device:
     ''systemd-cryptenroll --unlock-key-file=${keyPath} --tpm2-device=auto --tpm2-with-pin=no --tpm2-pcrs="" --wipe-slot=all ${device}'';
 in
 {
@@ -23,9 +23,9 @@ in
     local_machine_hostname = "tmp";
   };
 
-  fleet.flakes.infrastructure = {
+  fleet.infrastructure = {
     url = "../infrastructure";
-    installables.nixosConfigurations = {
+    nixosConfigurations = {
       # For the three personal/work machines, enroll FIDO2 interactively after reboot:
       # systemd-cryptenroll --fido2-device=auto --fido2-with-client-pin=no --fido2-with-user-presence=yes --wipe-slot=all /dev/nvme0n1p2
       personal-workstation = encryptedMachine "personal-workstation" [ ];
@@ -39,7 +39,7 @@ in
         machines.personal-vps-02 = { };
       };
 
-      kiosk = encryptedMachine "kiosk" [ (enrollTpm disk) ];
+      kiosk = encryptedMachine "kiosk" [ (enrollTpm "/dev/nvme0n1p2") ];
     };
   };
 }

@@ -20,7 +20,7 @@ Set `tags` on each machine that needs them. A machine matches its own custom tag
 
 ```nix
 {
-  fleet.flakes.infrastructure.installables.nixosConfigurations.webserver.machines = {
+  fleet.infrastructure.nixosConfigurations.webserver.machines = {
     web-01.tags = [ "production" "web" ];
     web-02.tags = [ "web" ];
   };

@@ -390,12 +390,22 @@ tasks:
           curl -sL --fail -o public/demo.gif "https://files.catbox.moe/4puobf.gif"
         fi
 
+  docs:options:
+    desc: Generate the docs options catalog from the Panix schema
+    cmds:
+      - |
+        set -eu
+        catalog=$(nix --extra-experimental-features 'nix-command flakes' eval --json --no-write-lock-file .#lib.optionReference)
+        mkdir -p docs/src/generated
+        printf '%s\n' "$catalog" > docs/src/generated/options.json
+
   # Note: to update astro, run: npx @astrojs/upgrade
   docs:dev:
     desc: Run live dev docs
     dir: ./docs
     deps:
       - docs:assets
+      - docs:options
     cmds:
       - bun dev
 
@@ -404,6 +414,7 @@ tasks:
     dir: ./docs
     deps:
       - docs:assets
+      - docs:options
     cmds:
       - bun run build
 

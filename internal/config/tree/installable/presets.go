@@ -202,6 +202,19 @@ func KnownOutputTypes() []FlakeOutputType {
 	return knownOutputTypes
 }
 
+// KnownOutputTypeNames returns the sorted built-in keys for config evaluation and diagnostics.
+func KnownOutputTypeNames() []string {
+	names := make([]string, len(knownOutputTypes))
+
+	for i, typ := range knownOutputTypes {
+		names[i] = typ.String()
+	}
+
+	slices.Sort(names)
+
+	return names
+}
+
 func (t FlakeOutputType) IsKnown() bool {
 	_, ok := presets[t]
 

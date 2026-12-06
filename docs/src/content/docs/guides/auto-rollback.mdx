@@ -13,7 +13,7 @@ Enable `auto_rollback` on each machine that needs it:
 
 ```nix
 {
-  fleet.flakes.my-flake.installables.nixosConfigurations.webserver.machines = {
+  fleet.my-flake.nixosConfigurations.webserver.machines = {
     web-01.auto_rollback = true;
     web-02 = { }; # Auto rollback stays off.
   };

@@ -1,7 +1,11 @@
 { lib, contextPath }:
 let
   fixture = ./testdata/panix.nix;
-  evaluate = modules: import ./eval.nix { inherit lib modules; };
+  builtinOutputTypes = [
+    "nixosConfigurations"
+    "packages"
+  ];
+  evaluate = modules: import ./eval.nix { inherit lib modules builtinOutputTypes; };
   rejects = modules: !(builtins.tryEval ((evaluate modules).result)).success;
   check =
     cases:
@@ -19,9 +23,11 @@ let
     fixture
     definitions
   ];
-  onInstallable =
-    definitions: withFixture { fleet.flakes.alpha.installables.packages.alpha = definitions; };
+  onInstallable = definitions: withFixture { fleet.alpha.packages.alpha = definitions; };
   onDisabledMachine = definitions: onInstallable { machines.alpha = definitions; };
+  nixosWeb = definitions: {
+    fleet.example.nixosConfigurations.web = definitions;
+  };
   secretWithMode = permissions: {
     inherit permissions;
     remote_path = "/run/secrets/demo";
@@ -31,9 +37,35 @@ let
 
   invalid = {
     missing_fleet = [ ];
-    empty_flakes = [ { fleet.flakes = { }; } ];
-    empty_installables = [ { fleet.flakes.example.installables.packages = { }; } ];
-    empty_machines = [ { fleet.flakes.example.installables.packages.example.machines = { }; } ];
+    empty_flakes = [ { fleet = { }; } ];
+    empty_installables = [ { fleet.example.packages = { }; } ];
+    metadata_only_flake = [ { fleet.example.disabled = true; } ];
+    empty_machines = [ { fleet.example.packages.example.machines = { }; } ];
+    missing_package_machines = [ { fleet.example.packages.example = { }; } ];
+    legacy_flakes_wrapper = [ { fleet.flakes.example.packages.tool.machines.host = { }; } ];
+    legacy_installables_wrapper = [
+      { fleet.example.installables.packages.tool.machines.host = { }; }
+    ];
+    unknown_empty_group = withFixture { fleet.alpha.urll = { }; };
+    unknown_type_on_disabled_flake = withFixture {
+      fleet.example = {
+        disabled = true;
+        undeclared.tool.machines.host = { };
+      };
+    };
+    reserved_url_type = withFixture { output_types.url.system_level = false; };
+    reserved_disabled_type = withFixture { output_types.disabled.system_level = false; };
+    empty_nixos_machines = [ (nixosWeb { machines = { }; }) ];
+    mixed_nixos_machine_settings = [
+      (nixosWeb { machines = lib.mkDefault { peer = { }; }; })
+      (nixosWeb { ssh.hostname = "web.example.com"; })
+    ];
+    invalid_disabled_nixos_machine = [
+      (nixosWeb {
+        disabled = true;
+        ssh.port = 65536;
+      })
+    ];
     nested_typo_on_disabled_node = onDisabledMachine { bootstrap.ssh.hostnmae = "typo"; };
     wrong_port_type = onDisabledMachine { ssh.port = "2222"; };
     port_out_of_range = onDisabledMachine { bootstrap.kexec.ssh_port = 65536; };
@@ -58,7 +90,7 @@ let
     removed_eval_command = onInstallable { nix.eval_command = [ "nix" ]; };
     removed_flake_metadata_command = onInstallable { nix.flake_metadata_command = [ "nix" ]; };
     removed_fleet_defaults = withFixture { fleet.ssh.username = "root"; };
-    removed_flake_attributes = withFixture { fleet.flakes.alpha.tags = [ "old" ]; };
+    removed_flake_attributes = withFixture { fleet.alpha.tags = [ "old" ]; };
     removed_installable_attributes = onInstallable { ssh.username = "root"; };
     config_flag_is_invocation_only = withFixture { flags.config = "panix.nix"; };
     rollback_generation_is_invocation_only = withFixture { flags.rollback_generation = -1; };
@@ -126,6 +158,20 @@ in
     disk_key_permissions = (builtins.head machine.bootstrap.disk_encryption_keys).permissions == 1023;
   };
 
+  wrapper_names_are_not_reserved =
+    let
+      result =
+        (evaluate [
+          {
+            fleet."flakes"."installables".tool.machines.host = { };
+            output_types.installables.system_level = false;
+          }
+        ]).result;
+    in
+    assert keysEqual result.fleet.flakes [ "flakes" ];
+    assert keysEqual (firstValue result.fleet.flakes).installables [ "installables" ];
+    true;
+
   saved_flags = check {
     output = flags.output == "";
     timeout = flags.timeout == "2h";
@@ -154,7 +200,55 @@ in
       };
   };
 
-  selection = import ./selection-tests.nix { inherit lib; };
+  selection = import ./selection-tests.nix { inherit lib builtinOutputTypes; };
+
+  nixos_single_machine =
+    let
+      settings = {
+        ssh.hostname = "web.example.com";
+        ssh.port = 2222;
+        tags = [ "canary" ];
+        secrets = [ (secretWithMode "0600") ];
+        bootstrap.ssh.hostname = "installer.example.com";
+        activation_hooks.post = [ "printf ready" ];
+      };
+      config = {
+        build_on = "web";
+        nix.copy_flags = [ "--substitute-on-destination" ];
+      };
+      shorthand = [
+        (nixosWeb (config // settings))
+        (nixosWeb { hardware_config.path = "./web-hardware.nix"; })
+      ];
+      explicit = [
+        (nixosWeb (
+          config
+          // {
+            machines.web = settings // {
+              hardware_config.path = "./web-hardware.nix";
+            };
+          }
+        ))
+      ];
+      select =
+        tags: modules:
+        (import ./eval.nix {
+          inherit lib modules builtinOutputTypes;
+          tagOverride = tags;
+        }).result;
+    in
+    check {
+      bare_output_uses_its_name =
+        (evaluate [ (nixosWeb { }) ]).result == (evaluate [ (nixosWeb { machines.web = { }; }) ]).result;
+      same_wire_fields_and_values = select [ "canary" ] shorthand == select [ "canary" ] explicit;
+      explicit_default_does_not_infer_a_machine =
+        (evaluate [ (nixosWeb { machines = lib.mkOptionDefault { peer = { }; }; }) ]).result
+        == (evaluate [ (nixosWeb { machines.peer = { }; }) ]).result;
+      output_name_is_a_tag = (select [ "web" ] shorthand).fleet == (select [ ] explicit).fleet;
+      unmatched_machine_is_omitted = (select [ "missing" ] shorthand).fleet.flakes == [ ];
+      disabled_installable_is_omitted =
+        (select [ ] (shorthand ++ [ (nixosWeb { disabled = true; }) ])).fleet.flakes == [ ];
+    };
 
   permission_modes =
     let

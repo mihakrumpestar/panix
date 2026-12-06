@@ -38,7 +38,7 @@ func validateResolvedValues(fleetConfig *fleet.Fleet, effective *flags.Flags) er
 	// This precheck applies even when Nix probes are disabled.
 	for _, entry := range fleetConfig.Flakes {
 		if url := entry.Value.URL; scalarValidator.Var(url, "omitempty,uri|dir") != nil {
-			issues.add(fmt.Sprintf("fleet.flakes[%q].url", entry.Key),
+			issues.add(fmt.Sprintf("fleet.%q.url", entry.Key),
 				"must be a valid URL or an existing local directory, got: "+url)
 		}
 	}

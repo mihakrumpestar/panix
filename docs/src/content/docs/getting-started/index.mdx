@@ -19,15 +19,17 @@ For this example, start with an already provisioned NixOS machine you can reach 
 
 ## 2. Create panix.nix
 
-From your flake directory, write `panix.nix`. For example, if your flake exposes `nixosConfigurations.web` and your target has the SSH alias `web-01`:
+From your flake directory, write `panix.nix`. For example, if your flake exposes `nixosConfigurations.home-server` and you can connect with `ssh home-server`:
 
 ```nix
 {
-  fleet.flakes.my-infra.installables.nixosConfigurations.web.machines.web-01 = { };
+  fleet.my-infra.nixosConfigurations.home-server = { };
 }
 ```
 
-With no `url` set, Panix uses the current directory. Change `web` and `web-01` to match your flake and target. For a longer example to customize, run:
+With no `url` set, Panix uses the current directory. The output name `home-server` is also the machine name and default SSH alias. To override the SSH host, put `ssh.hostname = "home-server.example.com";` inside the output block. Use an explicit `machines` map to choose a different machine name or deploy the output to multiple machines.
+
+For a longer example to customize, run:
 
 ```sh
 nix run github:mihakrumpestar/panix -- init

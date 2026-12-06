@@ -63,12 +63,14 @@ Console/JSON output includes:
 - `workflow_end` with final state of all machines (xpath, status, phase, total duration, error)
 - Failed events are logged at `ERROR` level, successful ones at `INFO`
 
+Machine `xpath` values use `<flake>/<type>/<output>/<machine>`.
+
 Example:
 
 ```json
-{"level":"info","xpath":"fleet/infrastructure/personal-workstation/personal-workstation","phase":"activate","description":"activate","command":"ssh ...","event":"command_start","status_running":"activating","time":"2026-04-08T23:58:59+02:00","message":"command started"}
-{"level":"info","xpath":"fleet/infrastructure/personal-workstation/personal-workstation","phase":"activate","description":"activate","command":"ssh ...","event":"command_end","duration":1.94,"output":"...","status":"success","time":"2026-04-08T23:59:01+02:00","message":"command finished"}
-{"level":"error","event":"workflow_end","machines":[{"xpath":"fleet/...","status":"failed","phase":"inspect","duration":0.06,"error":"reachability check failed: regular SSH is unreachable"}],"status":"failed","error":"one or more machines failed","time":"2026-04-08T23:59:43+02:00","message":"workflow completed"}
+{"level":"info","xpath":"infrastructure/nixosConfigurations/personal-workstation/personal-workstation","phase":"activate","description":"activate","command":"ssh ...","event":"command_start","status_running":"activating","time":"2026-04-08T23:58:59+02:00","message":"command started"}
+{"level":"info","xpath":"infrastructure/nixosConfigurations/personal-workstation/personal-workstation","phase":"activate","description":"activate","command":"ssh ...","event":"command_end","duration":1.94,"output":"...","status":"success","time":"2026-04-08T23:59:01+02:00","message":"command finished"}
+{"level":"error","event":"workflow_end","machines":[{"xpath":"infrastructure/nixosConfigurations/web/web-01","status":"failed","phase":"inspect","duration":0.06,"error":"reachability check failed: regular SSH is unreachable"}],"status":"failed","error":"one or more machines failed","time":"2026-04-08T23:59:43+02:00","message":"workflow completed"}
 ```
 
 ## CI Flags

@@ -34,6 +34,8 @@ panix config eval --tags production       # Restrict the resolved fleet
 
 `config eval` checks the project schema and [custom themes](/configuration/themes/), applies flag precedence and target filters, and honors `--local-machine-hostname` (`PANIX_LOCAL_MACHINE_HOSTNAME`). It rejects unknown `skip_phases` names but does not select a command's workflow or check its phase dependencies.
 
+The JSON retains the `fleet.flakes` and `installables` collections. Those wrappers are part of the JSON format, not `panix.nix`.
+
 `config eval` always validates the selected target flakes, output keys, and local bootstrap secret source paths. For workflow commands, those checks are opt-in (`--validate.flakes` and `--validate.bootstrap-secrets`). Project evaluation is offline. Target flake checks may need the network but do not write lock files.
 
 When given a file path, `--output` creates a new private file and refuses an existing path. The JSON is unredacted on stdout and in files: it can include config-supplied environment values, command text, and paths. Treat it as sensitive. Validation checks secret paths without reading secret contents or running secret source commands for the report.
