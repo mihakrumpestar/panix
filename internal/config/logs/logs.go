@@ -3,6 +3,7 @@ package logs
 import (
 	"time"
 
+	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomictimeandstate"
@@ -36,6 +37,8 @@ func (l *Logs) Clear() {
 	l.TAS = &atomictimeandstate.TimeAndState{}
 }
 
+// PostUnmarshalInit restores containers and derived command paths in a recorded log scope.
+// An absent scope stays nil.
 func (l *Logs) PostUnmarshalInit() {
 	if l == nil {
 		return
@@ -48,6 +51,22 @@ func (l *Logs) PostUnmarshalInit() {
 	if l.TAS == nil {
 		l.TAS = &atomictimeandstate.TimeAndState{}
 	}
+
+	l.PhaseLogs.ForEach(func(_ phase.Phase, phaseLog *phaselogs.PhaseLog) bool {
+		if phaseLog == nil || phaseLog.CommandLogs == nil {
+			return true
+		}
+
+		phaseLog.CommandLogs.ForEach(func(_ int, cmd *command.CommandLog) bool {
+			if cmd != nil {
+				cmd.PostUnmarshalInit()
+			}
+
+			return true
+		})
+
+		return true
+	})
 }
 
 type ReachedPhase struct {

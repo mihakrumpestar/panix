@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/kevinburke/ssh_config"
@@ -56,7 +57,8 @@ func getCachedSSHConfig(configFile string) *SSHConfig {
 func readSSHConfig(cfgPath string) *SSHConfig {
 	sshCfgRaw, err := os.Open(cfgPath) // #nosec G304 -- the caller selects the same read-only file for OpenSSH
 	if err != nil {
-		log.Warn().Err(err).Msg("SSH config not available, alias resolution will be skipped")
+		// The path may come from NIX_SSHOPTS.
+		log.Warn().Msg("SSH config not available, alias resolution will be skipped")
 
 		return nil
 	}
@@ -71,7 +73,7 @@ func readSSHConfig(cfgPath string) *SSHConfig {
 	sshCfg, err := ssh_config.Decode(sshCfgRaw)
 	if err != nil {
 		// The parser may include config values in its error text.
-		log.Warn().Str("path", cfgPath).Msg("failed to parse SSH config, alias resolution will be skipped")
+		log.Warn().Msg("failed to parse SSH config, alias resolution will be skipped")
 
 		return nil
 	}
@@ -92,7 +94,9 @@ func (sc *SSHConfig) RetrieveFullParamsFromSSHConfig(sshClient *SSHClient) error
 	}
 
 	if hostname != "" {
-		sshClient.Hostname = hostname
+		// HostName expands only %h and %%. Replace both in one pass so
+		// %%h stays literal rather than being expanded a second time.
+		sshClient.Hostname = strings.NewReplacer("%%", "%", "%h", alias).Replace(hostname)
 	}
 
 	portRaw, err := sc.sshConfig.Get(alias, "Port")

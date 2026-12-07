@@ -34,10 +34,12 @@ The installable type selects the bootstrap mode. [Built-in output types](/config
 
 Start from an SSH-accessible Linux host that can kexec or a running NixOS installer. Set up [bootstrap SSH](/guides/bootstrap/ssh/) and the regular SSH connection you'll use after installation. The flake needs the system output and, unless you skip partitioning, that output's disko script.
 
-1. **Inspect** checks the current environment. Panix uses **kexec** to enter the installer if needed and captures hardware config there if configured.
-2. **Bootstrap** transfers any disk encryption keys before running **disko** to prepare the disks. Post-bootstrap hooks run after partitioning.
+1. **Inspect** checks the current environment and whether the target needs kexec. It can capture hardware config when the target is already an installer.
+2. **Bootstrap** uses **kexec** if needed, captures hardware config on the installer, and transfers any disk encryption keys before running **disko** to prepare the disks. Post-bootstrap hooks run after partitioning.
 3. **Build**, **Transfer**, and **Secrets** build the system and copy the closure and regular secrets to the future system under `/mnt`.
 4. **Activate** runs `nixos-install` and post-install hooks, then reboots unless configured not to. Provisioned hooks can run after reboot.
+
+After attempting the automatic reboot, Panix will not retry installer activation in the same run. If reconnect or a provisioned hook fails, check the installed system and the hook's effects before recovering or starting another deployment.
 
 If the disks are already prepared, `bootstrap.disable_disko = true;` skips the disko build, copy, partitioning, and pre-disko key transfer. Prepare and mount the intended filesystem layout at `/mnt` yourself in that case.
 

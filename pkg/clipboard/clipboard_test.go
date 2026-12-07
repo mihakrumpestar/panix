@@ -91,7 +91,7 @@ func TestWriteOSC52(t *testing.T) {
 			require.NoError(t, err, "writeOSC52(%q)", normalized)
 
 			output := buf.String()
-			prefix := "\x1b]52;"
+			prefix := "\x1b]52;c;"
 			suffix := "\x07"
 
 			assert.True(t, strings.HasPrefix(output, prefix), "OSC52 output missing prefix %q: %q", prefix, output)

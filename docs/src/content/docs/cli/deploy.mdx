@@ -160,7 +160,7 @@ panix deploy --dry-run
 | Flag | Description |
 |------|-------------|
 | `--dry-run` | Simulates all phase commands. It still evaluates the project, runs any enabled preflight checks, and can write logs if enabled. |
-| `--dry-run-with-inspect` | Runs Inspect against the actual machines, then simulates later phases. Inspect can write or replace a local hardware config and mark it for Git addition if configured. |
+| `--dry-run-with-inspect` | Runs Inspect against the actual machines, then simulates later phases. Inspect can write or replace a local hardware config and mark it for Git addition if configured. When plain dry run is also enabled, Inspect is simulated as well. |
 
 Plain `--dry-run` uses simulated target state. A NixOS preview can stop at Activate with a `requires kexec` error even for an installed host. That does not indicate the real host needs kexec. Use [`panix config eval`](/cli/other-commands/#config-eval) to check target selection and flake outputs, or [`panix build --dry-run`](/cli/other-commands/#build) to preview just the builds.
 

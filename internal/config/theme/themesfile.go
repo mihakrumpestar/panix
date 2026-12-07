@@ -17,9 +17,8 @@ import (
 const (
 	// ThemesFileName is the implicit Nix themes file in the working directory
 	// and under panix in the user config directory.
-	ThemesFileName       = "panix-themes.nix"
-	legacyThemesFileName = "panix-themes.yml"
-	themesDriver         = `{ configFile }:
+	ThemesFileName = "panix-themes.nix"
+	themesDriver   = `{ configFile }:
 		let value = import (/. + configFile); in {
 			result = if builtins.isFunction value
 				then value { lib = import <panix-lib>; }
@@ -84,9 +83,11 @@ func findImplicitThemesFile(dir string) (string, error) {
 		return path, nil
 	}
 
-	legacyPath := filepath.Join(dir, legacyThemesFileName)
-	if isRegularFile(legacyPath) {
-		return "", migrateThemesFileError(legacyPath)
+	for _, name := range []string{"panix-themes.yml", "panix-themes.yaml"} {
+		legacyPath := filepath.Join(dir, name)
+		if isRegularFile(legacyPath) {
+			return "", migrateThemesFileError(legacyPath)
+		}
 	}
 
 	return "", nil

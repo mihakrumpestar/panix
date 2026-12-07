@@ -9,6 +9,7 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/filepermissions"
+	"github.com/mihakrumpestar/panix/internal/config/logs"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
@@ -88,6 +89,58 @@ func assertLegacyInspectCommands(t *testing.T, m *machine.Machine) {
 		"bootstrap detection", "validate SSH config upon detected machine state",
 		"system info", "kernel version", "list generations",
 	}, descriptions)
+}
+
+func TestReadRestoresFleetAndFlakeCommandXpaths(t *testing.T) {
+	t.Parallel()
+
+	const fixture = `{
+  "fleet": {
+    "logs": {"phase_logs": [
+      {"key": "inspect", "value": {"command_logs": [{"xpath": "inspect/0/check", "output": ["fleet"]}, null]}}
+    ]},
+    "flakes": [
+      {"key": "example", "value": {
+        "xpath": "example",
+        "logs": {"phase_logs": [
+          {"key": "build", "value": {"command_logs": [{"xpath": "example/build/0/check", "output": ["flake"]}]}},
+          {"key": "inspect", "value": null},
+          {"key": "activate", "value": {"command_logs": null}}
+        ]},
+        "installables": [{"key": "nixosConfigurations", "value": [{"key": "workstation", "value": {}}]}]
+      }},
+      {"key": "legacy", "value": {"logs": null}}
+    ]
+  }
+}`
+
+	path := writeReadFixture(t, t.TempDir(), "scoped-logs.json", fixture)
+	conf, err := Read(path, nil)
+	require.NoError(t, err)
+	require.Len(t, conf.Fleet.Flakes, 2)
+
+	exampleFlake := conf.Fleet.Flakes[0].Value
+	assert.Nil(t, exampleFlake.Installables[0].Value[0].Value.Logs, "the installable lacks recorded logs")
+	assert.Nil(t, conf.Fleet.Flakes[1].Value.Logs, "the flake lacks recorded logs")
+
+	for _, scope := range []struct {
+		logs  *logs.Logs
+		phase phase.Phase
+		xpath string
+	}{
+		{conf.Fleet.Logs, phase.Inspect, "inspect/0/check"},
+		{exampleFlake.Logs, phase.Build, "example/build/0/check"},
+	} {
+		phaseLog, ok := scope.logs.PhaseLogs.Get(scope.phase)
+		require.True(t, ok)
+
+		cmd, ok := phaseLog.CommandLogs.Get(0)
+		require.True(t, ok)
+		assert.Equal(t, scope.xpath, cmd.Xpath.String())
+		assert.Equal(t, scope.xpath+"/label", cmd.LabelXpath.String())
+		assert.Equal(t, scope.xpath+"/output", cmd.OutputXpath.String())
+		assert.Equal(t, scope.xpath+"/error", cmd.ErrorXpath.String())
+	}
 }
 
 //nolint:paralleltest // isolateReadEnvironment and nixInvocationCanary use t.Chdir/t.Setenv.

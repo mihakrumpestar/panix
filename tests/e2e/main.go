@@ -83,6 +83,25 @@ func (s testScope) remote() bool { return s == testScopeBoth || s == testScopeRe
 
 func (t deployType) includes(scenario deployType) bool { return t == deployAll || t == scenario }
 
+func validateScenario() error {
+	switch {
+	case phaseFlag == phaseBootstrap && !deployTypeFlag.includes(deployNixos):
+		return errors.New("--phase=bootstrap supports only --deploy-type=all or --deploy-type=nixos")
+	case !testScopeFlag.local() && !deployTypeFlag.includes(deployNixos):
+		return errors.Errorf("--deploy-type=%s requires --test=local or --test=both", deployTypeFlag)
+	case phaseFlag == phaseDeploy && deployTypeFlag.includes(deployNixos):
+		// Deploy-only still creates fresh disks, not the guests bootstrapped by
+		// an earlier run. The local kexec fixture also needs generated hardware.
+		return errors.New("--phase=deploy cannot deploy NixOS to fresh guests; use --phase=all")
+	}
+
+	return nil
+}
+
+func fullScenario() bool {
+	return testScopeFlag == testScopeBoth && phaseFlag == phaseAll && deployTypeFlag == deployAll
+}
+
 // e2eHardwareConfigPath supplies the ISO VM's hardware_config.path in
 // panix.nix. Set by initDirs inside this checkout's cache, not on the target.
 var e2eHardwareConfigPath string
@@ -104,12 +123,32 @@ const (
 func main() {
 	parseFlags()
 
-	err := run()
-	if err != nil {
-		_ = writeBadgeSVG(false)
+	testStart = time.Now()
 
+	err := runScenario(run)
+	if err != nil {
 		failAndExit(err)
 	}
+
+	if fullScenario() {
+		printFinalf("All tests passed!")
+	} else {
+		printFinalf("Selected tests passed!")
+	}
+}
+
+func runScenario(runHarness func() error) error {
+	err := validateScenario()
+	if err != nil {
+		return err
+	}
+
+	err = runHarness()
+	if fullScenario() {
+		_ = writeBadgeSVG(err == nil)
+	}
+
+	return err
 }
 
 func gitHardwareConfig(repoRoot, path, operation string, args ...string) ([]byte, error) {
@@ -184,8 +223,6 @@ func cleanupGeneratedHardwareConfigs() {
 }
 
 func run() error {
-	testStart = time.Now()
-
 	cacheServer, err := startNixCacheServer()
 	if err != nil {
 		return err
@@ -223,16 +260,7 @@ func run() error {
 		defer cleanupGeneratedHardwareConfigs()
 	}
 
-	err = runDeployPhases(res)
-	if err != nil {
-		return err
-	}
-
-	printFinalf("All tests passed!")
-
-	_ = writeBadgeSVG(true)
-
-	return nil
+	return runDeployPhases(res)
 }
 
 func runDeployPhases(res *testResources) error {
@@ -589,8 +617,8 @@ func buildNixArtifacts(res *testResources) error {
 	parGroup.Go("Build NixOS installer ISO", storePath(&res.installerISOPath, buildInstallerISO))
 	scheduleClosureBuild(parGroup, "Pre-build test-vm closure", "test-vm",
 		"nixosConfigurations.test-vm.config.system.build.toplevel")
-	// test-vm-kexec is intentionally NOT pre-built: it imports the hardware
-	// config generated during Bootstrap, which does not exist yet.
+	// The local kexec fixture prebuilds after Bootstrap generates the hardware
+	// config it imports. That file does not exist yet.
 
 	if testScopeFlag.local() {
 		// The nix-install scenario is local-only; this output is the binary itself.

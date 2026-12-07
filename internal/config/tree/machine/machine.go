@@ -33,7 +33,7 @@ type Machine struct {
 	Secrets []attributes.TransferSource `json:"secrets,omitempty"`
 
 	SudoProgram       attributes.SudoProgram `json:"sudo_program,omitempty"`
-	RsyncDefaultFlags []string               `json:"rsync_default_flags,omitempty"`
+	RsyncDefaultFlags []string               `json:"rsync_default_flags,omitzero"`
 	RsyncCommand      []string               `json:"rsync_command,omitempty"`
 	AutoRollback      bool                   `json:"auto_rollback,omitempty"`
 

@@ -1,10 +1,47 @@
 package nix
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestNixConfigJSONPreservesEmptyBaseFlags(t *testing.T) {
+	t.Parallel()
+
+	const emptyFlags = `{
+	  "experimental_features": [],
+	  "build_default_flags": [],
+	  "copy_default_flags": [],
+	  "nixos_install_default_flags": [],
+	  "profile_add_default_flags": [],
+	  "nix_env_list_generations_default_flags": [],
+	  "nix_env_set_default_flags": []
+	}`
+
+	for _, tt := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "explicit empty stays empty", input: emptyFlags, want: emptyFlags},
+		{name: "absent stays absent", input: `{}`, want: `{}`},
+		{name: "null flags and empty wrappers omitted", input: `{"build_default_flags":null,"build_command":[]}`, want: `{}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var cfg NixConfig
+
+			require.NoError(t, json.Unmarshal([]byte(tt.input), &cfg))
+			output, err := json.Marshal(cfg)
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.want, string(output))
+		})
+	}
+}
 
 func TestCommandEnvOverlaysInstallableEnv(t *testing.T) {
 	t.Parallel()

@@ -27,7 +27,7 @@ func (f *Flake) Init(name string, parent *attributes.Attributes) {
 	f.Logs = logs.New()
 }
 
-// ResolvedURL makes an empty or dash-prefixed reference a local path.
+// ResolvedURL handles the default and dash-prefixed path without changing Nix's reference syntax.
 func (f *Flake) ResolvedURL() string {
 	switch {
 	case f.URL == "":
@@ -35,9 +35,9 @@ func (f *Flake) ResolvedURL() string {
 	case strings.HasPrefix(f.URL, "-"):
 		// A dash-prefixed local path must stay an operand in build commands.
 		return "./" + f.URL
-	default:
-		return f.URL
 	}
+
+	return f.URL
 }
 
 // AllInstallables visits installable entries with their group keys in topology order.

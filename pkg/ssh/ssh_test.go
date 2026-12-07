@@ -241,6 +241,57 @@ func TestInitSharesTheSelectedSSHConfig(t *testing.T) {
 	}
 }
 
+func TestInitExpandsHostNameTokenFromSelectedConfig(t *testing.T) {
+	t.Parallel()
+
+	config := filepath.Join(t.TempDir(), "ssh-config")
+	writeSSHConfigFixture(t, config, "Host app\n HostName %h.example.test\n User deploy\n Port 2222\n")
+
+	client := SSHClient{}
+	require.NoError(t, client.Init("app", "local-test", nixver.Info{}, "-F "+shellquote.Quote(config)))
+	assertSSHClientParams(t, client, "app.example.test", "deploy", 2222)
+	assert.Equal(t, "app", client.SSHTarget())
+	assert.Equal(t, "ssh-ng://app", client.NixStoreURL())
+}
+
+func TestInitDoesNotInvokeSSHConfigHooks(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "ssh-config")
+	probe := filepath.Join(dir, "ssh-invoked")
+	hook := filepath.Join(dir, "hook-invoked")
+
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	//nolint:gosec // The stub must be executable to detect accidental SSH calls.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\n: > '"+probe+"'\n"), 0o700))
+	writeSSHConfigFixture(t, config, "Host app\n HostName %h.example.test\n User deploy\n Port 2222\n"+
+		"Match exec \"touch '"+hook+"'\"\n Port 1234\n")
+
+	client := SSHClient{}
+	require.NoError(t, client.Init("app", "local-test", nixver.Info{}, "-F "+shellquote.Quote(config)))
+	assert.NoFileExists(t, probe)
+	assert.NoFileExists(t, hook)
+}
+
+func TestInitRejectsEndpointOverridesFromMachineFlags(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"-vp2222"},
+		{"-l", "redacted-user"},
+		{"-o", "HostName=redacted-host.test"},
+		{"-oPORT 2222"},
+		{"-o", `"User" redacted-user`},
+		{"-Fnone", "-oHostName=redacted-host.test"},
+	} {
+		client := SSHClient{Hostname: "app.example.test", ExtraFlags: args}
+
+		err := client.Init("app", "local-test", nixver.Info{}, "")
+		if assert.ErrorContains(t, err, "ssh.extra_flags cannot set HostName, User or Port") {
+			assert.NotContains(t, err.Error(), "redacted-")
+		}
+	}
+}
+
 func writeSSHConfigFixture(t *testing.T, path, config string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
@@ -374,6 +425,14 @@ func TestSSHConfig_RetrieveFullParamsFromSSHConfig_MissingHostname(t *testing.T)
 	client, err := retrieveTestSSHConfigParams(t, "User deploy", "Port 2222")
 	require.NoError(t, err)
 	assertSSHClientParams(t, client, "my-server", "deploy", 2222)
+}
+
+func TestSSHConfig_RetrieveFullParamsFromSSHConfig_EscapedHostName(t *testing.T) {
+	t.Parallel()
+
+	client, err := retrieveTestSSHConfigParams(t, "HostName %%h.%h.test")
+	require.NoError(t, err)
+	assert.Equal(t, "%h.my-server.test", client.Hostname)
 }
 
 func TestSSHConfig_RetrieveFullParamsFromSSHConfig_NilReceiver(t *testing.T) {

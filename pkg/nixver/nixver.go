@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -26,6 +27,8 @@ type Info struct {
 	major  int    `json:"-"`
 	minor  int    `json:"-"`
 	patch  int    `json:"-"`
+
+	executable string `json:"-"` // absolute, symlink-resolved path passed to --version
 }
 
 // GetFlavor returns the detected nix flavor, defaulting to FlavorNix when
@@ -44,15 +47,39 @@ func (i *Info) GetRaw() string {
 
 // Detect runs "nix --version" and returns the parsed implementation info.
 func Detect() (*Info, error) {
+	path, err := exec.LookPath("nix")
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to find nix")
+	}
+
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to resolve nix executable")
+	}
+
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to resolve absolute nix executable")
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "nix", "--version").Output()
+	out, err := exec.CommandContext(ctx, path, "--version").Output() // #nosec G204 -- resolved the original PATH lookup above
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to detect nix version")
 	}
 
-	return ParseNixVersion(string(out)), nil // Parsing errors are not threated as real error, since we can run without Nix flavor detection too
+	info := ParseNixVersion(string(out))
+	info.executable = path
+
+	return info, nil
+}
+
+// Executable returns the absolute path used for detection, or empty if Info
+// was not obtained by Detect.
+func (i *Info) Executable() string {
+	return i.executable
 }
 
 // Version returns the semver string, e.g. "2.94.0".

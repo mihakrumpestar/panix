@@ -218,19 +218,40 @@ const allOptions = `Showing all ${options.length} ${options.length === 1 ? 'opti
 			clear.hidden = input.value === '';
 		};
 
+		const linkedOption = (url: URL) => {
+			try {
+				const row = document.getElementById(decodeURIComponent(url.hash.slice(1)));
+				return row?.matches('[data-option]') && index.contains(row) ? row : null;
+			} catch {
+				// An invalid percent escape is not an option link.
+				return null;
+			}
+		};
+
 		const update = () => {
 			const query = input.value.trim();
 			render(query);
 			const url = new URL(location.href);
 			if (query) url.searchParams.set('query', query);
 			else url.searchParams.delete('query');
-			if (index.querySelector('[data-option][hidden]:target')) url.hash = '';
+			if (linkedOption(url)?.hidden) url.hash = '';
 			if (url.href !== location.href) history.replaceState(history.state, '', url);
 		};
 
 		const restore = () => {
-			input.value = new URL(location.href).searchParams.get('query') ?? '';
+			const url = new URL(location.href);
+			input.value = url.searchParams.get('query') ?? '';
 			render(input.value.trim());
+
+			// A direct link to an option takes precedence over a stale filter.
+			const target = linkedOption(url);
+			if (target?.hidden) {
+				input.value = '';
+				render('');
+				url.searchParams.delete('query');
+				history.replaceState(history.state, '', url);
+				target.scrollIntoView();
+			}
 		};
 
 		input.addEventListener('input', update);

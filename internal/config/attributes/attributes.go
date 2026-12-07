@@ -78,8 +78,8 @@ type Bootstrap struct {
 
 type NixConfig struct {
 	URL              string   `json:"url,omitempty"`
-	Args             []string `json:"args,omitempty"`
-	CurlDefaultFlags []string `json:"curl_default_flags,omitempty"`
+	Args             []string `json:"args,omitzero"`
+	CurlDefaultFlags []string `json:"curl_default_flags,omitzero"`
 	CurlCommand      []string `json:"curl_command,omitempty"`
 }
 
@@ -98,7 +98,7 @@ type KexecConfig struct {
 	Image            KexecImage   `json:"image,omitempty"`
 	ExtraFlags       []string     `json:"extra_flags,omitempty"`
 	SSHPort          KexecSSHPort `json:"ssh_port,omitempty"`
-	CurlDefaultFlags []string     `json:"curl_default_flags,omitempty"`
+	CurlDefaultFlags []string     `json:"curl_default_flags,omitzero"`
 	CurlCommand      []string     `json:"curl_command,omitempty"`
 	TarCommand       []string     `json:"tar_command,omitempty"`
 }
@@ -114,7 +114,7 @@ type HardwareConfig struct {
 // replacement tool and its arguments are configured in one place.
 type Generator struct {
 	Command []string `json:"command,omitempty"`
-	Args    []string `json:"args,omitempty"`
+	Args    []string `json:"args,omitzero"`
 }
 
 // HookCommand is one hook entry, shared by bootstrap and activation hooks: a

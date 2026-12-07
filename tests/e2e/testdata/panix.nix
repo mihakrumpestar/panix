@@ -122,15 +122,28 @@ in
           };
         };
 
-        test-vm-kexec = mkInstallable {
-          kexec-vm = mkInstallerMachine sshMachines.kexec-vm {
-            # The target flake imports this file from its own source tree;
-            # generate it after kexec and before the disko build.
-            hardwareConfigPath = inputs.kexecHardwareConfigPath;
-            kexec = true;
-            hooks = [ "touch /tmp/e2e-hook-ran" ];
+        test-vm-kexec =
+          let
+            installable = mkInstallable {
+              kexec-vm = mkInstallerMachine sshMachines.kexec-vm {
+                # The target flake imports this file from its own source tree;
+                # generate it after kexec and before the disko build.
+                hardwareConfigPath = inputs.kexecHardwareConfigPath;
+                kexec = true;
+                hooks = [ "touch /tmp/e2e-hook-ran" ];
+              };
+            };
+          in
+          installable
+          // lib.optionalAttrs isBootstrap {
+            nix = installable.nix // {
+              build_command = [
+                "sh"
+                "${inputs.e2eDir}/testdata/prebuild-kexec.sh"
+                "${cacheDir}/test-vm-kexec-prebuilt"
+              ];
+            };
           };
-        };
       }
       // lib.optionalAttrs (inScope "remote") {
         test-vm-remote =

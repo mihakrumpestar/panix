@@ -2,11 +2,41 @@ package nixver
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDetectPinsResolvedExecutable(t *testing.T) {
+	actualDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	actual := filepath.Join(actualDir, "nix")
+	writeNixVersionFixture(t, actual)
+
+	aliasDir := t.TempDir()
+	alias := filepath.Join(aliasDir, "nix")
+	require.NoError(t, os.Symlink(actual, alias))
+	t.Setenv("PATH", aliasDir)
+
+	info, err := Detect()
+	require.NoError(t, err)
+	assert.FileExists(t, actual+".version")
+	assert.NoFileExists(t, alias+".version")
+	assert.Equal(t, actual, info.Executable())
+}
+
+func writeNixVersionFixture(t *testing.T, path string) {
+	t.Helper()
+
+	const script = "#!/bin/sh\n: > \"$0.version\"\nprintf '%s\\n' 'nix (Nix) 2.34.0'\n"
+
+	//nolint:gosec // Detect must be able to execute this test Nix from PATH.
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
+}
 
 func TestParseNixVersion_Nix(t *testing.T) {
 	t.Parallel()

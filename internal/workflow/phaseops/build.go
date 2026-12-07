@@ -47,17 +47,14 @@ func BuildInstallable(
 	}
 
 	var built installable.MetaBuild
+
 	if buildSSH != nil {
-		built.StoreURL, built.SSHConfigFile = buildSSH.NixStoreURL(), buildSSH.ConfigFile()
+		built.StoreURL = buildSSH.NixStoreURL()
 	}
 
 	args := nixBuildCommand(out, installables, outLink, built.StoreURL)
-	if built.StoreURL != "" && nixconfig.IsStockNixBuildCommand(out.Nix.BuildCommand) && hasConflictingBuildStore(args, built.StoreURL) {
-		return installable.MetaBuild{}, errors.Errorf("%s: build_on %q requires --store %q; remove conflicting store flags",
-			out.Xpath, out.BuildOn, built.StoreURL)
-	}
 
-	env, err := nixBuildEnv(out, buildSSH)
+	env, err := prepareNixBuildEnv(out, buildSSH, args, &built)
 	if err != nil {
 		return installable.MetaBuild{}, err
 	}
@@ -93,6 +90,43 @@ func BuildInstallable(
 		Msgf("Built %s/%s -> %s", fleetLeaf.Flake.Name, out.Name, built.Closure)
 
 	return built, nil
+}
+
+// prepareNixBuildEnv validates the stock route and records its transport policy
+// before applying Panix's build-only cache override.
+func prepareNixBuildEnv(out *installable.Installable, buildSSH *ssh.SSHClient, args []string, built *installable.MetaBuild) (nixPhaseEnv, error) {
+	managedStock := buildSSH != nil && nixconfig.IsStockNixBuildCommand(out.Nix.BuildCommand)
+	if managedStock && hasConflictingBuildStore(args, built.StoreURL) {
+		return nixPhaseEnv{}, errors.Errorf("%s: build_on %q requires --store %q; remove conflicting store flags",
+			out.Xpath, out.BuildOn, built.StoreURL)
+	}
+
+	env, err := nixSSHPhaseEnv(out.Nix.GetBuildEnv(), buildSSH)
+	if err != nil {
+		return nixPhaseEnv{}, errors.Wrapf(err, "%s: build environment", out.Xpath)
+	}
+
+	built.SSHPolicy = env.sshPolicy
+
+	if managedStock {
+		err = env.pinManagedNix(args, buildSSH)
+		if err != nil {
+			return nixPhaseEnv{}, errors.Wrapf(err, "%s: build environment", out.Xpath)
+		}
+	}
+
+	cacheEnv, err := nixBuildCacheEnv(out)
+	if err != nil {
+		return nixPhaseEnv{}, err
+	}
+
+	if managedStock {
+		env.private = append(env.private, cacheEnv)
+	} else {
+		env.args = append(env.args, cacheEnv)
+	}
+
+	return env, nil
 }
 
 // remoteBuilderSSH returns the named builder's active connection, which can
@@ -190,27 +224,20 @@ func combineBuildFlags(cfg *nix.NixConfig, outLink string) []string {
 	return append(filtered, "--out-link", outLink)
 }
 
-func nixBuildEnv(installable *installable.Installable, buildSSH *ssh.SSHClient) (nixPhaseEnv, error) {
-	env, err := nixSSHPhaseEnv(installable.Nix.GetBuildEnv(), buildSSH)
-	if err != nil {
-		return nixPhaseEnv{}, errors.Wrapf(err, "%s: build environment", installable.Xpath)
-	}
-
+func nixBuildCacheEnv(installable *installable.Installable) (string, error) {
 	// Isolate each installable's eval cache to avoid SQLite busy warnings
 	// during parallel builds, even if the installable sets XDG_CACHE_HOME.
 	userCacheDir, err := os.UserCacheDir()
 	if err != nil {
-		return nixPhaseEnv{}, errors.Wrap(err, "failed to get user cache dir")
+		return "", errors.Wrap(err, "failed to get user cache dir")
 	}
 
 	evalCacheDir := filepath.Join(userCacheDir, "panix", installable.Xpath.String())
 
 	err = os.MkdirAll(evalCacheDir, filepermissions.DefaultDirPermissions)
 	if err != nil {
-		return nixPhaseEnv{}, errors.Wrap(err, "failed to create eval cache dir")
+		return "", errors.Wrap(err, "failed to create eval cache dir")
 	}
 
-	env.args = append(env.args, "XDG_CACHE_HOME="+evalCacheDir)
-
-	return env, nil
+	return "XDG_CACHE_HOME=" + evalCacheDir, nil
 }

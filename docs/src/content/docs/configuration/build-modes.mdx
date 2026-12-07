@@ -15,7 +15,7 @@ Builds run on the machine executing Panix:
 nix build --no-link --print-out-paths --keep-going <flake-url>#<installable>
 ```
 
-Panix also passes the experimental features flags and any configured [Nix command flags](/configuration/nix-flags/); the same applies to the remote command below. Built-in `nix copy` skips targets that share the build store. A local target using another store, such as an installer's future root, still needs a copy. Without `build_on`, keep the same default Nix store for build and copy: if you set a different `NIX_REMOTE` or `store` for the two phases, copy may not find the closure.
+Panix also passes the experimental features flags and any configured [Nix command flags](/configuration/nix-flags/); the same applies to the remote command below. The Transfer phase skips local targets. It copies to the future `/mnt` store when the target is a remote NixOS installer. Without `build_on`, keep the same default Nix store for build and copy: if you set a different `NIX_REMOTE` or `store` for the two phases, copy may not find the closure.
 
 ## Remote Mode
 
@@ -30,11 +30,11 @@ Use remote mode when:
 - The target machine has more resources (CPU/RAM) than the machine running Panix
 - The machine running Panix and the targets are not the same architecture
 
-:::note
-The built-in copy uses the store recorded at build time. If the destination is that same store, as with a provisioned builder, Panix skips the redundant copy. A `nix.copy_command` replacement is responsible for handling both stores.
-:::
+The built-in copy uses the source store recorded at build time. Even when the source and destination URLs look identical, Panix asks Nix to check the destination instead of assuming it already has the closure.
 
-For copies between remote stores, Nix uses one `NIX_SSHOPTS` value at both ends. The built-in copy requires both stores to use the same SSH config file; put host-specific settings in separate `Host` entries. The destination's command-line SSH options still apply to the source, including host-key settings. Panix does not verify separate trust policies for the two endpoints.
+Nix uses one `NIX_SSHOPTS` value at both ends of a copy. For a built-in copy between remote stores, the SSH options, selected config file, `HOME`, and `SSH_AUTH_SOCK` must match what Panix supplied to the build. Give different endpoints distinct aliases, and put host-specific settings such as jump hosts and host-key aliases in separate `Host` entries in one shared config. Keep the SSH config, connection helpers, and agent state unchanged between build and copy.
+
+A build wrapper such as `nom build` can use the built-in copy if it honors the store and SSH settings Panix supplies. If it uses a different route, or if the endpoints require different global SSH options such as separate temporary `known_hosts` files, use a custom `nix.copy_command` that selects the correct stores and verifies each endpoint.
 
 :::caution
 Prefer an already provisioned builder or bootstrap it in a separate run. Peers can reach partitioning or Build before the builder is ready. A NixOS builder can also reboot out of its temporary installer before peers finish copying from that store. See the [Bootstrap guide](/guides/bootstrap/).

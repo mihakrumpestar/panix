@@ -9,14 +9,15 @@ type NixConfig struct {
 	// Default flags replace the built-in base flags for each command when set.
 	// The lists carrying a value panix computes at run time (copy, nixos-install,
 	// profile add, both nix-env lists) may reference it as $PANIX_* (see
-	// runtimevars); the other lists are passed through verbatim.
-	ExperimentalFeatures              []string `json:"experimental_features,omitempty"`
-	BuildDefaultFlags                 []string `json:"build_default_flags,omitempty"`
-	CopyDefaultFlags                  []string `json:"copy_default_flags,omitempty"`
-	NixosInstallDefaultFlags          []string `json:"nixos_install_default_flags,omitempty"`
-	ProfileAddDefaultFlags            []string `json:"profile_add_default_flags,omitempty"`
-	NixEnvListGenerationsDefaultFlags []string `json:"nix_env_list_generations_default_flags,omitempty"`
-	NixEnvSetDefaultFlags             []string `json:"nix_env_set_default_flags,omitempty"`
+	// runtimevars); the other lists are passed through verbatim. Keep explicit
+	// empty lists in resolved JSON, omitting only nil.
+	ExperimentalFeatures              []string `json:"experimental_features,omitzero"`
+	BuildDefaultFlags                 []string `json:"build_default_flags,omitzero"`
+	CopyDefaultFlags                  []string `json:"copy_default_flags,omitzero"`
+	NixosInstallDefaultFlags          []string `json:"nixos_install_default_flags,omitzero"`
+	ProfileAddDefaultFlags            []string `json:"profile_add_default_flags,omitzero"`
+	NixEnvListGenerationsDefaultFlags []string `json:"nix_env_list_generations_default_flags,omitzero"`
+	NixEnvSetDefaultFlags             []string `json:"nix_env_set_default_flags,omitzero"`
 
 	// Command prefixes replace the executable and nix subcommand a step runs, so
 	// it can be delegated (e.g. 'nom build'); panix appends its flags after them.

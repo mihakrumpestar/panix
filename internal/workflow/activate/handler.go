@@ -16,6 +16,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/runtimevars"
+	"github.com/mihakrumpestar/panix/internal/workflow/phasehandler"
 	"github.com/mihakrumpestar/panix/internal/workflow/phaseops"
 	"github.com/mihakrumpestar/panix/nix/config"
 	"github.com/mihakrumpestar/panix/pkg/argv"
@@ -247,19 +248,29 @@ func executeBootstrap(exc *executioner.Executioner, machine *machine.Machine, ni
 		return errors.Wrap(err, "post bootstrap install hooks failed")
 	}
 
-	if !machine.Bootstrap.DisableAutomaticReboot {
-		err = verifyInstalledSystem(exc, machine, installedSystemProfile, systemClosure)
-		if err != nil {
-			return err
-		}
-
-		err = performReboot(exc, machine)
-		if err != nil {
-			return err
-		}
+	if machine.Bootstrap.DisableAutomaticReboot {
+		return runProvisionedHooks(exc, machine)
 	}
 
-	err = exc.ExecuteHooks(machine.Bootstrap.PostBootstrapProvisionedHooks, "post bootstrap provisioned hook", nil)
+	err = verifyInstalledSystem(exc, machine, installedSystemProfile, systemClosure)
+	if err != nil {
+		return err
+	}
+
+	// A failed reboot command or SSH wait does not prove that the target is
+	// still the installer. Once reboot is attempted, never reinstall on retry.
+	err = performReboot(exc, machine)
+	if err == nil {
+		err = runProvisionedHooks(exc, machine)
+	}
+
+	err = errors.Wrap(err, "automatic reboot was attempted; refusing to repeat NixOS installation")
+
+	return phasehandler.NoRetry(err) //nolint:wrapcheck // cause is wrapped above
+}
+
+func runProvisionedHooks(exc *executioner.Executioner, machine *machine.Machine) error {
+	err := exc.ExecuteHooks(machine.Bootstrap.PostBootstrapProvisionedHooks, "post bootstrap provisioned hook", nil)
 
 	return errors.Wrap(err, "post bootstrap provisioned hooks failed")
 }

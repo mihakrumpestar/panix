@@ -19,7 +19,7 @@ import (
 func (w *Workflow) runPhaseWithRetry(phaseI phase.Phase, fleetLeaf *fleet.FleetLeaf, entityLogs *logs.Logs, entityXpath xpath.Xpath) error {
 	for {
 		err := w.runPhase(phaseI, fleetLeaf, entityLogs, entityXpath)
-		if err == nil || w.conf.Flags.RequireAllSuccess || w.conf.Flags.ExitOnComplete {
+		if err == nil || w.conf.Flags.RequireAllSuccess || w.conf.Flags.ExitOnComplete || phasehandler.IsNonRetryable(err) {
 			return err
 		}
 

@@ -112,6 +112,9 @@ tasks:
         --test=local|remote|both    Test scope (default: both)
         --phase=all|bootstrap|deploy  Deploy phase (default: all)
         --deploy-type=all|nixos|home|packages|maidConfigurations|systemConfigs  Which types to deploy (default: all)
+      NixOS cases need bootstrap. Deploy-only runs require a specific non-NixOS output type and a scope that includes local.
+      Bootstrap-only accepts all or nixos. Remote-only cannot select a non-NixOS output type.
+      Only the full default matrix updates the E2E badge.
       Examples:
         task go:test:e2e -- --test=local
         task go:test:e2e -- --phase=deploy --deploy-type=home
@@ -121,13 +124,13 @@ tasks:
 
   go:test:e2e:build:
     desc: |
-      Build all e2e Nix artifacts (installer ISO, kexec installer,
-      nix-installer, cloud-init seeds, NixOS closures).
+      Build e2e Nix artifacts that don't need a running guest.
+      The local kexec closure is prebuilt during bootstrap, after hardware generation.
     cmds:
       - |
         set -euo pipefail
         FLAKE="path:./tests/e2e/testflakes"
-        echo "Building all e2e test Nix artifacts..."
+        echo "Building VM-independent e2e test Nix artifacts..."
         nix build --no-link --print-out-paths \
           "$FLAKE#installer-iso" \
           "$FLAKE#kexec-installer" \
@@ -148,7 +151,7 @@ tasks:
           "$FLAKE#maidConfigurations.test-maid" \
           "$FLAKE#systemConfigs.test-system-manager" \
           "$FLAKE#systemConfigs.test-system-manager-nixinstall"
-        echo "All e2e test artifacts built."
+        echo "VM-independent e2e test Nix artifacts built."
 
   # Nix
 

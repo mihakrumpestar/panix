@@ -1,5 +1,13 @@
 package installable
 
+import (
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/pkg/errors"
+)
+
 // FlakeOutputType is the top-level flake output attribute name
 // (e.g. "nixosConfigurations", "homeConfigurations", "packages").
 // See: https://manual.determinate.systems/protocols/flake-schemas.html
@@ -44,14 +52,53 @@ const NixOSDiskoScriptPath = "config.system.build.diskoScript"
 //
 // An explicit output_type_attr takes precedence over omit_type_from_attr_path.
 func ResolveFlakeAttrBase(outputType FlakeOutputType, attrName AttributeName, preset Preset) string {
+	key := flakeAttrKey(attrName.String())
+
 	switch {
 	case preset.OutputTypeAttr != "":
-		return preset.OutputTypeAttr + "." + attrName.String()
+		return preset.OutputTypeAttr + "." + key
 	case preset.OmitTypeFromAttrPath:
-		return attrName.String()
+		return key
 	default:
-		return outputType.String() + "." + attrName.String()
+		return flakeAttrKey(outputType.String()) + "." + key
 	}
+}
+
+var simpleFlakeKey = regexp.MustCompile(`^[A-Za-z0-9_'-]+$`)
+
+func flakeAttrKey(key string) string {
+	if simpleFlakeKey.MatchString(key) {
+		return key
+	}
+
+	// The CLI URI-decodes the fragment before splitting the attrpath. Quotes
+	// delimit a literal segment; percent encoding protects the fragment itself.
+	return `"` + url.PathEscape(key) + `"`
+}
+
+// ValidateFlakeAttrKeys rejects literal keys the CLI selection syntax cannot
+// reliably express. Explicit output_type_attr and build_path are CLI attrpaths,
+// not literal keys, and are passed through as specified.
+func ValidateFlakeAttrKeys(outputType FlakeOutputType, attrName AttributeName, preset Preset) error {
+	err := validateFlakeAttrKey("output key", attrName.String())
+	if err != nil {
+		return err
+	}
+
+	if preset.OutputTypeAttr == "" && !preset.OmitTypeFromAttrPath {
+		return validateFlakeAttrKey("output type key", outputType.String())
+	}
+
+	return nil
+}
+
+func validateFlakeAttrKey(kind, key string) error {
+	if key == "" || strings.ContainsAny(key, "\"\x00") {
+		return errors.Errorf("%s %q cannot be represented as a literal Nix CLI attribute "+
+			"(empty keys, double quotes and NUL are unsupported)", kind, key)
+	}
+
+	return nil
 }
 
 // ResolveFlakeInstallable constructs the full nix installable attrpath from

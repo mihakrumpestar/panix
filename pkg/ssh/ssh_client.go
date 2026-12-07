@@ -85,6 +85,12 @@ func (sC SSHClient) ConfigFile() string {
 	return sC.configFile
 }
 
+// NixExecutable is the startup client this connection's store URL and SSH
+// options were rendered for.
+func (sC SSHClient) NixExecutable() string {
+	return sC.nixInfo.Executable()
+}
+
 func (sC SSHClient) IsInitialized() bool {
 	return sC.Hostname != ""
 }
@@ -206,6 +212,10 @@ func (sC *SSHClient) selectConfigFile(nixSSHOpts string) error {
 	machineOptions, err := scanSSHArgs(sC.ExtraFlags)
 	if err != nil {
 		return errors.Wrap(err, "invalid ssh.extra_flags")
+	}
+
+	if machineOptions.overridesEndpoint {
+		return errors.New("ssh.extra_flags cannot set HostName, User or Port; use SSH config or ssh connection fields")
 	}
 
 	if machineOptions.configFile != "" {

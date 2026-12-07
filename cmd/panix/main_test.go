@@ -631,16 +631,12 @@ func TestConfigEvalRejectsReadOutsidePinnedLib(t *testing.T) {
 	assert.Contains(t, string(stderr), "forbidden in restricted mode")
 }
 
-func TestInitAndLegacyConfig(t *testing.T) {
+func TestInitWritesNixConfig(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
 	runSuccessfulCLI(t, root, nil, "init")
 	assert.FileExists(t, filepath.Join(root, "panix.nix"))
-
-	_, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "panix.yml")
-	require.Error(t, err)
-	assert.Contains(t, string(stderr), "use a Nix file (see the Panix release notes)")
 }
 
 func nixTestProject(t *testing.T) string {

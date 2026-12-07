@@ -114,11 +114,11 @@ If more than one place selects a file, the first match wins:
 2. `nix.env.NIX_SSHOPTS` on the installable.
 3. `NIX_SSHOPTS` in the shell environment.
 
-Put `HostName`, `User`, and `Port` in the selected file, not in `NIX_SSHOPTS`. Other `NIX_SSHOPTS` flags go to Nix, not to Panix's direct SSH or rsync.
+Put `HostName`, `User`, and `Port` in the selected file or use Panix's explicit `ssh` fields. Don't override the endpoint in `NIX_SSHOPTS` or `ssh.extra_flags`. Other `NIX_SSHOPTS` flags go to Nix, not to Panix's direct SSH or rsync.
 
 The commands above assume a path without spaces. Lix and upstream Nix before 2.26 split `NIX_SSHOPTS` on whitespace. With newer upstream Nix, quote paths containing spaces inside the value.
 
-`panix config eval` reads basic alias settings without running `ssh -G` or `Match exec`. OpenSSH evaluates the full config when it connects.
+`panix config eval` reads basic alias settings, including `HostName %h`, without running `ssh -G` or `Match exec`. OpenSSH evaluates the full config when it connects.
 
 ## Local Machine Detection
 

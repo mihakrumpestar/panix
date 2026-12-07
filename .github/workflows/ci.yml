@@ -127,3 +127,6 @@ jobs:
 
       # --profile ci: shared slim CI toolchain (see devenv.nix)
       - run: devenv --profile ci shell -- task nix:build
+
+      - name: Check packaged configuration evaluation
+        run: bash scripts/check-packaged-config.sh result

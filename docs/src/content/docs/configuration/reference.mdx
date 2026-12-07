@@ -49,7 +49,9 @@ This creates one machine named `web`. To give targets separate names or deploy t
 
 An explicit `machines` map must be nonempty. Don't combine the two forms for an output, even across imports. In shorthand, `disabled` still belongs to the installable.
 
-Set `url` and flake-level `disabled` alongside the flake's output types. `url` defaults to the current directory. For [custom output types](/configuration/output-types/#custom-output-types), define the preset under top-level `output_types` and select it with the type key, not a `preset` setting. The [configuration model](/concepts/configuration-model/) maps settings to each level.
+Set `url` and flake-level `disabled` alongside the flake's output types. `url` defaults to the current directory. For a relative directory, use an explicit path such as `"./infra"`. For [custom output types](/configuration/output-types/#custom-output-types), define the preset under top-level `output_types` and select it with the type key, not a `preset` setting. The [configuration model](/concepts/configuration-model/) maps settings to each level.
+
+A quoted output key like `systemConfigs."web.prod"` selects the literal key `web.prod`, not `systemConfigs.web.prod`. Empty keys and keys containing double quotes cannot be selected. Use an explicit `machines` map if the output name is not a suitable SSH alias.
 
 Output-type groups are absent unless declared. In a module that reads an optional group, use a fallback such as `config.fleet.my-infra.nixosConfigurations or { }`.
 

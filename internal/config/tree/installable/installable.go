@@ -28,10 +28,20 @@ type Installable struct {
 
 type MetaBuild struct {
 	Closure string `json:"closure,omitempty"`
-	// StoreURL is the build's remote store, or empty for a local build.
+	// StoreURL is the supplied remote build store, or empty for a local build.
 	StoreURL string `json:"-"`
-	// SSHConfigFile is the config selection when StoreURL was opened.
-	SSHConfigFile string `json:"-"`
+	// SSHPolicy records the policy supplied to the build command, not the
+	// behavior of a custom command that overrides it.
+	SSHPolicy *NixSSHPolicy `json:"-"`
+}
+
+// NixSSHPolicy captures the composed global options and selected connection
+// environment shared by the SSH stores in one stock copy.
+type NixSSHPolicy struct {
+	ConfigFile  string
+	Options     string // canonical encoded NIX_SSHOPTS, in argv order
+	Home        string
+	SSHAuthSock string
 }
 
 // ClosureRef returns the full flake installable for evaluating or building the closure.

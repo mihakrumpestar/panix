@@ -39,11 +39,9 @@ func CopyClosure(
 		return nil
 	}
 
-	// Nix applies NIX_SSHOPTS to both endpoints of a copy. Keep the target's
-	// options, including its host-key policy, even when --from is remote.
-	env, err := nixSSHPhaseEnv(fleetLeaf.Installable.Nix.GetCopyEnv(), &activeSSH)
+	env, err := prepareNixCopyEnv(fleetLeaf.Installable, activeSSH, args, built)
 	if err != nil {
-		return errors.Wrapf(err, "%s: copy environment", fleetLeaf.Installable.Xpath)
+		return err
 	}
 
 	err = exc.Exec("nix copy",
@@ -67,15 +65,58 @@ func CopyClosure(
 	return nil
 }
 
+func prepareNixCopyEnv(out *installable.Installable, activeSSH *ssh.SSHClient, args []string, built installable.MetaBuild) (nixPhaseEnv, error) {
+	env, err := nixSSHPhaseEnv(out.Nix.GetCopyEnv(), activeSSH)
+	if err != nil {
+		return nixPhaseEnv{}, errors.Wrapf(err, "%s: copy environment", out.Xpath)
+	}
+
+	if !nixconfig.IsStockNixCopyCommand(out.Nix.CopyCommand) {
+		return env, nil
+	}
+
+	if built.StoreURL != "" {
+		err = checkSharedSSHPolicy(built.SSHPolicy, env.sshPolicy)
+		if err != nil {
+			return nixPhaseEnv{}, errors.Wrapf(err, "%s: built-in remote-to-remote copy", out.Xpath)
+		}
+	}
+
+	err = env.pinManagedNix(args, activeSSH)
+	if err != nil {
+		return nixPhaseEnv{}, errors.Wrapf(err, "%s: copy environment", out.Xpath)
+	}
+
+	return env, nil
+}
+
+// Nix applies the same global options and environment to both stores. Reusing
+// the destination's policy for an incompatible source could reach a different
+// machine or connect with different trust settings.
+func checkSharedSSHPolicy(source, dest *installable.NixSSHPolicy) error {
+	switch {
+	case source == nil:
+		return errors.New("remote build result has no recorded SSH policy; rerun the build phase or use a custom nix.copy_command")
+	case source.ConfigFile != dest.ConfigFile:
+		return errors.New("build and copy use different SSH config files; use one config with separate Host entries or a custom nix.copy_command")
+	case source.Options != dest.Options:
+		return errors.New("build and copy use different global SSH options; use matching options and separate Host entries or a custom nix.copy_command")
+	case source.Home != dest.Home || source.SSHAuthSock != dest.SSHAuthSock:
+		return errors.New("build and copy use a different transport environment (HOME or SSH_AUTH_SOCK); match them or use a custom nix.copy_command")
+	default:
+		return nil
+	}
+}
+
 // planClosureCopy uses the recorded source and one snapshot of the target's
 // active connection. A nil command with no error means the copy is redundant.
 func planClosureCopy(
 	fleetLeaf *fleet.FleetLeaf,
 	built installable.MetaBuild,
 	transferClosure bool,
-) (ssh.SSHClient, []string, error) {
+) (*ssh.SSHClient, []string, error) {
 	if built.Closure == "" {
-		return ssh.SSHClient{}, nil, errors.New("copy requires a built closure")
+		return nil, nil, errors.New("copy requires a built closure")
 	}
 
 	machineI := fleetLeaf.Machine
@@ -84,53 +125,37 @@ func planClosureCopy(
 
 	if activeSSH.IsLocal() {
 		if out.BuildOn != "" || built.StoreURL != "" {
-			return ssh.SSHClient{}, nil, errors.Errorf(
+			return nil, nil, errors.Errorf(
 				"%s: cannot copy a remote build to peer %q with an active local SSH connection; "+
 					"omit build_on or split local and remote targets into separate installables",
 				out.Xpath, machineI.Name,
 			)
 		}
 
-		return activeSSH, nil, nil
+		return nil, nil, nil
 	}
 
-	toURL, err := nixCopyDestination(activeSSH, machineI, out, built, transferClosure)
-	if err != nil {
-		return ssh.SSHClient{}, nil, err
-	}
-
-	args, err := nixCopyArgs(out, built, toURL)
-	if err != nil {
-		return ssh.SSHClient{}, nil, err
-	}
-
-	return activeSSH, args, nil
-}
-
-func nixCopyDestination(activeSSH ssh.SSHClient, machineI *machine.Machine, out *installable.Installable,
-	built installable.MetaBuild, transferClosure bool,
-) (string, error) {
 	if out.BuildOn != "" && built.StoreURL == "" {
-		return "", errors.Errorf("%s: build_on %q is missing its build result's source store; rerun the build phase",
+		return nil, nil, errors.Errorf("%s: build_on %q is missing its build result's source store; rerun the build phase",
 			out.Xpath, out.BuildOn)
 	}
 
-	if nixconfig.IsStockNixCopyCommand(out.Nix.CopyCommand) && built.StoreURL != "" && built.SSHConfigFile != activeSSH.ConfigFile() {
-		return "", errors.Errorf(
-			"%s: both remote stores in nix copy must use the same SSH config file; put both hosts in one SSH config", out.Xpath)
-	}
+	toURL := nixCopyDestination(activeSSH, machineI, out, transferClosure)
+	args, err := nixCopyArgs(out, built, toURL)
 
-	var storeURLParams []string
+	return &activeSSH, args, err
+}
 
+func nixCopyDestination(activeSSH ssh.SSHClient, machineI *machine.Machine, out *installable.Installable, transferClosure bool) string {
 	// Only redirect to /mnt while NixOS-bootstrapping (the target is the
 	// installer and /mnt is the future root). All other bootstrap modes copy
 	// to the live system's /nix/store. Same predicate as the bootstrapping
 	// root transfers (Machine.MaybeBootstrappingPath).
 	if transferClosure && machineI.NixOSBootstrappingInProgress(out.Preset.BootstrapsNixOS()) {
-		storeURLParams = append(storeURLParams, "remote-store=local?root=/mnt")
+		return activeSSH.NixStoreURLWithParams("remote-store=local?root=/mnt")
 	}
 
-	return activeSSH.NixStoreURLWithParams(storeURLParams...), nil
+	return activeSSH.NixStoreURL()
 }
 
 func nixCopyArgs(out *installable.Installable, built installable.MetaBuild, toURL string) ([]string, error) {
@@ -165,11 +190,6 @@ func nixCopyArgs(out *installable.Installable, built installable.MetaBuild, toUR
 		return arg == "--from" || strings.HasPrefix(arg, "--from=")
 	}) {
 		return nil, errors.Errorf("built-in nix copy uses --from %q from the build result; remove configured --from flags", built.StoreURL)
-	}
-
-	// Only a validated stock route can be skipped.
-	if built.StoreURL == toURL {
-		return nil, nil
 	}
 
 	// Emit the checked route immediately after "nix copy" so neither option

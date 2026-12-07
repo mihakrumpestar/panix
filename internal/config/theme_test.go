@@ -257,7 +257,7 @@ func TestLoadConfigThemesConfineImportsToResolvedFileDirectory(t *testing.T) {
 func TestLoadConfigRejectsLegacyThemes(t *testing.T) {
 	requireNix(t)
 
-	for _, slot := range []string{"implicit local", "implicit global", "explicit yaml", "explicit yml"} {
+	for _, slot := range []string{"implicit local", "implicit global", "implicit yaml", "explicit yaml", "explicit yml"} {
 		t.Run(slot, func(t *testing.T) {
 			workDir, globalDir := isolateThemeLookup(t)
 
@@ -269,6 +269,8 @@ func TestLoadConfigRejectsLegacyThemes(t *testing.T) {
 			case "implicit global":
 				path = writeThemeFixture(t, globalDir, legacyThemesFileName, "themes: {}")
 				explicit = writeThemeFixture(t, workDir, "custom.nix", "{ themes.custom = {}; }")
+			case "implicit yaml":
+				path = writeThemeFixture(t, workDir, "panix-themes.yaml", "themes: {}")
 			case "explicit yaml":
 				explicit = "custom.yaml"
 				path = explicit
@@ -279,7 +281,8 @@ func TestLoadConfigRejectsLegacyThemes(t *testing.T) {
 
 			_, err := LoadConfig(themeConfigArgs(t, explicit), false)
 			require.ErrorContains(t, err, strconv.Quote(path))
-			require.ErrorContains(t, err, "use a Nix themes file such as "+theme.ThemesFileName+" (see the Panix release notes)")
+			require.ErrorContains(t, err, "use a Nix themes file such as "+theme.ThemesFileName)
+			require.ErrorContains(t, err, "see the Panix release notes")
 		})
 	}
 }

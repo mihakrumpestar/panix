@@ -11,11 +11,13 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/snapshot"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
+	"github.com/mihakrumpestar/panix/pkg/tui/style"
 	"github.com/mihakrumpestar/panix/pkg/tui/zeroterm"
-	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+const legacySnapshotName = "panix-snapshot-1786805167-1786805230-manual-x7k2m9.json"
 
 //nolint:paralleltest // Without the replay guard this starts the process-wide CPU profiler.
 func TestNewSnapshotDoesNotWriteRecordedProfile(t *testing.T) {
@@ -37,7 +39,7 @@ func TestNewSnapshotDoesNotWriteRecordedProfile(t *testing.T) {
 func TestQuitLegacySnapshot(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join("..", "..", "examples", "panix-snapshot-1786805167-1786805230-manual-x7k2m9.json")
+	path := filepath.Join("..", "..", "examples", legacySnapshotName)
 	themesFile := filepath.Join(t.TempDir(), "missing-themes.nix") // Avoid reading the host's themes.
 	conf, err := snapshot.Read(path, &themesFile)
 	require.NoError(t, err)
@@ -53,19 +55,76 @@ func TestQuitLegacySnapshot(t *testing.T) {
 
 //nolint:paralleltest // Isolates clipboard commands on PATH and captures the terminal fallback on stdout.
 func TestSnapshotReplayCopiesSelectedLog(t *testing.T) {
-	const text = "saved command output"
+	const buildOutput = "warning: Git tree '/home/deploy/src/infra' is dirty\n" +
+		"evaluation warning: the option `services.example.enable' defined in " +
+		"`/home/deploy/src/infra/hosts/workstation.nix' has been renamed to `services.example.enabled'.\n" +
+		"/nix/store/bh3m91dqz2390fwgmvda408f2dnl8p0s-nixos-system-workstation-26.11.20260802.6438090"
 
-	mdl := newTestModel(true)
-	require.Empty(t, mdl.Init(), "replay should not start a workflow")
+	tests := []struct {
+		name        string
+		showInspect bool
+		marker      string
+		want        string
+	}{
+		{name: "shared Build", marker: "warning: Git tree", want: buildOutput},
+		{name: "machine Inspect", showInspect: true, marker: "OK", want: "OK"},
+	}
 
-	path := xpath.New("snapshot", "command")
-	output := buffer.NewLinesBuf()
-	output.WriteString(text)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join("..", "..", "examples", legacySnapshotName)
+			themesFile := filepath.Join(t.TempDir(), "unused-themes.yml") // Select built-in themes only.
+			conf, err := snapshot.Read(path, &themesFile)
+			require.NoError(t, err)
+
+			scheme, ok := conf.ResolveTheme()
+			require.True(t, ok)
+
+			mdl := newModel(t.Context(), conf, scheme, true)
+			mdl.applyTheme()
+			require.Empty(t, mdl.Init(), "replay should not start a workflow")
+
+			_ = mdl.Update(zeroterm.WindowSizeMsg{Width: 140, Height: 100})
+			if tt.showInspect {
+				_ = mdl.Update(zeroterm.KeyPressMsg{Key: "h"})
+			}
+
+			clickReplayOutput(t, mdl, tt.marker)
+			written := copyReplayOutput(t, mdl)
+			want := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(tt.want)) + "\x07"
+			assert.Equal(t, want, written)
+
+			notification := mdl.footer.Notification().Render()
+			require.NotNil(t, notification)
+			assert.Contains(t, string(style.StripANSI([]byte(notification.String()))), "Copied to clipboard")
+			assert.Nil(t, mdl.workflow)
+		})
+	}
+}
+
+func clickReplayOutput(t *testing.T, mdl *model, marker string) {
+	t.Helper()
 
 	frame := buffer.NewLinesBufDiff()
-	frame.AppendFrom(mdl.viewports.RenderViewportVersioned(path, output, 1, 0))
-	_ = mdl.Update(zeroterm.MouseClickMsg{X: 1, Y: 1, Lines: frame})
-	require.Equal(t, path, mdl.viewports.GetActiveInnerViewportXpath())
+	defer frame.Release()
+
+	mdl.Render(frame, 1)
+
+	for row, raw := range frame.Lines() {
+		line := style.StripANSI(raw)
+		if before, _, ok := bytes.Cut(line, []byte(marker)); ok {
+			column := style.CellWidth(before)
+			_ = mdl.Update(zeroterm.MouseClickMsg{X: column, Y: row, Button: zeroterm.MouseLeft, Lines: frame})
+
+			return
+		}
+	}
+
+	t.Fatalf("recorded output %q not found in the replay frame", marker)
+}
+
+func copyReplayOutput(t *testing.T, mdl *model) string {
+	t.Helper()
 
 	clipboard, err := os.CreateTemp(t.TempDir(), "clipboard")
 	require.NoError(t, err)
@@ -88,7 +147,5 @@ func TestSnapshotReplayCopiesSelectedLog(t *testing.T) {
 	written, err := io.ReadAll(clipboard)
 	require.NoError(t, err)
 
-	want := "\x1b]52;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07"
-	assert.True(t, bytes.Equal([]byte(want), written), "clipboard output = %q, want %q", written, want)
-	assert.Nil(t, mdl.workflow)
+	return string(written)
 }

@@ -16,10 +16,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTransferSkipsOnlyMatchingStore(t *testing.T) {
+func TestTransferChecksLiveAndFutureStoresEvenOnBuilder(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("NIX_SSHOPTS", "-F none")
 
-	leaf := newRemoteBuildLeaf(t)
+	info := testutil.StubNixDetection(t)
+	leaf := newRemoteBuildLeaf(t, info)
 	handler := Handler{}
 
 	assert.False(t, handler.ShouldSkip(leaf), "a lone builder is not evidence that a closure was built")
@@ -38,15 +40,21 @@ func TestTransferSkipsOnlyMatchingStore(t *testing.T) {
 
 	leaf.Machine.MetaInspect.Store(&machine.MetaInspect{Bootstrapped: true})
 
-	other := newTransferMachine(t, "other", "10.0.0.1", "")
+	other := newTransferMachine(t, "other", "10.0.0.1", "", info)
 	leaf.Installable.Machines = append(leaf.Installable.Machines, tree.Entry[*machine.Machine]{Key: "other", Value: other})
-	assert.True(t, handler.ShouldSkip(leaf), "a finished target already has the closure even with a second peer")
+	assert.False(t, handler.ShouldSkip(leaf), "Nix checks even equal remote store URLs")
+
+	exc, phaseLog = testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Transfer)
+	require.NoError(t, handler.RunPhase(exc, leaf))
+	assert.Contains(t, testutil.LastCommandLine(t, phaseLog),
+		"--from ssh-ng://root@10.0.0.2:22 --to ssh-ng://root@10.0.0.2:22 ")
 }
 
 func TestTransferPinsBuildStoreAcrossSSHChange(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("NIX_SSHOPTS", "-F none")
 
-	leaf := newRemoteBuildLeaf(t)
+	leaf := newRemoteBuildLeaf(t, testutil.StubNixDetection(t))
 	runBuild(t, leaf)
 
 	leaf.Machine.State.Store(&machine.State{ActiveSSH: machine.SSHTypeBootstrap})
@@ -60,11 +68,13 @@ func TestTransferPinsBuildStoreAcrossSSHChange(t *testing.T) {
 
 func TestTransferRejectsActiveLocalTargetForRemoteBuild(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("NIX_SSHOPTS", "-F none")
 
-	leaf := newRemoteBuildLeaf(t)
+	info := testutil.StubNixDetection(t)
+	leaf := newRemoteBuildLeaf(t, info)
 	runBuild(t, leaf)
 
-	target := newTransferMachine(t, "app", "10.0.0.1", "local-test")
+	target := newTransferMachine(t, "app", "10.0.0.1", "local-test", info)
 	target.State.Store(&machine.State{ActiveSSH: machine.SSHTypeBootstrap})
 	leaf.Installable.Machines = append(leaf.Installable.Machines, tree.Entry[*machine.Machine]{Key: "app", Value: target})
 	leaf.Machine = target
@@ -77,8 +87,10 @@ func TestTransferRejectsActiveLocalTargetForRemoteBuild(t *testing.T) {
 
 func TestTransferPreservesLocalBuildRouting(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("NIX_SSHOPTS", "-F none")
 
-	leaf := newRemoteBuildLeaf(t)
+	info := testutil.StubNixDetection(t)
+	leaf := newRemoteBuildLeaf(t, info)
 	leaf.Installable.BuildOn = ""
 	runBuild(t, leaf)
 
@@ -89,14 +101,14 @@ func TestTransferPreservesLocalBuildRouting(t *testing.T) {
 	assert.Contains(t, copyLine, "--to ssh-ng://root@10.0.0.2:22 ")
 	assert.NotContains(t, copyLine, "--from")
 
-	leaf.Machine = newTransferMachine(t, "local", "local-test", "")
+	leaf.Machine = newTransferMachine(t, "local", "local-test", "", info)
 	assert.True(t, Handler{}.ShouldSkip(leaf), "a local build's closure is already in the local store")
 }
 
 func TestTransferRejectsMissingRemoteStore(t *testing.T) {
 	t.Parallel()
 
-	leaf := newRemoteBuildLeaf(t)
+	leaf := newRemoteBuildLeaf(t, nixver.Info{})
 	leaf.Installable.MetaBuild = &installable.MetaBuild{Closure: "system-closure"}
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Transfer)
 
@@ -105,10 +117,10 @@ func TestTransferRejectsMissingRemoteStore(t *testing.T) {
 	assert.Empty(t, testutil.CommandLines(t, phaseLog))
 }
 
-func newRemoteBuildLeaf(t *testing.T) *fleet.FleetLeaf {
+func newRemoteBuildLeaf(t *testing.T, info nixver.Info) *fleet.FleetLeaf {
 	t.Helper()
 
-	builder := newTransferMachine(t, "builder", "10.0.0.2", "10.0.0.3")
+	builder := newTransferMachine(t, "builder", "10.0.0.2", "10.0.0.3", info)
 	out := &installable.Installable{
 		BuildOn:  "builder",
 		Nix:      *testutil.NewNixConfig(),
@@ -118,14 +130,14 @@ func newRemoteBuildLeaf(t *testing.T) *fleet.FleetLeaf {
 	return &fleet.FleetLeaf{Flake: &flake.Flake{URL: "path:/test"}, Installable: out, Machine: builder}
 }
 
-func newTransferMachine(t *testing.T, name, hostname, bootstrapHostname string) *machine.Machine {
+func newTransferMachine(t *testing.T, name, hostname, bootstrapHostname string, info nixver.Info) *machine.Machine {
 	t.Helper()
 
 	mach := testutil.NewMachine()
 	mach.Init(name, nil)
 	mach.SSH.Hostname = hostname
 	mach.Bootstrap.SSH.Hostname = bootstrapHostname
-	require.NoError(t, mach.InitSSH("local-test", nixver.Info{}, ""))
+	require.NoError(t, mach.InitSSH("local-test", info, "-F none"))
 
 	return mach
 }

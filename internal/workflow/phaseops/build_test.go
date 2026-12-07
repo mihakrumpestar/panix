@@ -17,6 +17,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
+	"github.com/mihakrumpestar/panix/pkg/shellquote"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,32 +25,32 @@ import (
 //nolint:paralleltest // The subtests share the fixture and its process-wide cache environment.
 func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("NIX_SSHOPTS", "-o ServerAliveInterval=10")
+	config := filepath.Join(t.TempDir(), "shared ssh_config")
+	require.NoError(t, os.WriteFile(config, []byte(
+		"Host app\n HostName 192.0.2.11\n ProxyJump app-bastion\n"+
+			"Host z-builder\n HostName 192.0.2.10\n User builder\n Port 2222\n ProxyJump build-bastion\n",
+	), 0o600))
+	t.Setenv("NIX_SSHOPTS", "-F "+shellquote.Quote(config)+" -o ServerAliveInterval=10")
 
-	const storePath = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-stub"
-
-	recorded := stubCommandArgv(t, "nix", `printf '%s' "$NIX_SSHOPTS" > "$0.env"`+
-		"\nif [ \"$1\" = build ]; then printf '%s\\n' "+storePath+"; fi\n")
+	recorded, info := stubDetectedNix(t, `printf '%s' "$NIX_SSHOPTS" > "$0.env"`+"\n"+recordedNixBuildBody())
 	envPath := strings.TrimSuffix(recorded, ".argv") + ".env"
 
-	leaf := namedBuilderTestLeaf(t)
+	leaf := namedBuilderTestLeaf(t, info)
 	leaf.Installable.Nix.BuildEnv = map[string]string{"NIX_SSHOPTS": "-o ServerAliveInterval=30"}
-	leaf.Installable.Nix.CopyEnv = map[string]string{"NIX_SSHOPTS": ""}
+	leaf.Installable.Nix.CopyEnv = map[string]string{"NIX_SSHOPTS": "  -o 'ServerAliveInterval=30' "}
 
 	buildExec, buildLog := realExecutionerFor(t, leaf.Machine)
 	built, err := BuildInstallable(buildExec, leaf, []string{"flake#attr"}, "system", "")
 	require.NoError(t, err)
 
 	buildLine := testutil.LastCommandLine(t, buildLog)
-	assert.Contains(t, buildLine, "--store ssh-ng://root@10.0.0.2:2222")
+	assert.Contains(t, buildLine, "--store ssh-ng://z-builder")
 	assert.NotContains(t, buildLine, "NIX_SSHOPTS")
 	buildEnv := readPhaseTestFile(t, envPath)
-	assert.Contains(t, buildEnv, "ConnectTimeout=34")
-	assert.NotContains(t, buildEnv, "ConnectTimeout=12")
-	assert.Contains(t, buildEnv, "ServerAliveInterval=30")
-	assert.NotContains(t, buildEnv, "ServerAliveInterval=10")
-	assert.Equal(t, "ssh-ng://root@10.0.0.2:2222", built.StoreURL)
-	assert.Equal(t, storePath, built.Closure)
+	assert.Equal(t, "-o ServerAliveInterval=30 -F "+shellquote.Quote(config)+" -o StrictHostKeyChecking=accept-new", buildEnv)
+	assert.NotContains(t, buildLine, config)
+	assert.Equal(t, "ssh-ng://z-builder", built.StoreURL)
+	assert.Equal(t, recordedBuildClosure, built.Closure)
 	assert.Equal(t, []string{
 		"build", "--eval-store", "auto", "--store", built.StoreURL, "--option", "builders", "",
 		"--extra-experimental-features", "nix-command flakes",
@@ -58,7 +59,7 @@ func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 
 	snapshot, err := json.Marshal(built)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"closure":"`+storePath+`"}`, string(snapshot))
+	assert.JSONEq(t, `{"closure":"`+recordedBuildClosure+`"}`, string(snapshot))
 
 	leaf.Installable.Preset.Bootstrap = installable.BootstrapNixOS
 
@@ -71,32 +72,30 @@ func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 			require.NoError(t, CopyClosure(copyExec, leaf, built, tt.futureStoreQuery != ""))
 
 			assert.Equal(t, []string{
-				"copy", "--from", built.StoreURL, "--to", "ssh-ng://root@10.0.0.1:22" + tt.futureStoreQuery,
-				"--extra-experimental-features", "nix-command flakes", "--no-check-sigs", storePath,
+				"copy", "--from", built.StoreURL, "--to", "ssh-ng://app" + tt.futureStoreQuery,
+				"--extra-experimental-features", "nix-command flakes", "--no-check-sigs", recordedBuildClosure,
 			}, readStubArgv(t, recorded))
 
 			assert.NotContains(t, testutil.LastCommandLine(t, copyLog), "NIX_SSHOPTS")
-			copyEnv := readPhaseTestFile(t, envPath)
-			assert.Contains(t, copyEnv, "ConnectTimeout=12", "the copy must retain the destination's SSH options")
-			assert.NotContains(t, copyEnv, "ConnectTimeout=34")
-			assert.NotContains(t, copyEnv, "ServerAliveInterval")
+			assert.Equal(t, buildEnv, readPhaseTestFile(t, envPath), "copy must use the recorded global policy")
 		})
 	}
 }
 
-func namedBuilderTestLeaf(t *testing.T) *fleet.FleetLeaf {
+func namedBuilderTestLeaf(t *testing.T, info nixver.Info) *fleet.FleetLeaf {
 	t.Helper()
 
 	// Machine entries decoded from Nix arrive in alphabetical order. Neither
 	// the first machine nor the goroutine executing the build decides who builds.
-	target := newRemoteMachine("10.0.0.1")
-	target.SSH.ExtraFlags = []string{"-o", "ConnectTimeout=12"}
-	builder := newRemoteMachine("10.0.0.2")
-	builder.SSH.Port = 2222
-	builder.SSH.ExtraFlags = []string{"-o", "ConnectTimeout=34"}
+	target := testutil.NewMachine()
+	target.Init("app", nil)
 
-	require.NoError(t, target.InitSSH("local-test", nixver.Info{}, ""))
-	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}, ""))
+	builder := testutil.NewMachine()
+	builder.Init("z-builder", nil)
+
+	nixOptions := os.Getenv("NIX_SSHOPTS")
+	require.NoError(t, target.InitSSH("local-test", info, nixOptions))
+	require.NoError(t, builder.InitSSH("local-test", info, nixOptions))
 
 	inst := newLocalInstallable(t)
 	inst.Machines = tree.Entries[*machine.Machine]{
@@ -289,10 +288,10 @@ type copyRouteTestCase struct {
 //nolint:paralleltest // Cache setup is process-wide via t.Setenv.
 func TestCopyClosure_BuiltInRoutes(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("NIX_SSHOPTS", "-F none")
 
 	const (
-		destination = "ssh-ng://root@10.0.0.1:22"
-		source      = "ssh-ng://root@10.0.0.2:22"
+		destination = "ssh-ng://root@192.0.2.11:22"
 		wrongStore  = "ssh-ng://root@10.0.0.3:22"
 	)
 
@@ -316,17 +315,20 @@ func TestCopyClosure_BuiltInRoutes(t *testing.T) {
 		},
 	}
 
-	target := newRemoteMachine("10.0.0.1")
-	require.NoError(t, target.InitSSH("local-test", nixver.Info{}, ""))
+	info := testutil.StubNixDetection(t)
+	leaf := newCopyPolicyLeaf(t, info, "192.0.2.11", nil)
+	exc, _ := testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Build)
+	built, err := BuildInstallable(exc, leaf, []string{"flake#attr"}, "system", "")
+	require.NoError(t, err)
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			runCopyRouteTestCase(t, tt, target, source, destination)
+			runCopyRouteTestCase(t, tt, leaf.Machine, built, destination)
 		})
 	}
 }
 
-func runCopyRouteTestCase(t *testing.T, tt copyRouteTestCase, target *machine.Machine, source, destination string) {
+func runCopyRouteTestCase(t *testing.T, tt copyRouteTestCase, target *machine.Machine, built installable.MetaBuild, destination string) {
 	t.Helper()
 
 	inst := newLocalInstallable(t)
@@ -343,7 +345,6 @@ func runCopyRouteTestCase(t *testing.T, tt copyRouteTestCase, target *machine.Ma
 	inst.Nix.ExtraFlags = tt.extraFlags
 	inst.Nix.CopyFlags = tt.copyFlags
 
-	built := installable.MetaBuild{Closure: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-stub", StoreURL: source}
 	leaf := &fleet.FleetLeaf{Installable: inst, Machine: target}
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, target, phase.Transfer)
 	err := CopyClosure(exc, leaf, built, false)
@@ -360,9 +361,9 @@ func runCopyRouteTestCase(t *testing.T, tt copyRouteTestCase, target *machine.Ma
 	line := testutil.LastCommandLine(t, phaseLog)
 	if tt.command != nil {
 		assert.Contains(t, line, strings.Join(tt.command, " ")+" --extra-experimental-features nix-command flakes --from "+
-			source+" --destination "+destination)
+			built.StoreURL+" --destination "+destination)
 	} else {
-		assert.Contains(t, line, "nix copy --from "+source+" --to "+destination+" ")
+		assert.Contains(t, line, "/nix copy --from "+built.StoreURL+" --to "+destination+" ")
 	}
 }
 

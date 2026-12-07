@@ -20,7 +20,7 @@ Check the full [requirements](/getting-started/requirements/) for tools on each 
 
 ## 1. Prepare the Remote
 
-Confirm that `ssh home-server` reaches the intended machine with the intended user. This walkthrough uses the same name for the flake output and the SSH alias.
+Choose an SSH alias that differs from the control machine's hostname. With the alias-only config below, Panix treats a matching machine key as local before consulting SSH, even if `ssh home-server` connects elsewhere. Confirm that `ssh home-server` reaches the intended machine with the intended user. This example uses the same name for the flake output and the SSH alias.
 
 ## 2. Create panix.nix
 
@@ -41,7 +41,7 @@ First validate the project and its flake output. This does not run deployment ph
 nix run github:mihakrumpestar/panix -- config eval
 ```
 
-Check that `home-server` is the selected machine in the [resolved JSON](/cli/other-commands/#config-eval). Keep the report private if it contains sensitive settings. This check doesn't test SSH access or build the system.
+In the [resolved JSON](/cli/other-commands/#config-eval), check the selected machine and its `ssh.hostname`, `ssh.username`, and `ssh.port` against the effective SSH settings, for example those shown by `ssh -G home-server`. If the machine key matches the controller's hostname, choose a different alias before deploying. Keep the report private if it contains sensitive settings. This check doesn't test SSH access or build the system.
 
 When the target looks right, run the deployment:
 

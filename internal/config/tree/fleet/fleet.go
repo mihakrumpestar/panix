@@ -9,9 +9,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
-	"github.com/mihakrumpestar/panix/internal/logs/command"
-	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
-	"github.com/mihakrumpestar/panix/internal/phase"
 )
 
 type Fleet struct {
@@ -34,6 +31,9 @@ func (f *Fleet) Init() {
 // PostUnmarshalInit recomputes derived state that is not serialized (json:"-").
 // Must be called after JSON deserialization (e.g. snapshot loading).
 func (f *Fleet) PostUnmarshalInit() {
+	f.RebuildPhaseXpaths()
+	f.Logs.PostUnmarshalInit()
+
 	for _, entry := range f.Flakes {
 		flakeV := entry.Value
 		if flakeV == nil {
@@ -41,10 +41,7 @@ func (f *Fleet) PostUnmarshalInit() {
 		}
 
 		flakeV.RebuildPhaseXpaths()
-
-		if flakeV.Logs != nil {
-			flakeV.Logs.PostUnmarshalInit()
-		}
+		flakeV.Logs.PostUnmarshalInit()
 
 		for _, installableEntry := range flakeV.AllInstallables() {
 			cfg := installableEntry.Value
@@ -53,44 +50,15 @@ func (f *Fleet) PostUnmarshalInit() {
 			}
 
 			cfg.RebuildPhaseXpaths()
-
-			if cfg.Logs != nil {
-				cfg.Logs.PostUnmarshalInit()
-			}
+			cfg.Logs.PostUnmarshalInit()
 
 			for _, mach := range cfg.Machines {
-				postUnmarshalMachine(mach.Value)
+				if mach.Value != nil {
+					mach.Value.PostUnmarshalInit()
+				}
 			}
 		}
 	}
-}
-
-func postUnmarshalMachine(mach *machine.Machine) {
-	if mach == nil {
-		return
-	}
-
-	mach.PostUnmarshalInit()
-
-	if mach.Logs == nil {
-		return
-	}
-
-	mach.Logs.PhaseLogs.ForEach(func(_ phase.Phase, phaseLog *phaselogs.PhaseLog) bool {
-		if phaseLog == nil || phaseLog.CommandLogs == nil {
-			return true
-		}
-
-		phaseLog.CommandLogs.ForEach(func(_ int, cmd *command.CommandLog) bool {
-			if cmd != nil {
-				cmd.PostUnmarshalInit()
-			}
-
-			return true
-		})
-
-		return true
-	})
 }
 
 func (f *Fleet) ResetState() {

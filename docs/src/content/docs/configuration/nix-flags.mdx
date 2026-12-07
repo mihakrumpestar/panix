@@ -55,7 +55,7 @@ For example, `nix_env_set_default_flags` in an installable can change the order 
 ```
 
 :::caution
-A default flag list replaces the built-in one in full, operands included. Built-in `nix copy` requires Panix's computed destination (by default, `--to "$PANIX_STORE_URL"`). Overrides cannot change that destination or, for `build_on`, the source recorded at build time. Local-mode extra copy flags remain configurable within the destination constraint. A replacement `nix.copy_command` is responsible for copying the closure from the correct source to the intended store.
+A default flag list replaces the built-in one in full, operands included. Built-in `nix copy` requires Panix's computed destination (by default, `--to "$PANIX_STORE_URL"`). Overrides cannot change that destination or, for `build_on`, the source recorded at build time. Without `build_on`, if you override the default source store, you are responsible for its routing and trust settings. A replacement `nix.copy_command` is responsible for copying the closure from the correct source to the intended store.
 
 ```nix
 {
@@ -265,5 +265,5 @@ The files in this example must exist on the hosts running the corresponding step
 For `NIX_SSHOPTS`, the phase setting wins over `nix.env`, which wins over the inherited environment. An empty value replaces the inherited flags. Builds without `build_on` pass this value to Nix unchanged. For Panix-managed SSH stores, Panix adds the connection's options and keeps the [`-F` config selection](/guides/ssh-config/#use-an-alternate-ssh-config) consistent. Set the filename in the process environment, `nix.env`, or `ssh.extra_flags`, not in a phase override that would select a different file.
 
 :::note
-Panix still isolates the build's `XDG_CACHE_HOME` to avoid cache contention. Copies between remote stores use [the destination's SSH options at both endpoints](/configuration/build-modes/#remote-mode).
+Built-in commands that open a Panix-managed SSH store use the Nix executable detected at startup. A phase `PATH` can change which helpers are found, but not that executable. Keep the SSH settings consistent between build and [built-in copy between remote stores](/configuration/build-modes/#remote-mode). Other build and copy environment settings can differ.
 :::

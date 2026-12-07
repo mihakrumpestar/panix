@@ -181,6 +181,27 @@ var resolveFlakeInstallableTests = []resolveFlakeInstallableTest{
 		},
 		want: "colmena.server1",
 	},
+	{
+		name:       "literal type and output keys with dots",
+		outputType: "audit.systems",
+		attrName:   "web.prod",
+		preset:     Preset{BuildPath: "build.closure.drv"},
+		want:       `"audit.systems"."web.prod".build.closure.drv`,
+	},
+	{
+		name:       "preserve explicit attrpaths with quoted segments",
+		outputType: "systemConfigs",
+		attrName:   "web.prod",
+		preset:     Preset{OutputTypeAttr: `systems."web.fleet"`, BuildPath: `config."build.path".drv`},
+		want:       `systems."web.fleet"."web.prod".config."build.path".drv`,
+	},
+	{
+		name:       "encode fragment special characters before Nix parses the attrpath",
+		outputType: "packages",
+		attrName:   `tool^%#\name`,
+		preset:     Preset{OmitTypeFromAttrPath: true},
+		want:       `"tool%5E%25%23%5Cname"`,
+	},
 }
 
 func TestResolveFlakeInstallable(t *testing.T) {

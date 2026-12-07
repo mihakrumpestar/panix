@@ -18,6 +18,8 @@
       inherit (import (schema + "/eval.nix") { lib = import (nixpkgs + "/lib"); }) options;
       optionDocs = import ./nix/options-reference.nix { inherit lib options; };
 
+      inherit (flake-utils.lib) defaultSystems;
+
       # Keep just the library and its license in Panix's runtime closure.
       nixpkgsRoot = nixpkgs.outPath;
       nixpkgsLib = builtins.path {
@@ -42,7 +44,8 @@
         # the build platform can execute binaries for the host platform.
         canRunOnHost = pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform;
       in
-      {
+      # eachDefaultSystem may append the host system under --impure.
+      nixpkgs.lib.optionalAttrs (builtins.elem system defaultSystems) {
         packages = {
           options-reference = pkgs.writeText "panix-options.md" optionDocs.markdown;
 
@@ -90,7 +93,7 @@
                   githubId = 70652456;
                 }
               ];
-              platforms = platforms.all;
+              platforms = defaultSystems;
               mainProgram = "panix";
             };
           };
