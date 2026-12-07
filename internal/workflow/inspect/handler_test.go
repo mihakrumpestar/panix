@@ -19,7 +19,7 @@ func newBootstrapInspectLeaf(t *testing.T, mode installable.BootstrapMode) *flee
 	mach := newSkipTestMachine(t, false, "")
 	// Bootstrap SSH satisfies the unbootstrapped SSH-state check of the NixOS path.
 	bootstrapClient := &ssh.SSHClient{Hostname: "10.0.0.9", Port: 22, Username: "bootstrap-admin"}
-	require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}))
+	require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}, ""))
 	mach.Bootstrap.SSH = *bootstrapClient
 
 	return &fleet.FleetLeaf{

@@ -13,6 +13,7 @@ let
   };
   nonEmptyText = types.addCheck text (value: value != "") // {
     description = "non-empty string without Nix store context";
+    referenceLabel = "non-empty string";
   };
   strings = types.listOf text;
   string = optional text;
@@ -20,13 +21,19 @@ let
   boolean = field types.bool false;
   list = field strings [ ];
   args = optional strings;
-  command = optional (types.nonEmptyListOf nonEmptyText);
+  command = optional (
+    types.nonEmptyListOf nonEmptyText
+    // {
+      referenceLabel = "command list";
+    }
+  );
   env = field (types.attrsOf text) { };
   port = optional (types.ints.between 1 65535);
   permissions =
     types.addCheck text (value: builtins.match "[0-7]{4}" value != null && value != "0000")
     // {
       description = ''non-zero four-digit octal string (e.g. "0600")'';
+      referenceLabel = "non-zero four-digit octal string";
     };
 
   recordModule =
@@ -39,28 +46,30 @@ let
   record = options: recordModule { inherit options; };
   section = options: field (record options) { };
   named = options: types.attrsOf (record options);
-  nonEmpty =
-    type: hasEntries: description:
-    required type description
-    // {
-      apply =
-        values:
-        if hasEntries values then values else throw "${description} At least one entry is required.";
-    };
-  requiredNamed = options: nonEmpty (named options) (values: values != { });
+  requireEntries =
+    description: values:
+    if values != { } then values else throw "${description} At least one entry is required.";
 
   transferSources = field (types.listOf (record {
     local_path = string "Local path of the file or directory to transfer.";
     command = string "Shell command whose stdout to transfer; can use $PANIX_SECRET_LOCAL_PATH.";
-    remote_path = required nonEmptyText "Absolute destination path on the remote machine.";
+    remote_path =
+      required nonEmptyText "Absolute destination path on the remote machine, as a quoted string."
+      // {
+        example = "/run/secrets/demo";
+      };
     uid = optional types.ints.unsigned "Remote owner user ID (requires gid).";
     gid = optional types.ints.unsigned "Remote owner group ID (requires uid).";
-    permissions = optional permissions "File mode in four octal digits; unset uses Panix's default.";
+    permissions =
+      optional permissions "File mode in four octal digits; unset uses Panix's default."
+      // {
+        example = "0600";
+      };
   })) [ ];
 
   ssh = {
     hostname =
-      string "SSH hostname or IP address; unset regular SSH uses the machine key as its alias."
+      string "SSH hostname or IP address; regular SSH uses the machine key when unset. For SSH alias lookup, leave hostname, port, username, and identity_file unset."
       // {
         example = "web-01.example.com";
       };
@@ -68,7 +77,7 @@ let
     username = string "SSH username; unset leaves it to SSH resolution and Panix's fallback.";
     identity_file = string "Runtime path to the SSH private key.";
     disable_strict_key_checking = boolean "Disable strict SSH host key checking.";
-    disable_auto_add_host_key = boolean "Disable adding host keys to known_hosts on first connection.";
+    disable_auto_add_host_key = boolean "Do not add StrictHostKeyChecking=accept-new to the SSH command.";
     known_hosts_file = string "Runtime path to the SSH known_hosts file.";
     extra_flags = list "Extra arguments for ssh.";
   };
@@ -81,7 +90,7 @@ let
     sudo_program = string "Elevation program for non-root commands; unset uses sudo.";
     rsync_default_flags = args "Base rsync flags; an empty list passes none.";
     rsync_command = command "Command prefix for file transfers.";
-    auto_rollback = boolean "Roll back to the previous generation if activation fails.";
+    auto_rollback = boolean "Attempt to reactivate the generation found during Inspect if activation fails.";
     hardware_config = section {
       path = string "Local path where the generated hardware configuration is written.";
       generate = section {
@@ -95,10 +104,10 @@ let
     } "Hooks around activation.";
     bootstrap = section {
       ssh = section ssh "Optional bootstrap SSH connection, enabled by setting its hostname.";
-      disk_encryption_keys = transferSources "Keys to transfer to the installer; use /mnt for the final system.";
+      disk_encryption_keys = transferSources "Keys to transfer to their configured paths in the installer before disko runs.";
       post_bootstrap_hooks = list "Hooks after partitioning or after installing Nix.";
       post_bootstrap_install_hooks = list "Hooks after nixos-install and before reboot.";
-      post_bootstrap_provisioned_hooks = list "Hooks after reboot, using regular SSH.";
+      post_bootstrap_provisioned_hooks = list "Hooks after reboot using regular SSH, or in the installer when automatic reboot is disabled.";
       kexec = section {
         image = string "HTTPS URL or local path of the kexec tarball; unset selects the built-in image.";
         extra_flags = list "Additional flags to pass to kexec.";
@@ -118,15 +127,18 @@ let
       disable_automatic_reboot = boolean "Do not reboot automatically after nixos-install.";
       force_bootstrap = boolean "Bootstrap even on an existing NixOS installation; requires allow_destructive_actions.";
       force_bootstrap_kexec = boolean "Force kexec during bootstrap; requires force_bootstrap and allow_destructive_actions.";
-      allow_destructive_actions = boolean "Explicitly allow destructive bootstrap operations.";
+      allow_destructive_actions = boolean "Required for forced bootstrap. First-time disko can still repartition disks when this is false.";
     } "Initial provisioning settings.";
   };
 
   installable = {
-    machines = requiredNamed machine "Deployment targets keyed by machine name.";
     disabled = boolean "Disable this installable.";
-    build_on = optional nonEmptyText "Machine key to build on; unset builds locally.";
-    user = string "Target user for activation; unset uses the SSH username.";
+    build_on =
+      optional nonEmptyText "Name of a machine in this output to build on; unset builds locally."
+      // {
+        example = "builder";
+      };
+    user = string "Activation identity override, separate from the SSH login.";
     activation_mode = string "Activation mode override for this installable.";
     nix =
       section
@@ -135,23 +147,23 @@ let
           build_default_flags = args "Base flags for nix build.";
           copy_default_flags = args "Base flags for nix copy; $PANIX_STORE_URL expands to the destination store.";
           nixos_install_default_flags = args "Base flags for nixos-install; $PANIX_CLOSURE expands to the built system.";
-          profile_add_default_flags = args "Base flags and operands for nix profile add; supports $PANIX_CLOSURE.";
+          profile_add_default_flags = args "Base flags and operands for installing a package into a profile; supports $PANIX_CLOSURE.";
           nix_env_list_generations_default_flags = args "Base flags for listing generations; supports $PANIX_PROFILE_PATH.";
           nix_env_set_default_flags = args "Base flags for setting the profile; supports $PANIX_PROFILE_PATH and $PANIX_CLOSURE.";
           build_command = command "Command prefix for builds.";
           copy_command = command "Command prefix for closure copies.";
           nixos_install_command = command "Command prefix for the NixOS install.";
           nix_env_command = command "Command prefix for profile reads and generation switches.";
-          profile_add_command = command "Command prefix for package profile installs; unset chooses the form for Nix or Lix.";
+          profile_add_command = command "Command prefix for package profile installs. When unset, Panix checks the target version and uses nix profile add on upstream Nix 2.30+ and Determinate Nix 3.3+, or nix profile install on Lix and older releases.";
           extra_flags = list "Extra flags applied to both nix build and nix copy.";
           build_flags = list "Extra flags for nix build.";
           copy_flags = list "Extra flags for nix copy.";
           nixos_install_flags = list "Extra flags for nixos-install.";
-          env = env "Environment variables for all Nix commands; command-specific variables override these.";
+          env = env "Base environment for build, copy, nixos-install, and package profile install. Command-specific variables override these.";
           build_env = env "Environment overrides for nix build.";
           copy_env = env "Environment overrides for nix copy.";
           nixos_install_env = env "Environment overrides for nixos-install.";
-          profile_add_env = env "Environment overrides for nix profile add.";
+          profile_add_env = env "Environment overrides for the package profile command and its target version check.";
         }
         "Nix command settings for this installable. Unset commands and base flags use Panix's defaults; an empty base flag list passes none.";
   };
@@ -160,7 +172,7 @@ let
   inlineMachine = builtins.mapAttrs (_: option: removeAttrs option [ "default" ]) (
     removeAttrs machine [ "disabled" ]
   );
-  nixosInstallable =
+  installableModule =
     {
       config,
       name,
@@ -168,6 +180,7 @@ let
       ...
     }:
     let
+      machineDescription = "Deployment targets keyed by machine name.";
       definedInline = lib.filterAttrs (_: option: option.isDefined) (
         builtins.intersectAttrs inlineMachine options
       );
@@ -187,18 +200,19 @@ let
         installable
         // inlineMachine
         // {
-          machines = installable.machines // {
-            description = "Deployment targets keyed by machine name. Omit to use the NixOS output name and any inline machine settings.";
-            apply =
-              values:
-              # Do not define a module default that could merge with a low-priority explicit map.
-              if !options.machines.isDefined then
-                { ${name} = inferredMachine; }
-              else if definedInline != { } then
-                throw "Use either `${lib.showOption options.machines.loc}` or inline machine settings, not both."
-              else
-                installable.machines.apply values;
-          };
+          machines =
+            required (named machine) "${machineDescription} Omit to use the output name and any inline machine settings."
+            // {
+              apply =
+                values:
+                # Do not define a module default that could merge with a low-priority explicit map.
+                if !options.machines.isDefined then
+                  { ${name} = inferredMachine; }
+                else if definedInline != { } then
+                  throw "Use either `${lib.showOption options.machines.loc}` or inline machine settings, not both."
+                else
+                  requireEntries machineDescription values;
+            };
         };
     };
 
@@ -207,17 +221,17 @@ let
     disabled = boolean "Disable this flake.";
   };
   flake = recordModule {
-    config._module.freeformType = types.attrsOf (named installable);
-    options = flakeMetadata // {
-      nixosConfigurations =
-        field (types.attrsOf (recordModule nixosInstallable)) { }
-          "NixOS installables keyed by output name. Single targets can put machine settings directly on the installable."
-        // {
-          # Evaluated installables keep only the normalized machine map.
-          apply = builtins.mapAttrs (_: value: removeAttrs value (builtins.attrNames inlineMachine));
-        };
-    };
+    config._module.freeformType = types.attrsOf (types.attrsOf (recordModule installableModule));
+    options = flakeMetadata;
   };
+  stripInlineMachine = builtins.mapAttrs (
+    key: value:
+    if builtins.hasAttr key flakeMetadata then
+      value
+    else
+      builtins.mapAttrs (_: output: removeAttrs output (builtins.attrNames inlineMachine)) value
+  );
+  fleetDescription = "Target flakes keyed by name. Define output types directly on each flake alongside its settings.";
 
   outputType = {
     system_level = required types.bool "Whether the output runs at system (root) level instead of user level.";
@@ -272,7 +286,7 @@ let
     exit_on_complete = boolean "Exit the TUI when the workflow completes.";
     local_machine_hostname = emptyText "Local machine's hostname; empty uses the runtime hostname.";
     dry_run = boolean "Show planned actions without executing them.";
-    dry_run_with_inspect = boolean "Show planned actions but run real inspection queries.";
+    dry_run_with_inspect = boolean "Run Inspect, which can write hardware config, and preview the remaining phases.";
     out_links = boolean "Create GC root outlinks for locally built installables.";
     out_links_dir = workflowText "out-links-dir" "Runtime directory for build outlinks.";
     logging = section {
@@ -310,8 +324,8 @@ let
       max_concurrency =
         workflowDefault types.ints.unsigned "runtime.max-concurrency"
           "Maximum concurrent workers; zero is unlimited.";
-      disconnect_timeout = workflowText "runtime.disconnect-timeout" "Go duration to wait for a host to disconnect on reboot.";
-      reconnect_timeout = workflowText "runtime.reconnect-timeout" "Go duration to wait for a host to reconnect after reboot.";
+      disconnect_timeout = workflowText "runtime.disconnect-timeout" "Go duration to wait for SSH to go offline during reboot or in a waitForOffline hook.";
+      reconnect_timeout = workflowText "runtime.reconnect-timeout" "Go duration to wait for SSH to come online after reboot or in a waitForOnline hook.";
       ssh_reachability_timeout = workflowText "runtime.ssh-reachability-timeout" "Go duration for the SSH reachability probe.";
       flake_validation_timeout = workflowText "runtime.flake-validation-timeout" "Go duration for each target flake validation probe.";
     } "Runtime settings.";
@@ -319,9 +333,10 @@ let
 in
 {
   options = {
-    fleet = nonEmpty (types.attrsOf flake) (
-      values: values != { }
-    ) "Target flakes keyed by name. Define output types directly on each flake alongside its settings.";
+    fleet = required (types.attrsOf flake) fleetDescription // {
+      # Evaluated installables keep only the normalized machine map.
+      apply = values: builtins.mapAttrs (_: stripInlineMachine) (requireEntries fleetDescription values);
+    };
     flags = section savedFlags "Saved workflow flags; CLI flags and environment overrides take precedence.";
     output_types = field (named outputType) { } "Custom output type declarations keyed by type." // {
       apply =

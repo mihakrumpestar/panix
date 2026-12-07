@@ -21,7 +21,7 @@ panix deploy --output-mode json      # JSON output for piping to tools
 panix deploy --output-mode json --log
 ```
 
-When no TTY is present, `console` is selected automatically since the TUI cannot render without a terminal. For interactive behavior in TUI mode (keybinds and view options), see [TUI Keybinds](/tui/keybinds/).
+When the output mode is unset, Panix uses `tui` with a terminal and `console` otherwise. [TUI keybinds](/tui/keybinds/), [snapshot capture](/guides/snapshots/), and `--profile.*` captures are live TUI features, not console or JSON features.
 
 ## Periodic Progress
 
@@ -54,16 +54,16 @@ In `panix.nix` these live under `flags.logging`: `log`, `log_file`, `debug`.
 
 ## JSON Structure
 
-Console/JSON output includes:
+JSON mode emits one record per line. Use its `event` field to distinguish workflow records from setup and preflight logs:
 
-- `command_start` and `command_end` include `xpath`, `phase`, `description`, and `command`. Start events include `status_running`; end events include `status`, `duration` in seconds, and `output`.
+- `command_start` and `command_end` include `xpath`, `phase`, and `description`. Synthetic commands can omit `command`. Start events include `status_running`; end events include `status`, `duration` in seconds, and `output`.
 - `phase_start` / `phase_end` events per phase
-- `workflow_start` (emitted first, includes the machine count)
+- `workflow_start` starts the workflow event stream and includes the target count. Startup and validation logs can come first.
 - `workflow_progress` with the current `machines` state (xpath, phase, status, optional `status_msg`, and elapsed duration in seconds). Each machine with live output has an `output_tail` list.
 - `workflow_end` with final state of all machines (xpath, status, phase, total duration, error)
 - Failed events are logged at `ERROR` level, successful ones at `INFO`
 
-Machine `xpath` values use `<flake>/<type>/<output>/<machine>`.
+Machine `xpath` values use `<flake>/<type>/<output>/<machine>`. Build records are shared by all targets of an installable and use `<flake>/<type>/<output>`.
 
 Example:
 
@@ -76,9 +76,9 @@ Example:
 ## CI Flags
 
 ```sh
-panix deploy --require-all-success   # Abort if any task fails
-panix deploy --exit-on-complete      # Exit when the workflow finishes
+panix deploy --output-mode json --require-all-success
 ```
 
-- `--require-all-success` aborts the run if any task fails, primarily for CI/CD. The retry and restart keybinds are disabled in this mode.
-- `--exit-on-complete` forces the TUI to exit when the workflow finishes. Console and JSON modes exit automatically.
+In console or JSON mode, check the process exit status. By default, other targets can finish after a failure, and the invocation still exits nonzero. Add `--require-all-success` to cancel remaining work on the first failure instead. That flag also disables retry and restart in the TUI.
+
+`--exit-on-complete` is for the TUI: it exits when done and doesn't wait for an interactive retry on errors. Console and JSON modes exit on their own.

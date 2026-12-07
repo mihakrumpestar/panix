@@ -82,13 +82,13 @@ func TestDisko_CopiesFromItsBuildStoreToLiveRoot(t *testing.T) {
 
 	leaf := newDiskoLeaf(t, true)
 	leaf.Machine.SSH = ssh.SSHClient{Hostname: "10.0.0.1"}
-	require.NoError(t, leaf.Machine.InitSSH("local-test", nixver.Info{}))
+	require.NoError(t, leaf.Machine.InitSSH("local-test", nixver.Info{}, ""))
 
 	builder := testutil.NewMachine()
 	builder.Init("builder", nil)
 	builder.SSH.Hostname = "10.0.0.2"
 	builder.Bootstrap.SSH.Hostname = "10.0.0.3"
-	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}))
+	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}, ""))
 
 	out := leaf.Installable
 	out.BuildOn = "builder"

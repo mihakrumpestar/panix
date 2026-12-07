@@ -7,11 +7,11 @@ sidebar:
 
 Boot a NixOS installer image on the target without physical access, by replacing the running kernel in memory.
 
-Kexec loads a new kernel and initramfs directly into memory, bypassing the BIOS/UEFI boot process. Once in the installer environment, disko can repartition the disks and the NixOS bootstrap flow continues: transfer the closure (kexec does not reuse the previous one), run `nixos-install`, and reboot into the freshly installed system.
+Kexec loads the installer kernel and initramfs into memory, bypassing the BIOS/UEFI boot process. It interrupts the running system. Disk preparation and installation happen separately in the [bootstrap flow](/guides/bootstrap/#the-bootstrap-flow); have a recovery path if the installer doesn't come online.
 
 ## SSH After Kexec
 
-After kexec starts, Panix reconnects using the same SSH settings as before (hostname, username, identity_file) and the port from `kexec.ssh_port` (default: 22 for the default kexec image).
+Panix reconnects using the bootstrap SSH endpoint, or regular SSH for a forced run without an alternate endpoint, with `bootstrap.kexec.ssh_port` (default `22`). If you rely on a port change, use an explicit endpoint rather than an SSH alias. Verify the installer host key before trusting the new connection.
 
 If your custom kexec installer uses a different SSH port, set it on the machine:
 
@@ -58,4 +58,4 @@ curl -L -o ./kexec-$ARCH.tar.gz \
 }
 ```
 
-The `$PANIX_ARCH` variable is replaced with the detected architecture (e.g. `x86_64`). Unknown `PANIX_*` variables, and known ones that are not available in the current context, fail the deployment with an error. Panix detects whether `image` is a local path or an HTTP URL: local paths are transferred via `rsync` (which needs a modern rsync, see [Requirements](/getting-started/requirements/)), URLs trigger a remote download with `curl`.
+Panix replaces `$PANIX_ARCH` with the detected architecture (for example `x86_64`). Unknown or unavailable `PANIX_*` variables fail the run. Use a trusted local image or an HTTPS URL; downloads and redirects require HTTPS. Local paths are transferred with `rsync`. See [Requirements](/getting-started/requirements/).

@@ -29,17 +29,17 @@
 
 ## Demo
 
-![Demo](https://github.com/user-attachments/assets/eb1a5539-65f0-4a75-b5de-5a7988e89036)
+![Panix deployment demo](https://github.com/user-attachments/assets/eb1a5539-65f0-4a75-b5de-5a7988e89036)
 
 Screenshot:
 
-![TUI Showcase](./docs/src/assets/images/tui.png)
+![Panix TUI showing each target's current phase and command output](./docs/src/assets/images/tui.png)
 
 ---
 
 ## The Problem
 
-Deploying Nix installables today means stitching together separate tools: one for bootstrapping bare metal, another for rebuilding single machines, a third for orchestrating fleets. Panix replaces that mix with one binary, one config file, and a single observable pipeline from bare metal to running systems. See the [overview](https://panix.xyz/concepts/overview/) for the full picture.
+Deploying Nix installables today means stitching together separate tools: one for bootstrapping bare metal, another for rebuilding single machines, a third for orchestrating fleets, another for CI. Panix replaces that mix with one binary, one config file, and a single observable pipeline from bare metal to running systems. See the [overview](https://panix.xyz/concepts/overview/) for the full picture.
 
 ## What Panix Does
 
@@ -55,7 +55,7 @@ Panix is a stateless deployment orchestrator for Nix flake installables. A deplo
 
 ## Output Types
 
-Panix ships a preset for each built-in output type, covering build path, activation, and profile handling; see the [output types reference](https://panix.xyz/configuration/output-types/) for details and custom types.
+Deploy systems, user configurations, and packages in the same fleet. Each preset tells Panix where to find the build output and how to activate it. See the [output types reference](https://panix.xyz/configuration/output-types/) to use or extend the presets.
 
 <!-- OUTPUT_TYPES_START -->
 | Type | Deploys | Activation |
@@ -65,7 +65,7 @@ Panix ships a preset for each built-in output type, covering build path, activat
 | `systemConfigs` | [system-manager](https://github.com/numtide/system-manager) | `bin/activate` |
 | `homeConfigurations` | [home-manager](https://github.com/nix-community/home-manager) | `activationPackage/activate` |
 | `nixOnDroidConfigurations` | [Nix-on-Droid](https://github.com/nix-community/nix-on-droid) | `activate` script |
-| `packages` | [Arbitrary packages](/guides/packages/) | `nix profile add` (nix profile install under Lix) |
+| `packages` | [Arbitrary packages](https://panix.xyz/guides/packages/) | `nix profile add` or `nix profile install` (target-dependent) |
 | `maidConfigurations` | [nix-maid](https://codeberg.org/viperML/nix-maid) | `bin/activate` |
 <!-- OUTPUT_TYPES_END -->
 
@@ -73,7 +73,7 @@ Panix ships a preset for each built-in output type, covering build path, activat
 
 ## At a Glance
 
-Run `panix init` to scaffold `panix.nix`, or write it yourself:
+Run `panix init` next to `flake.nix`, or save this as `panix.nix` there. Two servers share a NixOS build, the VPS uses a custom SSH port, and the workstation gets both NixOS and Home Manager. Replace the output names and SSH targets with yours:
 
 <!-- PANIX_NIX_START -->
 ```nix
@@ -103,21 +103,21 @@ Run `panix init` to scaffold `panix.nix`, or write it yourself:
 ```
 <!-- PANIX_NIX_END -->
 
-And run it with:
+From that directory, validate the config with `nix run github:mihakrumpestar/panix -- config eval`. Once you've confirmed the targets and SSH permissions, deploy:
 
 ```sh
 nix run github:mihakrumpestar/panix -- deploy
 ```
 
-Prebuilt binaries are available from a Cachix cache; see the [installation docs](https://panix.xyz/getting-started/installation/) to opt in.
+For one machine, follow the [Quick Start](https://panix.xyz/getting-started/). See the [installation docs](https://panix.xyz/getting-started/installation/) for prebuilt binaries and the binary cache.
 
-Choose a different file with `-c` or `PANIX_CONFIG`. Only evaluate configuration you trust: `panix.nix` is Nix code. See the [configuration reference](https://panix.xyz/configuration/reference/) and the [Nix schema](nix/config/schema.nix).
+Choose another config with `-c` or `PANIX_CONFIG`. Only evaluate configuration you trust: `panix.nix` is Nix code. See the [configuration reference](https://panix.xyz/configuration/reference/) and [Nix schema](nix/config/schema.nix).
 
 ---
 
 ## Documentation
 
-Available at [panix.xyz](https://panix.xyz) or locally in the [docs directory](docs/src/content/docs).
+At [panix.xyz](https://panix.xyz), follow the [Quick Start](https://panix.xyz/getting-started/), look up a setting in [Options](https://panix.xyz/configuration/options/), or consult the [CLI reference](https://panix.xyz/cli/). The source is in the [docs directory](docs/src/content/docs).
 
 ---
 

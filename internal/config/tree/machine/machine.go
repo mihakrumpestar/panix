@@ -107,14 +107,14 @@ func (m *Machine) Init(name string, parent *attributes.Attributes) {
 }
 
 // InitSSH runs after Init, only for selected machines.
-func (m *Machine) InitSSH(localMachineHostname string, nixInfo nixver.Info) error {
-	err := m.SSH.Init(m.Name.String(), localMachineHostname, nixInfo)
+func (m *Machine) InitSSH(localMachineHostname string, nixInfo nixver.Info, nixSSHOpts string) error {
+	err := m.SSH.Init(m.Name.String(), localMachineHostname, nixInfo, nixSSHOpts)
 	if err != nil {
 		return errors.Wrapf(err, "%s: failed to initialize machine SSH", m.Xpath)
 	}
 
 	if m.Bootstrap.SSH.IsInitialized() {
-		err = m.Bootstrap.SSH.Init(m.Name.String(), localMachineHostname, nixInfo)
+		err = m.Bootstrap.SSH.Init(m.Name.String(), localMachineHostname, nixInfo, nixSSHOpts)
 		if err != nil {
 			return errors.Wrapf(err, "%s: failed to initialize bootstrap SSH", m.Xpath)
 		}

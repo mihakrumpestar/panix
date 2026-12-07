@@ -31,11 +31,40 @@ func TestSSHOptionComposition(t *testing.T) {
 	for _, tt := range sshOptionCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			client := optionTestClient(tt.client)
-			shared := slices.Concat(tt.earlyOptions, multiplex, tt.hostKey)
+
+			shared := slices.Concat(tt.earlyOptions, tt.hostKey, multiplex)
+			if !client.DisableAutoAddHostKey && !client.DisableStrictKeyChecking {
+				shared = append(shared, "-o", "StrictHostKeyChecking=accept-new")
+			}
+
 			assert.Equal(t, slices.Concat(tt.connection, shared), client.MaybeSSHCommandArguments())
-			assert.Equal(t, []string{"NIX_SSHOPTS=" + strings.Join(shared, " ")}, client.MaybeNixSSHOpts())
+			nixOptions, err := client.NixSSHOptions("")
+			require.NoError(t, err)
+			nixArgs, err := splitNixSSHArgs(nixOptions, nixver.Info{})
+			require.NoError(t, err)
+			assert.Equal(t, shared, nixArgs)
 		})
 	}
+}
+
+func TestNixSSHOptionsKeepsConnectionPolicy(t *testing.T) {
+	t.Parallel()
+
+	client := optionTestClient(SSHClient{KnownHostsFile: "/managed/known-hosts"})
+	opts, err := client.NixSSHOptions("-o UserKnownHostsFile=/other/known-hosts -o StrictHostKeyChecking=yes")
+	require.NoError(t, err)
+
+	args, err := splitNixSSHArgs(opts, nixver.Info{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"-o", "UserKnownHostsFile=/managed/known-hosts",
+		"-o", "UserKnownHostsFile=/other/known-hosts",
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "StrictHostKeyChecking=accept-new",
+	}, args)
+
+	_, err = client.NixSSHOptions("-o User=nix-only-user")
+	require.ErrorContains(t, err, "cannot set HostName, User or Port")
 }
 
 type sshOptionCase struct {
@@ -51,14 +80,13 @@ func sshOptionCases() []sshOptionCase {
 
 	direct := []string{"-l", "root", "-p", "22"}
 	withKey := slices.Concat(direct, []string{"-i", testIdentityFile})
-	acceptNew := []string{"-o", "StrictHostKeyChecking=accept-new"}
 	disableStrict := []string{"-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no"}
 	identitiesOnly := []string{"-o", "IdentitiesOnly=yes"}
 	knownHostsArgs := []string{"-o", "UserKnownHostsFile=" + knownHosts}
 	extra := []string{"-o", "StrictHostKeyChecking=yes", "-v", "-o", "Compression=yes"}
 
 	return []sshOptionCase{
-		{"defaults", SSHClient{}, direct, nil, acceptNew},
+		{"defaults", SSHClient{}, direct, nil, nil},
 		{"strict checking disabled", SSHClient{DisableStrictKeyChecking: true}, direct, nil, disableStrict},
 		{
 			"strict checking disabled with an identity",
@@ -72,21 +100,21 @@ func sshOptionCases() []sshOptionCase {
 		},
 		{
 			"known hosts with accept-new", SSHClient{KnownHostsFile: knownHosts}, direct, nil,
-			slices.Concat(knownHostsArgs, acceptNew),
+			knownHostsArgs,
 		},
 		{
 			"known hosts without accept-new", SSHClient{KnownHostsFile: knownHosts, DisableAutoAddHostKey: true},
 			direct, nil, knownHostsArgs,
 		},
 		{"no auto-add without known hosts", SSHClient{DisableAutoAddHostKey: true}, direct, nil, nil},
-		{"identity file", SSHClient{IdentityFile: testIdentityFile}, withKey, identitiesOnly, acceptNew},
-		{"alias omits connection options", SSHClient{hostnameIsAlias: true}, nil, nil, acceptNew},
-		{"alias with identity omits identities-only", SSHClient{hostnameIsAlias: true, IdentityFile: testIdentityFile}, nil, nil, acceptNew},
-		{"extra flags precede panix defaults", SSHClient{ExtraFlags: slices.Clone(extra)}, direct, extra, acceptNew},
+		{"identity file", SSHClient{IdentityFile: testIdentityFile}, withKey, identitiesOnly, nil},
+		{"alias omits connection options", SSHClient{hostnameIsAlias: true}, nil, nil, nil},
+		{"alias with identity omits identities-only", SSHClient{hostnameIsAlias: true, IdentityFile: testIdentityFile}, nil, nil, nil},
+		{"extra flags precede panix defaults", SSHClient{ExtraFlags: slices.Clone(extra)}, direct, extra, nil},
 		{
 			"space in a value stays one direct SSH argument",
 			SSHClient{KnownHostsFile: "/home/user/.ssh/known hosts"},
-			direct, nil, slices.Concat([]string{"-o", "UserKnownHostsFile=/home/user/.ssh/known hosts"}, acceptNew),
+			direct, nil, []string{"-o", "UserKnownHostsFile=/home/user/.ssh/known hosts"},
 		},
 	}
 }
@@ -173,7 +201,9 @@ func TestControlMasterArgs_DisabledWhenNoPrivateDirAvailable(t *testing.T) {
 	assert.Empty(t, socketPath)
 
 	client.DisableAutoAddHostKey = true
-	assert.Equal(t, []string{"NIX_SSHOPTS="}, client.MaybeNixSSHOpts())
+	opts, err := client.NixSSHOptions("")
+	require.NoError(t, err)
+	assert.Empty(t, opts)
 }
 
 func TestNixStoreURL_Alias(t *testing.T) {

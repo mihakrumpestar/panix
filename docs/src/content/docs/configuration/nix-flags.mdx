@@ -1,11 +1,11 @@
 ---
 title: Nix Command Flags and Overrides
-description: Control the flags Panix passes to nix build, nix copy, nixos-install, and nix profile add, and replace any command Panix runs.
+description: Customize the flags, environment, and executable for supported build and deployment commands.
 sidebar:
   order: 5
 ---
 
-Panix assembles each Nix command from a command prefix, base flags, then extra flags. Set these under `nix` on the installable that uses them.
+Panix assembles each Nix command from a command prefix, base flags, then extra flags. Set these under `nix` on the installable that uses them. To add one flag, prefer an append-only field such as `build_flags`; replacing base flags can remove operands Panix needs.
 
 ## Default Flags and Extra Flags
 
@@ -63,7 +63,7 @@ A default flag list replaces the built-in one in full, operands included. Built-
 }
 ```
 
-The built-in `nixos-install` and `nix profile add` require the closure operand, `nix-env --set` requires both profile and closure, and `nix-env --list-generations` requires the profile and the operation. Panix refuses to run those built-in steps without the required operands.
+The built-in `nixos-install` and package profile command require the closure operand, `nix-env --set` requires both profile and closure, and `nix-env --list-generations` requires the profile and the operation. Panix refuses to run those built-in steps without the required operands.
 :::
 
 ### Example
@@ -139,12 +139,7 @@ A literal `--no-link` in configured default flags is dropped, because it contrad
 In [remote build mode](/configuration/build-modes/) the closure is built into the remote store and gets no outlink. `nix build` only creates outlinks for local stores.
 :::
 
-To release a built closure, remove its outlink and garbage-collect:
-
-```sh
-rm -rf .panix
-nix store gc
-```
+Remove the specific outlink when you no longer need it. This releases that GC root; other profiles or roots can still keep the closure.
 
 ## Command Overrides
 
@@ -156,7 +151,7 @@ The available fields are:
 |---|---|---|---|
 | `nix.build_command` | Build phase, disko script build | control host | `["nix", "build"]` |
 | `nix.copy_command` | Closure copy | control host | `["nix", "copy"]` |
-| `nix.profile_add_command` | Package profile install | target | `["nix", "profile", "add"]` (`install` on Lix) |
+| `nix.profile_add_command` | Package profile install | target | `["nix", "profile", "add"]` or `["nix", "profile", "install"]` ([target version](/guides/packages/)) |
 | `nix.nix_env_command` | Generations, profile set, rollback | target | `["nix-env"]` |
 | `nix.nixos_install_command` | NixOS install during bootstrap | target | `["nixos-install"]` |
 | `rsync_command` | All file transfers | both ends | `["rsync"]` |
@@ -178,6 +173,8 @@ The available fields are:
 ```
 
 An unset command uses the built-in prefix. An empty base flag list passes no base flags; an empty command list is invalid because it must name an executable. Control-flow probes, project evaluation, target flake validation, the SSH transport, git staging, and reboot commands are not overridable.
+
+For the built-in package command, Panix runs `nix --version` on the target with the same identity and environment it uses to install the package, including a configured `PATH`. If it can't detect the version, package activation fails. Setting `nix.profile_add_command` skips this check.
 
 ### Build Command
 
@@ -204,7 +201,7 @@ Some steps rely on the shape of their command's output or on its exit status.
 | `bootstrap.nix.curl_command`, `bootstrap.kexec.curl_command` | Must stay curl-compatible. Panix appends `--proto =https --proto-redir =https` to block a protocol downgrade. |
 | `bootstrap.kexec.tar_command` | Must accept GNU tar extract flags (`-xzf`, `-xJf`, `--use-compress-program=…`, `-xf`). libarchive `bsdtar` reads the archives but ignores `-z`/`-J` on extract, so verify it against your tarball before relying on it. |
 | `rsync_command` | Also becomes the remote `--rsync-path`, so it must work on both ends. |
-| `nix_env_command` | Must print a `nix-env --list-generations` list wherever Panix reads generations. With the built-in `nix-env`, Panix requires the profile operand and the listing operation, and tolerates exit 1 and 127 (no profile yet, tool absent). Exit status 0 with output Panix cannot parse is an error, because accepting it silently would disable auto-rollback for the rest of the run. |
+| `nix_env_command` | Must print a `nix-env --list-generations` list wherever Panix reads generations. The stock command checks for an absent profile before listing. Only non-stock invocations of `nix-env` tolerate exit 1 or 127. Non-empty, unparseable output is an error even on exit 0. |
 | `nixos_install_command` | Judged by exit status, then checked before an automatic reboot: Panix reads `/mnt/nix/var/nix/profiles/system` back with `readlink -f` and requires it to equal the built closure, so an install that did not take effect fails instead of rebooting. That path is hardcoded, so `--root` must stay `/mnt`. Skipped with `disable_automatic_reboot`, since Panix then never reboots. |
 | `profile_add_command`, `nix_env_command` (profile set) | Judged by exit status alone. A wrapper that exits 0 without doing the work reports success. The built-in commands instead require their profile and closure operands. |
 
@@ -240,15 +237,15 @@ nixos-facter needs root, which Panix already provides; use an absolute path if t
 
 ## Environment Variables
 
-Some nix settings are only available as environment variables, with no CLI flag or `nix.conf` equivalent, such as `NIX_USER_CONF_FILES` and `NIX_CONF_DIR`.
+Use `nix.env` to set environment variables for supported steps, and the per-command field to override them for only one step.
 
 | Field | Scope | Behavior |
 |-------|-------|----------|
-| `env` | Build, copy, nixos-install, profile add | Base environment for this installable; not used for `nix-env` or validation probes |
+| `env` | Build, copy, nixos-install, package profile install | Base environment for these steps; not used for `nix-env` or flake validation |
 | `build_env` | `nix build` only | Merged on top of `env`; command-specific keys win |
 | `copy_env` | `nix copy` only | Merged on top of `env` |
 | `nixos_install_env` | `nixos-install` only | Merged on top of `env` |
-| `profile_add_env` | `nix profile add` only | Merged on top of `env` |
+| `profile_add_env` | Package profile command and its version check | Merged on top of `env` |
 
 Add this to an installable:
 
@@ -257,14 +254,16 @@ Add this to an installable:
   nix = {
     env = {
       NIX_USER_CONF_FILES = "/etc/nix/deploy-nix.conf";
-      NIX_CONF_DIR = "/etc/nix";
-      NIX_STORE_DIR = "/mnt/nix/store";
     };
-    build_env.NIX_DAEMON_SOCKET_PATH = "/tmp/alt-nix-daemon.sock";
+    build_env.NIX_USER_CONF_FILES = "/etc/nix/build-nix.conf";
   };
 }
 ```
 
+The files in this example must exist on the hosts running the corresponding steps. Local Nix commands inherit settings such as `NIX_CONFIG`, `NIX_CONF_DIR`, and `NIX_USER_CONF_FILES`. Nix reads its own configuration; Panix does not parse `nix.conf` or forward the controller's environment to remote targets. An explicit installer `PATH` is also used to locate the installer on the target.
+
+For `NIX_SSHOPTS`, the phase setting wins over `nix.env`, which wins over the inherited environment. An empty value replaces the inherited flags. Builds without `build_on` pass this value to Nix unchanged. For Panix-managed SSH stores, Panix adds the connection's options and keeps the [`-F` config selection](/guides/ssh-config/#use-an-alternate-ssh-config) consistent. Set the filename in the process environment, `nix.env`, or `ssh.extra_flags`, not in a phase override that would select a different file.
+
 :::note
-Panix-internal environment variables take precedence over user-configured keys, including `XDG_CACHE_HOME` and `NIX_SSHOPTS`. Set `ssh.extra_flags` to change a machine's SSH options. Copies between remote stores use [the destination's SSH options at both endpoints](/configuration/build-modes/#remote-mode).
+Panix still isolates the build's `XDG_CACHE_HOME` to avoid cache contention. Copies between remote stores use [the destination's SSH options at both endpoints](/configuration/build-modes/#remote-mode).
 :::

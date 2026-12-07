@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-Installable types define how a flake output is built, activated, and tracked: panix ships presets for the common types and lets you declare custom types for anything else.
+An output type tells Panix where to find a flake output, how to activate it, and whether it has a profile to track. Use a built-in type by name in `fleet.<flake>.<type>.<output>`, or define your own under `output_types`.
 
 ## Built-In Types
 
@@ -19,13 +19,13 @@ Each built-in type auto-infers its build path, activation mechanism, profile pat
 | `systemConfigs` | [system-manager](https://github.com/numtide/system-manager) | `bin/activate` |
 | `homeConfigurations` | [home-manager](https://github.com/nix-community/home-manager) | `activationPackage/activate` |
 | `nixOnDroidConfigurations` | [Nix-on-Droid](https://github.com/nix-community/nix-on-droid) | `activate` script |
-| `packages` | [Arbitrary packages](/guides/packages/) | `nix profile add` (nix profile install under Lix) |
+| `packages` | [Arbitrary packages](https://panix.xyz/guides/packages/) | `nix profile add` or `nix profile install` (target-dependent) |
 | `maidConfigurations` | [nix-maid](https://codeberg.org/viperML/nix-maid) | `bin/activate` |
 {/* OUTPUT_TYPES_END */}
 
 Every built-in type supports bootstrap. See [Two Bootstrap Modes](/guides/bootstrap/#two-bootstrap-modes) for which workflow runs for each type.
 
-System-level types activate as root (via the configured `sudo_program`, or bare when the SSH user is already root; a non-root target user can also be chosen with the `user` field, see the [configuration model](/concepts/configuration-model/)). User-level types activate as the SSH user. To deploy a user-level installable to a different user, set the `user` field on the installable (see the [configuration model](/concepts/configuration-model/)).
+`user` selects the activation identity, not the SSH login. By default, system-level types activate as root and user-level types activate as the executing user. To switch to a different `user`, the connection must execute as root. For a non-root system-level `user` that account also needs passwordless elevation through `sudo_program`. A system-level `user = "root";` is treated like leaving it unset. See the [configuration model](/concepts/configuration-model/) for profile ownership and local targets.
 
 :::note
 To get a new output type added as built-in, [open a GitHub issue](https://github.com/mihakrumpestar/panix/issues).
@@ -41,16 +41,18 @@ Installables use the built-in preset or the custom preset for their type key. Co
 | `bootstrap_mode` | no | `"nix-install"` for Nix installer bootstrap, `"nixos"` for full NixOS bootstrap, omitted for no bootstrap |
 | `output_type_attr` | no | Override the flake output attribute in the attrpath; defaults to the type key |
 | `build_path` | no | Attrpath suffix for `nix build` (e.g. `"config.system.build.toplevel"`) |
-| `activation_path` | no | Script path within the closure. Empty means `nix profile add` |
+| `activation_path` | no | Script path within the closure. Empty means install into a Nix profile |
 | `profile_path` | no | Nix profile path for generation tracking and rollback |
 | `set_profile` | no | Run `nix-env --profile --set` before activation |
 | `activation_supported_modes` | no | List of valid modes, e.g. `[ "switch" "boot" ]` |
-| `activation_non_mutating_modes` | no | Modes that do not mutate the target system; auto rollback is skipped for these |
+| `activation_non_mutating_modes` | no | Modes that skip post-activation hooks and auto rollback |
 | `activation_profile_skip_modes` | no | Modes that skip setting the profile, keeping the current generation |
 | `activation_default_mode` | no | Mode to use when no installable or workflow override applies |
 | `omit_type_from_attr_path` | no | Omit the type key from the attrpath (bare name resolution, like `packages`) |
 
-Leave `activation_path` empty for package-like outputs installed via `nix profile add` (the built-in `packages` type); set it to a script path for activation-script outputs.
+Leave `activation_path` empty for [profile-based package installs](/guides/packages/), as in the built-in `packages` type. Set it to a script path for activation-script outputs.
+
+`activation_non_mutating_modes` and `activation_profile_skip_modes` control different actions. Neither makes a deploy a dry run: earlier phases and pre-activation hooks can still run.
 
 ## Custom Output Types
 
@@ -65,11 +67,11 @@ If your flake exposes outputs under a non-standard attribute name, or you need c
     activation_default_mode = "apply";
   };
 
-  fleet.my-infra.myApps.editor.machines.workstation = { };
+  fleet.my-infra.myApps.editor.ssh.hostname = "workstation";
 }
 ```
 
-Use `myApps` directly under the flake name, just like a built-in type. Every installable under `myApps` uses the declared preset. By default the flake must expose the matching output under `myApps.editor`.
+Use `myApps` directly under the flake name, just like a built-in type. Every installable under `myApps` uses the declared preset. By default the flake must expose the matching output under `myApps.editor`. This example uses the [single-target shorthand](/configuration/reference/#fleet-and-targets): it creates a machine named `editor` and connects to `workstation`.
 
 ## Validation Rules
 
@@ -81,6 +83,8 @@ Use `myApps` directly under the flake name, just like a built-in type. Every ins
 - `set_profile = true;` requires `profile_path` to be set.
 - `bootstrap_mode = "nixos";` requires `system_level = true;` and `build_path = "config.system.build.toplevel";`.
 - Entries in `activation_non_mutating_modes` and `activation_profile_skip_modes` must be declared in `activation_supported_modes`.
+
+These are checks on the preset declaration. Choose an activation override supported by the actual command you deploy.
 
 ## Attrpath Resolution
 

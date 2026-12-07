@@ -125,7 +125,7 @@ func newTransferMachine(t *testing.T, name, hostname, bootstrapHostname string) 
 	mach.Init(name, nil)
 	mach.SSH.Hostname = hostname
 	mach.Bootstrap.SSH.Hostname = bootstrapHostname
-	require.NoError(t, mach.InitSSH("local-test", nixver.Info{}))
+	require.NoError(t, mach.InitSSH("local-test", nixver.Info{}, ""))
 
 	return mach
 }

@@ -24,6 +24,7 @@ import (
 //nolint:paralleltest // The subtests share the fixture and its process-wide cache environment.
 func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("NIX_SSHOPTS", "-o ServerAliveInterval=10")
 
 	const storePath = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-stub"
 
@@ -32,6 +33,8 @@ func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 	envPath := strings.TrimSuffix(recorded, ".argv") + ".env"
 
 	leaf := namedBuilderTestLeaf(t)
+	leaf.Installable.Nix.BuildEnv = map[string]string{"NIX_SSHOPTS": "-o ServerAliveInterval=30"}
+	leaf.Installable.Nix.CopyEnv = map[string]string{"NIX_SSHOPTS": ""}
 
 	buildExec, buildLog := realExecutionerFor(t, leaf.Machine)
 	built, err := BuildInstallable(buildExec, leaf, []string{"flake#attr"}, "system", "")
@@ -39,11 +42,12 @@ func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 
 	buildLine := testutil.LastCommandLine(t, buildLog)
 	assert.Contains(t, buildLine, "--store ssh-ng://root@10.0.0.2:2222")
-	assert.Contains(t, buildLine, "ConnectTimeout=34")
-	assert.NotContains(t, buildLine, "ConnectTimeout=12")
+	assert.NotContains(t, buildLine, "NIX_SSHOPTS")
 	buildEnv := readPhaseTestFile(t, envPath)
 	assert.Contains(t, buildEnv, "ConnectTimeout=34")
 	assert.NotContains(t, buildEnv, "ConnectTimeout=12")
+	assert.Contains(t, buildEnv, "ServerAliveInterval=30")
+	assert.NotContains(t, buildEnv, "ServerAliveInterval=10")
 	assert.Equal(t, "ssh-ng://root@10.0.0.2:2222", built.StoreURL)
 	assert.Equal(t, storePath, built.Closure)
 	assert.Equal(t, []string{
@@ -58,29 +62,24 @@ func TestBuildAndCopyUseNamedBuilder(t *testing.T) {
 
 	leaf.Installable.Preset.Bootstrap = installable.BootstrapNixOS
 
-	for _, tt := range []struct {
-		name            string
-		transferClosure bool
-		destination     string
-	}{
-		{"installer tool goes to the live store", false, "ssh-ng://root@10.0.0.1:22"},
-		{"system closure goes to the future root", true, "ssh-ng://root@10.0.0.1:22?remote-store=local?root=/mnt"},
+	for _, tt := range []struct{ name, futureStoreQuery string }{
+		{"installer tool goes to the live store", ""},
+		{"system closure goes to the future root", "?remote-store=local?root=/mnt"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			copyExec, copyLog := realExecutionerFor(t, leaf.Machine)
-			require.NoError(t, CopyClosure(copyExec, leaf, built, tt.transferClosure))
+			require.NoError(t, CopyClosure(copyExec, leaf, built, tt.futureStoreQuery != ""))
 
 			assert.Equal(t, []string{
-				"copy", "--from", built.StoreURL, "--to", tt.destination,
+				"copy", "--from", built.StoreURL, "--to", "ssh-ng://root@10.0.0.1:22" + tt.futureStoreQuery,
 				"--extra-experimental-features", "nix-command flakes", "--no-check-sigs", storePath,
 			}, readStubArgv(t, recorded))
 
-			copyLine := testutil.LastCommandLine(t, copyLog)
-			assert.Contains(t, copyLine, "ConnectTimeout=12", "the copy must retain the destination's SSH options")
-			assert.NotContains(t, copyLine, "ConnectTimeout=34")
+			assert.NotContains(t, testutil.LastCommandLine(t, copyLog), "NIX_SSHOPTS")
 			copyEnv := readPhaseTestFile(t, envPath)
-			assert.Contains(t, copyEnv, "ConnectTimeout=12")
+			assert.Contains(t, copyEnv, "ConnectTimeout=12", "the copy must retain the destination's SSH options")
 			assert.NotContains(t, copyEnv, "ConnectTimeout=34")
+			assert.NotContains(t, copyEnv, "ServerAliveInterval")
 		})
 	}
 }
@@ -96,8 +95,8 @@ func namedBuilderTestLeaf(t *testing.T) *fleet.FleetLeaf {
 	builder.SSH.Port = 2222
 	builder.SSH.ExtraFlags = []string{"-o", "ConnectTimeout=34"}
 
-	require.NoError(t, target.InitSSH("local-test", nixver.Info{}))
-	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}))
+	require.NoError(t, target.InitSSH("local-test", nixver.Info{}, ""))
+	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}, ""))
 
 	inst := newLocalInstallable(t)
 	inst.Machines = tree.Entries[*machine.Machine]{
@@ -161,7 +160,7 @@ func TestBuildInstallable_RejectsConflictingStore(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 
 	builder := newRemoteMachine("10.0.0.2")
-	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}))
+	require.NoError(t, builder.InitSSH("local-test", nixver.Info{}, ""))
 
 	inst := newLocalInstallable(t)
 	inst.BuildOn = "builder"
@@ -318,7 +317,7 @@ func TestCopyClosure_BuiltInRoutes(t *testing.T) {
 	}
 
 	target := newRemoteMachine("10.0.0.1")
-	require.NoError(t, target.InitSSH("local-test", nixver.Info{}))
+	require.NoError(t, target.InitSSH("local-test", nixver.Info{}, ""))
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1,23 +1,21 @@
 ---
 import LandingSection from "./LandingSection.astro";
 import { Code } from "astro-expressive-code/components";
+import quickStartConfig from "../../../examples/panix.demo.nix?raw";
 
 const steps = [
   {
     n: "01",
     label: "Describe your fleet",
-    desc: "One Nix file. No changes to your flake.",
+    desc: "List your deployment targets in panix.nix next to flake.nix.",
     lang: "nix",
     meta: 'title="panix.nix" frame="terminal"',
-    code: `{
-  fleet.my-infra.nixosConfigurations.home-server = { };
-}
-`,
+    code: quickStartConfig,
   },
   {
     n: "02",
     label: "Deploy",
-    desc: "Runs straight from the flake, no install step.",
+    desc: "Adjust the example to match your flake outputs and SSH targets, then run:",
     lang: "sh",
     meta: 'title="sh" frame="terminal"',
     code: "nix run github:mihakrumpestar/panix -- deploy",
@@ -64,8 +62,16 @@ const steps = [
 
   @media (min-width: 50rem) {
     :global(.landing-inner) > .steps {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      align-items: start;
       gap: 1.5rem;
+    }
+  }
+
+  /* Fit the full deploy command without taking width away from the example. */
+  @media (min-width: 84rem) {
+    :global(.landing-inner:has(#quickstart)) {
+      max-width: 80rem;
     }
   }
 

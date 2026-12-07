@@ -63,7 +63,7 @@ func rsyncCommandArgs(machine *machine.Machine, activeSSH ssh.SSHClient, source 
 	if !activeSSH.IsLocal() {
 		sshArgs := activeSSH.MaybeSSHCommandArguments()
 		if len(sshArgs) != 0 {
-			transport = []string{"-e=ssh " + strings.Join(sshArgs, " ")}
+			transport = []string{"-e=" + rsyncSSHCommand(sshArgs)}
 		}
 
 		destination = activeSSH.SSHTarget() + ":" + destination
@@ -72,6 +72,23 @@ func rsyncCommandArgs(machine *machine.Machine, activeSSH ssh.SSHClient, source 
 	return argv.Argv(localSudo, machine.RsyncCommand, machine.RsyncDefaultFlags, remoteRsync,
 		[]string{"--chmod=" + rsyncChmodFlag(source.Permissions)}, ownership,
 		[]string{source.LocalPath}, transport, []string{destination})
+}
+
+// rsyncSSHCommand renders the -e value. Rsync splits on spaces and uses
+// doubled quotes instead of shell backslash escapes.
+func rsyncSSHCommand(sshArgs []string) string {
+	quoted := make([]string, len(sshArgs)+1)
+	quoted[0] = "ssh"
+
+	for i, arg := range sshArgs {
+		if arg == "" || strings.ContainsAny(arg, " '\"") {
+			arg = "'" + strings.ReplaceAll(arg, "'", "''") + "'"
+		}
+
+		quoted[i+1] = arg
+	}
+
+	return strings.Join(quoted, " ")
 }
 
 // remoteRsyncPath renders the --rsync-path value: the elevation command followed

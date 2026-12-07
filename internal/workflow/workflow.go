@@ -60,11 +60,9 @@ func NewWorkflow(ctx context.Context, conf *config.Config) (*Workflow, error) {
 			phase.Secrets:        secrets.Handler{},
 			phase.Activate: activate.Handler{
 				ActivationMode: conf.Flags.ActivationMode,
-				NixFlavor:      conf.Nix.GetFlavor(),
 			},
 			phase.Rollback: rollback.Handler{
 				TargetGeneration: conf.Flags.Generation,
-				NixFlavor:        conf.Nix.GetFlavor(),
 			},
 		},
 	}

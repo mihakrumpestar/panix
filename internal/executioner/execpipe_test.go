@@ -113,7 +113,7 @@ func newRemoteExecMachine(t *testing.T) *machine.Machine {
 		MetaInspect: atomicpointer.New[machine.MetaInspect](),
 	}
 	client := &ssh.SSHClient{Hostname: "10.0.0.1"}
-	require.NoError(t, client.Init("10.0.0.1", "local-host", nixver.Info{}))
+	require.NoError(t, client.Init("10.0.0.1", "local-host", nixver.Info{}, ""))
 
 	mach.SSH = *client
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: true})
@@ -533,10 +533,10 @@ func TestPipeCommands(t *testing.T) {
 	t.Parallel()
 
 	localClient := &ssh.SSHClient{Hostname: "local-host"}
-	require.NoError(t, localClient.Init("local-host", "local-host", nixver.Info{}))
+	require.NoError(t, localClient.Init("local-host", "local-host", nixver.Info{}, ""))
 
 	remoteClient := &ssh.SSHClient{Hostname: "10.0.0.1", Username: "deploy", Port: 22}
-	require.NoError(t, remoteClient.Init("10.0.0.1", "local-host", nixver.Info{}))
+	require.NoError(t, remoteClient.Init("10.0.0.1", "local-host", nixver.Info{}, ""))
 
 	destinationArgv := []string{"sh", "-c", `cat > /remote/out`}
 

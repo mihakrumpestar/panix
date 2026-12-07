@@ -3,6 +3,7 @@ package nixver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"strconv"
 	"time"
@@ -63,6 +64,15 @@ func (i *Info) Version() string {
 	return strconv.Itoa(i.major) + "." + strconv.Itoa(i.minor) + "." + strconv.Itoa(i.patch)
 }
 
+// UsesShellSplitSSHOptions reports whether NIX_SSHOPTS uses shell-style
+// quoting. Lix still uses whitespace tokenization; unknown versions of Nix
+// default to modern Nix's behavior.
+func (i *Info) UsesShellSplitSSHOptions() bool {
+	const shellSplitMinor = 26
+
+	return i == nil || (i.flavor != FlavorLix && (!i.hasKnownMajorMinor() || i.atLeastMajorMinor(2, shellSplitMinor)))
+}
+
 // String returns the raw nix --version output.
 func (i *Info) String() string {
 	return i.raw
@@ -90,4 +100,25 @@ func (i *Info) UnmarshalJSON(data []byte) error {
 	*i = *ParseNixVersion(raw)
 
 	return nil
+}
+
+func (i *Info) atLeastMajorMinor(major, minor int) bool {
+	return i.major > major || (i.major == major && i.minor >= minor)
+}
+
+func (i *Info) hasKnownMajorMinor() bool {
+	switch {
+	case i.minor != 0 || i.patch != 0:
+		return true
+	case i.major == 0:
+		return false
+	}
+
+	var major, minor int
+
+	// Distinguish an explicit zero from an unset minor. Scan the raw token,
+	// not the hyphen-truncated token used by parseSemver.
+	parsed, _ := fmt.Sscanf(lastField(i.raw), "%d.%d", &major, &minor)
+
+	return parsed == 2
 }

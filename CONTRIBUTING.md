@@ -27,9 +27,11 @@ Plain `go build` and `go run` need no generation step. The devenv shells with Go
 
 `task update` also records the latest stable Determinate Nix installer release and its published SHA-256 hashes for the E2E fixture. Builds use that recorded release so the guest can install from the transferred binary without network access.
 
-After changing CLI flags, the [init example](examples/panix.demo.nix), output types, or built-in themes, run `task generate` and include the regenerated `gen/` artifacts and synced docs blocks. CI's clean-tree check fails when they diverge.
+`task ci` runs `task generate` to refresh generated artifacts and docs blocks. After changing CLI flags, the [init example](examples/panix.demo.nix), output types, or built-in themes, include the regenerated tracked files. CI's clean-tree check fails when they diverge.
 
-`task docs:dev` and `task docs:build` fetch the demo GIF and generate the searchable options catalog from the Panix schema. Do not edit the generated `docs/src/generated/options.json`; update the option definitions in `nix/config/schema.nix`.
+`task generate` also refreshes the searchable options catalog from the Panix schema. `task docs:dev` and `task docs:build` regenerate it independently and fetch the demo GIF if needed. The generated `docs/src/generated/options.json` is ignored by Git; update the option definitions in `nix/config/schema.nix` instead.
+
+The [fleet example](examples/panix.demo.nix) is shared by `panix init`, the homepage, and the README. Run `task generate` to sync the README block and `devenv --profile docs shell -- task docs:build` to check the rendered site. Quick Start uses a separate [single-host example](docs/src/snippets/panix.quickstart.nix).
 
 ## Binary cache
 
@@ -44,7 +46,7 @@ The GitHub Actions workflows use slim devenv profiles so each job only realizes 
 
 A plain `devenv shell` still enables every tool group. The groups are exposed as options (`panix.groups.<go|docs|e2e|release>.enable`, all default `true`) and can be toggled per invocation, e.g. `devenv --option panix.groups.e2e.enable:bool false shell`.
 
-The `task ci` pre-commit hook is registered in every profile so committing always works: it gates commits with `task ci` where the `go` group is active, and is a no-op elsewhere (including the `ci` profile, whose jobs run `task ci` explicitly).
+All profiles register the same pre-commit hook, `task ci`. Use a shell with the Go toolchain when committing; the docs-only profile is intended for working on the site.
 
 ## Release process
 
@@ -56,7 +58,7 @@ task release            # opens your editor to pick the version, then pauses
 task release:publish    # shows the section, confirms, then creates the GitHub release
 ```
 
-`task release` writes `gen/VERSION`, runs `go generate ./...` and prepends the generated section to `CHANGELOG.md`, then pauses while you write the release description under the new heading. On Enter it commits with `chore: bump version to X.Y.Z`, pushes and creates the tag. It refuses to run when a local `vX.Y.Z` tag or a `CHANGELOG.md` section for that version already exists; drop prepared changes with `git restore CHANGELOG.md gen/`. Set `RELEASE_OFFLINE=1` to render without GitHub PR links and author logins.
+When the version changes, `task release` writes `gen/VERSION` and runs `task generate`. It then prepends the generated section to `CHANGELOG.md` and pauses while you write the release description under the new heading. On Enter it commits with `chore: bump version to X.Y.Z`, pushes and creates the tag. It refuses to run when a local `vX.Y.Z` tag or a `CHANGELOG.md` section for that version already exists; drop prepared changes with `git restore CHANGELOG.md gen/`. Set `RELEASE_OFFLINE=1` to render without GitHub PR links and author logins.
 
 `task release:publish` extracts the `gen/VERSION` section from `CHANGELOG.md`, shows it and, after the y/N confirmation, creates the GitHub release with `gh release create "vX.Y.Z" --notes-file -`.
 

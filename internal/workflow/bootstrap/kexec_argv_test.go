@@ -46,7 +46,7 @@ func TestStageKexecTarball_BootstrapSSHUser(t *testing.T) {
 	mach := newKexecMachine(t, false)
 
 	bootstrapClient := &ssh.SSHClient{Hostname: "10.0.0.9", Port: 22, Username: "bootstrap-admin"}
-	require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}))
+	require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}, ""))
 	mach.Bootstrap.SSH = *bootstrapClient
 	mach.State.Store(&machine.State{ActiveSSH: machine.SSHTypeBootstrap})
 	exc, phaseLog := realBootstrap(t, mach)

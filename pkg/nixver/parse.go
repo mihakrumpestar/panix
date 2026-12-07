@@ -35,19 +35,19 @@ func detectFlavor(s string) Flavor {
 }
 
 func parseSemver(s string) (int, int, int) {
-	parts := strings.Fields(s)
-	if len(parts) == 0 {
-		return 0, 0, 0
-	}
-
-	ver := parts[len(parts)-1]
-	if idx := strings.IndexByte(ver, '-'); idx >= 0 {
-		ver = ver[:idx]
-	}
-
 	var major, minor, patch int
 
+	ver, _, _ := strings.Cut(lastField(s), "-")
 	_, _ = fmt.Sscanf(ver, "%d.%d.%d", &major, &minor, &patch)
 
 	return major, minor, patch
+}
+
+func lastField(s string) string {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+
+	return fields[len(fields)-1]
 }

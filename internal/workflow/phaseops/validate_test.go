@@ -128,7 +128,7 @@ func TestValidateTargetUser_LocalUsesRunningUser(t *testing.T) {
 
 	// Local machine with the default root SSH username.
 	client := &ssh.SSHClient{Hostname: "local-test"}
-	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
+	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}, ""))
 
 	mach := &machine.Machine{
 		State:       atomicpointer.New[machine.State](),

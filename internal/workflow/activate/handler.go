@@ -19,14 +19,12 @@ import (
 	"github.com/mihakrumpestar/panix/internal/workflow/phaseops"
 	"github.com/mihakrumpestar/panix/nix/config"
 	"github.com/mihakrumpestar/panix/pkg/argv"
-	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/shellquote"
 	"github.com/pkg/errors"
 )
 
 type Handler struct {
 	ActivationMode flags.ActivationMode
-	NixFlavor      nixver.Flavor
 }
 
 func (h Handler) RunPhase(exc *executioner.Executioner, fleetLeaf *fleet.FleetLeaf) error {
@@ -67,7 +65,7 @@ func (h Handler) RunPhase(exc *executioner.Executioner, fleetLeaf *fleet.FleetLe
 		}
 	}
 
-	return executeActivation(exc, h.ActivationMode, h.NixFlavor, fleetLeaf, systemClosure, &fleetLeaf.Installable.Nix)
+	return executeActivation(exc, h.ActivationMode, fleetLeaf, systemClosure, &fleetLeaf.Installable.Nix)
 }
 
 func isConfirmedBootstrapped(metaInspect *machine.MetaInspect) bool {
@@ -96,7 +94,6 @@ func validateNixOSInstallTarget(metaInspect *machine.MetaInspect) error {
 func executeActivation(
 	exc *executioner.Executioner,
 	activationMode flags.ActivationMode,
-	nixFlavor nixver.Flavor,
 	fleetLeaf *fleet.FleetLeaf,
 	closure string,
 	nixCfg *nix.NixConfig,
@@ -124,7 +121,7 @@ func executeActivation(
 		return errors.Wrap(preErr, "pre activation hooks failed")
 	}
 
-	activationErr := phaseops.Activate(exc, fleetLeaf.Machine, *preset, closure, mode, fleetLeaf.Installable.User, nixCfg, nixFlavor)
+	activationErr := phaseops.Activate(exc, fleetLeaf.Machine, *preset, closure, mode, fleetLeaf.Installable.User, nixCfg)
 	// A non-mutating activation needs neither follow-up hooks nor rollback.
 	if slices.Contains(preset.NonMutatingModes, mode) {
 		return activationErr //nolint:wrapcheck // error already reports the failing step
@@ -141,13 +138,14 @@ func executeActivation(
 		return errors.Wrap(postErr, "post activation hooks failed")
 	}
 
-	// Rollback needs a profile and a live context; a cancelled context would
-	// bury the original failure under rollback noise.
-	if !fleetLeaf.Machine.AutoRollback || preset.ProfilePath == "" || errors.Is(activationErr, context.Canceled) {
+	// Rollback needs a profile and a live context. A package preflight
+	// failure stopped before Panix could change the profile.
+	if !fleetLeaf.Machine.AutoRollback || preset.ProfilePath == "" ||
+		errors.Is(activationErr, context.Canceled) || errors.Is(activationErr, phaseops.ErrPackageActivationPreflight) {
 		return activationErr //nolint:wrapcheck // error already reports the failing step
 	}
 
-	return autoRollbackToPreviousGeneration(exc, fleetLeaf, *preset, nixCfg, nixFlavor, activationErr)
+	return autoRollbackToPreviousGeneration(exc, fleetLeaf, *preset, nixCfg, activationErr)
 }
 
 // Hook phases exported to hooks as PANIX_HOOK_PHASE.
@@ -183,7 +181,6 @@ func autoRollbackToPreviousGeneration(
 	fleetLeaf *fleet.FleetLeaf,
 	preset installable.Preset,
 	nixCfg *nix.NixConfig,
-	nixFlavor nixver.Flavor,
 	originalErr error,
 ) error {
 	metaInspect := fleetLeaf.Machine.MetaInspect.Load()
@@ -213,7 +210,7 @@ func autoRollbackToPreviousGeneration(
 	}
 
 	resolveErr, rollbackErr := phaseops.ActivateGeneration(
-		exc, fleetLeaf.Machine, preset, fleetLeaf.Installable.User, targetGen, nixCfg, nixFlavor)
+		exc, fleetLeaf.Machine, preset, fleetLeaf.Installable.User, targetGen, nixCfg)
 	if resolveErr != nil {
 		return errors.Wrapf(originalErr, "auto-rollback failed to resolve generation: %v", resolveErr)
 	}
@@ -310,9 +307,9 @@ func requireInstalledClosure(profilePath, installed, systemClosure string) error
 }
 
 // nixosInstallArgv builds the un-elevated nixos-install argv and the label the
-// step reports: the configured command with its executable resolved on PATH, the
-// env(1) prefix, the default flags (which carry the system closure and the
-// target root), then the extra flags.
+// step reports: the configured command with its executable resolved using the
+// effective installer PATH, the env(1) prefix, the default flags (which carry
+// the system closure and the target root), then the extra flags.
 func nixosInstallArgv(
 	exc *executioner.Executioner,
 	nixCfg *nix.NixConfig,
@@ -341,19 +338,23 @@ func nixosInstallArgv(
 		)
 	}
 
-	resolved, err := resolveCommandPath(exc, command[0])
+	installEnv := nixCfg.GetNixosInstallEnv()
+
+	var pathAssignment string
+
+	if index := slices.IndexFunc(installEnv, func(entry string) bool { return strings.HasPrefix(entry, "PATH=") }); index >= 0 {
+		pathAssignment = installEnv[index]
+	}
+
+	resolved, err := resolveCommandPath(exc, command[0], pathAssignment)
 	if err != nil {
 		return nil, "", err
 	}
 
-	installArgv := executioner.WithEnv(nixCfg.GetNixosInstallEnv(), argv.Argv(
-		[]string{resolved},
-		command[1:],
-		flags,
-		nixCfg.NixosInstallFlags,
-	))
+	installArgv := argv.Argv(command, flags, nixCfg.NixosInstallFlags)
+	installArgv[0] = resolved
 
-	return installArgv, strings.Join(command, " "), nil
+	return executioner.WithEnv(installEnv, installArgv), strings.Join(command, " "), nil
 }
 
 // isSSHDisconnect reports ssh's connection-lost exit status (255), which a
@@ -369,9 +370,18 @@ func isSSHDisconnect(err error) bool {
 // resolveCommandPath resolves commands un-elevated, because sudo's
 // secure_path excludes the nix profile directories where installer
 // commands live on non-NixOS hosts; absolute paths pass through unchanged.
-func resolveCommandPath(exc *executioner.Executioner, cmdName string) (string, error) {
+// An empty pathAssignment means inherit PATH; "PATH=" explicitly empties it.
+func resolveCommandPath(exc *executioner.Executioner, cmdName, pathAssignment string) (string, error) {
 	if strings.HasPrefix(cmdName, "/") {
 		return cmdName, nil
+	}
+
+	lookupScript := "command -v -- " + shellquote.Quote(cmdName)
+
+	lookupArgv := []string{"sh", "-c", lookupScript}
+	if pathAssignment != "" {
+		// Start sh on the target's ordinary PATH, then set PATH for the lookup.
+		lookupArgv = []string{"sh", "-c", `PATH="${1#PATH=}"; ` + lookupScript, "--", pathAssignment}
 	}
 
 	var resolved string
@@ -380,7 +390,7 @@ func resolveCommandPath(exc *executioner.Executioner, cmdName string) (string, e
 		"resolve "+cmdName,
 		fmt.Sprintf("resolving %s path", cmdName),
 		"failed to resolve "+cmdName,
-		[]string{"sh", "-c", "command -v -- " + shellquote.Quote(cmdName)},
+		lookupArgv,
 		phaseops.CaptureResult(&resolved, cmdName, func(log *command.CommandLog) (string, error) {
 			path := strings.TrimSpace(log.Output.String())
 			if path == "" {
@@ -394,11 +404,8 @@ func resolveCommandPath(exc *executioner.Executioner, cmdName string) (string, e
 			return errors.Errorf("%s not found on PATH on the target (command -v failed: %v)", cmdName, err)
 		}),
 	)
-	if err != nil {
-		return "", errors.Wrapf(err, "%s resolution failed", cmdName)
-	}
 
-	return resolved, nil
+	return resolved, errors.Wrapf(err, "%s resolution failed", cmdName)
 }
 
 // Helpers

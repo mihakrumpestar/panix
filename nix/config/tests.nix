@@ -1,9 +1,15 @@
 { lib, contextPath }:
 let
   fixture = ./testdata/panix.nix;
+  # Match the CLI's preset registry.
   builtinOutputTypes = [
+    "darwinConfigurations"
+    "homeConfigurations"
+    "maidConfigurations"
+    "nixOnDroidConfigurations"
     "nixosConfigurations"
     "packages"
+    "systemConfigs"
   ];
   evaluate = modules: import ./eval.nix { inherit lib modules builtinOutputTypes; };
   rejects = modules: !(builtins.tryEval ((evaluate modules).result)).success;
@@ -25,8 +31,14 @@ let
   ];
   onInstallable = definitions: withFixture { fleet.alpha.packages.alpha = definitions; };
   onDisabledMachine = definitions: onInstallable { machines.alpha = definitions; };
-  nixosWeb = definitions: {
-    fleet.example.nixosConfigurations.web = definitions;
+  webOutput = type: definitions: {
+    fleet.example.${type}.web = definitions;
+  };
+  customType = {
+    output_types.desktops = {
+      system_level = false;
+      output_type_attr = "desktopProfiles";
+    };
   };
   secretWithMode = permissions: {
     inherit permissions;
@@ -41,7 +53,10 @@ let
     empty_installables = [ { fleet.example.packages = { }; } ];
     metadata_only_flake = [ { fleet.example.disabled = true; } ];
     empty_machines = [ { fleet.example.packages.example.machines = { }; } ];
-    missing_package_machines = [ { fleet.example.packages.example = { }; } ];
+    empty_default_machines = [
+      customType
+      (webOutput "desktops" { machines = lib.mkOptionDefault { }; })
+    ];
     legacy_flakes_wrapper = [ { fleet.flakes.example.packages.tool.machines.host = { }; } ];
     legacy_installables_wrapper = [
       { fleet.example.installables.packages.tool.machines.host = { }; }
@@ -50,18 +65,27 @@ let
     unknown_type_on_disabled_flake = withFixture {
       fleet.example = {
         disabled = true;
-        undeclared.tool.machines.host = { };
+        undeclared.tool = { };
       };
     };
     reserved_url_type = withFixture { output_types.url.system_level = false; };
     reserved_disabled_type = withFixture { output_types.disabled.system_level = false; };
-    empty_nixos_machines = [ (nixosWeb { machines = { }; }) ];
+    empty_nixos_machines = [ (webOutput "nixosConfigurations" { machines = { }; }) ];
     mixed_nixos_machine_settings = [
-      (nixosWeb { machines = lib.mkDefault { peer = { }; }; })
-      (nixosWeb { ssh.hostname = "web.example.com"; })
+      (webOutput "nixosConfigurations" { machines = lib.mkDefault { peer = { }; }; })
+      (webOutput "nixosConfigurations" { ssh.hostname = "web.example.com"; })
     ];
-    invalid_disabled_nixos_machine = [
-      (nixosWeb {
+    mixed_imported_machine_settings = onInstallable { ssh.username = "root"; };
+    mixed_disabled_machine_settings = [
+      customType
+      (webOutput "desktops" { machines = lib.mkOptionDefault { peer = { }; }; })
+      (webOutput "desktops" {
+        disabled = true;
+        tags = [ ];
+      })
+    ];
+    invalid_disabled_inline_machine = [
+      (webOutput "packages" {
         disabled = true;
         ssh.port = 65536;
       })
@@ -91,7 +115,6 @@ let
     removed_flake_metadata_command = onInstallable { nix.flake_metadata_command = [ "nix" ]; };
     removed_fleet_defaults = withFixture { fleet.ssh.username = "root"; };
     removed_flake_attributes = withFixture { fleet.alpha.tags = [ "old" ]; };
-    removed_installable_attributes = onInstallable { ssh.username = "root"; };
     config_flag_is_invocation_only = withFixture { flags.config = "panix.nix"; };
     rollback_generation_is_invocation_only = withFixture { flags.rollback_generation = -1; };
     numeric_project_duration = withFixture { flags.runtime.disconnect_timeout = 5000000000; };
@@ -101,11 +124,17 @@ in
   options_without_project =
     let
       docs = lib.optionAttrSetToDocList (evaluate [ ]).options;
-      documented =
-        name: builtins.any (option: lib.last option.loc == name && option.description != null) docs;
+      output = "fleet.<name>.<name>.<name>";
+      documented = name: builtins.any (option: option.name == name && option.description != null) docs;
+      paths = [
+        "${output}.build_on"
+        "${output}.machines"
+        "${output}.ssh.hostname"
+        "${output}.machines.<name>.secrets.*.permissions"
+        "output_types.<name>.system_level"
+      ];
     in
-    assert documented "build_on" && documented "permissions" && documented "system_level";
-    true;
+    check (lib.genAttrs paths documented);
 
   valid_imports_and_wire_values = check {
     flake_order = keysEqual fleet.flakes [
@@ -202,8 +231,10 @@ in
 
   selection = import ./selection-tests.nix { inherit lib builtinOutputTypes; };
 
-  nixos_single_machine =
+  single_machine = lib.genAttrs (builtinOutputTypes ++ [ "desktops" ]) (
+    type:
     let
+      web = webOutput type;
       settings = {
         ssh.hostname = "web.example.com";
         ssh.port = 2222;
@@ -212,20 +243,28 @@ in
         bootstrap.ssh.hostname = "installer.example.com";
         activation_hooks.post = [ "printf ready" ];
       };
-      config = {
+      installableSettings = {
         build_on = "web";
         nix.copy_flags = [ "--substitute-on-destination" ];
       };
       shorthand = [
-        (nixosWeb (config // settings))
-        (nixosWeb { hardware_config.path = "./web-hardware.nix"; })
+        { imports = [ (web (installableSettings // settings)) ]; }
+        (web {
+          hardware_config.path = "./web-hardware.nix";
+          ssh.hostname = lib.mkDefault "default.example.com";
+          tags = lib.mkBefore [ "deployment" ];
+        })
       ];
       explicit = [
-        (nixosWeb (
-          config
+        (web (
+          installableSettings
           // {
             machines.web = settings // {
               hardware_config.path = "./web-hardware.nix";
+              tags = [
+                "deployment"
+                "canary"
+              ];
             };
           }
         ))
@@ -233,22 +272,39 @@ in
       select =
         tags: modules:
         (import ./eval.nix {
-          inherit lib modules builtinOutputTypes;
+          inherit lib builtinOutputTypes;
+          modules = lib.optional (type == "desktops") customType ++ modules;
           tagOverride = tags;
         }).result;
+      bareOutput = select [ ] [ (web { }) ];
+      bareFlake = firstValue bareOutput.fleet.flakes;
+      bareInstallable = firstValue (firstValue bareFlake.installables);
+      readModule =
+        { config, ... }:
+        {
+          flags.local_machine_hostname = config.fleet.example.${type}.web.machines.web.ssh.hostname;
+        };
     in
     check {
       bare_output_uses_its_name =
-        (evaluate [ (nixosWeb { }) ]).result == (evaluate [ (nixosWeb { machines.web = { }; }) ]).result;
+        keysEqual bareInstallable.machines [ "web" ]
+        && bareOutput == select [ ] [ (web { machines.web = { }; }) ];
       same_wire_fields_and_values = select [ "canary" ] shorthand == select [ "canary" ] explicit;
       explicit_default_does_not_infer_a_machine =
-        (evaluate [ (nixosWeb { machines = lib.mkOptionDefault { peer = { }; }; }) ]).result
-        == (evaluate [ (nixosWeb { machines.peer = { }; }) ]).result;
+        (select [ ] [ (web { machines = lib.mkOptionDefault { peer = { }; }; }) ])
+        == (select [ ] [ (web { machines.peer = { }; }) ]);
+      conditional_machine_map_can_be_absent =
+        select [ ] [ (web { machines = lib.mkIf false { peer = { }; }; }) ] == bareOutput;
+      modules_see_flat_topology =
+        (select [ ] (shorthand ++ [ readModule ])).flags.local_machine_hostname == "web.example.com";
+      custom_output_type_attr =
+        type != "desktops" || (firstValue bareOutput.output_types).output_type_attr == "desktopProfiles";
       output_name_is_a_tag = (select [ "web" ] shorthand).fleet == (select [ ] explicit).fleet;
       unmatched_machine_is_omitted = (select [ "missing" ] shorthand).fleet.flakes == [ ];
       disabled_installable_is_omitted =
-        (select [ ] (shorthand ++ [ (nixosWeb { disabled = true; }) ])).fleet.flakes == [ ];
-    };
+        (select [ ] (shorthand ++ [ (web { disabled = true; }) ])).fleet.flakes == [ ];
+    }
+  );
 
   permission_modes =
     let

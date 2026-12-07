@@ -5,9 +5,13 @@ sidebar:
   order: 8
 ---
 
-Capture the full state of a deployment workflow at a point in time, then replay it later in the TUI for inspection, debugging, or sharing (for example, as context for an LLM).
+Save a deployment's state and logs from the live TUI, then reopen them later to inspect a failure without contacting the targets. Replay doesn't resume the deployment.
 
-A snapshot is a JSON file containing machine states, phase results, command outputs, inspect metadata, timing information, and the TUI theme selection. The captured workflow data replays without the original project or theme files. Real snapshot examples live in the [`examples`](https://github.com/mihakrumpestar/panix/tree/main/examples) directory. Here is what one contains (trimmed for brevity):
+:::caution[Review a snapshot before sharing]
+Snapshots include resolved settings, command text, paths, and retained log output. Private file permissions are not redaction. Review and remove sensitive data before sending a snapshot to anyone or attaching it to an issue.
+:::
+
+A snapshot is a JSON replay record, not a `panix.nix` example. The [`examples`](https://github.com/mihakrumpestar/panix/tree/main/examples) directory contains past captures. This one is a trimmed historical example from Panix 0.12.0:
 
 ```json
 {
@@ -156,7 +160,7 @@ Each machine carries `meta_inspect` (reachability, OS, architecture, generations
 
 ## Taking Snapshots
 
-Three ways to take a snapshot:
+The live TUI can take a snapshot in three ways:
 
 | Method | Description |
 |--------|-------------|
@@ -180,11 +184,11 @@ panix snapshot --path panix-snapshot-1776379281-1776379290-manual-x7k2m9.json
 
 Replay opens the familiar TUI view with all phase statuses, build logs, command outputs, and machine stats frozen at the time the snapshot was taken. Phases and commands that were running at capture time also appear as running (loading spinners). The `r` (retry) and `ctrl+r` (restart) keybinds are disabled since the workflow is not running.
 
-Replay looks up the saved theme name using the standard [Nix theme lookup](/configuration/themes/). If the snapshot records an explicit `flags.tui.themes_file`, it replaces the local `panix-themes.nix`. Relative paths are resolved from the directory where you run `panix snapshot`, not from the snapshot's directory. Pass `--tui.themes-file ./other-themes.nix` to replace the saved path, or `--tui.themes-file=` to use default discovery.
+Replay looks up the saved theme name using the standard [Nix theme lookup](/configuration/themes/). If the snapshot records an explicit `flags.tui.themes_file`, it replaces the local `panix-themes.nix`. Relative paths resolve from your working directory, not the snapshot's directory. Pass `--tui.themes-file ./other-themes.nix` to replace that path, or `--tui.themes-file=` to ignore it and discover themes in your working directory and user config.
 
 Missing or invalid theme files do not stop replay. If the saved theme cannot be found, Panix uses the built-in `panix` theme.
 
-Nix theme files are code. When replaying a shared snapshot, use a theme path you trust. Replay treats `flags.config` as metadata: it does not evaluate the original deployment project or start profilers recorded in the snapshot.
+Nix theme files are code. When replaying a shared snapshot, override its recorded theme path and use only theme files you trust. Replay treats `flags.config` as metadata: it does not evaluate the original deployment project or start profilers recorded in the snapshot.
 
 For the `panix snapshot` command, see [Other Commands](/cli/other-commands/); for the `--snapshot.*` capture flags, see [Deploy Flags](/cli/deploy/).
 

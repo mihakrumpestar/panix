@@ -5,7 +5,16 @@ sidebar:
   order: 1
 ---
 
-Every panix invocation follows `panix <command> [flags]`. The generated help below lists all commands; each reference page covers one command in depth.
+Use `panix <command> --help` for that command's flags, or `panix` for the command list. If you haven't installed Panix, substitute `nix run github:mihakrumpestar/panix --` for `panix` in these examples.
+
+| What you want to do | Command |
+|---------------------|---------|
+| Write a starting `panix.nix` | [`panix init`](/cli/other-commands/#init) |
+| Validate settings and review selected targets | [`panix config eval`](/cli/other-commands/#config-eval) |
+| Find derivation paths without building | [`panix eval`](/cli/other-commands/#eval) |
+| Build without transferring or activating | [`panix build`](/cli/other-commands/#build) |
+| Preview phases without connecting to hosts | [`panix deploy --dry-run`](/cli/deploy/#dry-run) |
+| Deploy to the selected targets | [`panix deploy`](/cli/deploy/) |
 
 {/* CLI_HELP_START */}
 ```sh

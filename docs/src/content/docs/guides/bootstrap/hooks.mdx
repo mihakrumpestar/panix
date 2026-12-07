@@ -7,15 +7,15 @@ sidebar:
 
 Run commands at fixed points during the bootstrap process.
 
-Each hook is a shell script string run with `sh -c` as the unprivileged SSH user on the target. For elevated commands, use passwordless `sudo`: Panix cannot answer prompts. Use POSIX syntax. On Debian-family targets `sh` is dash, so Bash features like `[[` and arrays will fail.
+Each hook is a shell string run with `sh -c` as the executing user, which may be root. Panix does not elevate hooks automatically. If a non-root hook needs elevation, configure non-interactive privileges first. Write POSIX shell commands rather than relying on Bash syntax.
 
 Hooks run as part of a bootstrap that actually runs; they do not trigger one, so on a machine that is already bootstrapped (or already has Nix) they are skipped unless `force_bootstrap` is set.
 
 | Hook | When it runs | SSH used |
 |------|--------------|----------|
-| `post_bootstrap_hooks` | After disko partitioning, or after the Nix installer (Nix installer bootstrap) | Bootstrap SSH for the NixOS bootstrap (regular SSH when force-bootstrapping without bootstrap SSH configured); regular SSH for the Nix installer bootstrap |
-| `post_bootstrap_install_hooks` | NixOS bootstrap only: after `nixos-install`, before reboot | Bootstrap SSH (regular SSH when force-bootstrapping without bootstrap SSH configured) |
-| `post_bootstrap_provisioned_hooks` | NixOS bootstrap only: after reboot into new system, or immediately in the installer when automatic reboot is disabled | Regular SSH after reboot; bootstrap SSH without reboot |
+| `post_bootstrap_hooks` | After disk preparation or after the Nix installer step | Current connection |
+| `post_bootstrap_install_hooks` | NixOS bootstrap only: after `nixos-install`, before reboot | Current installer connection |
+| `post_bootstrap_provisioned_hooks` | NixOS bootstrap only: after reboot, or in the installer if automatic reboot is disabled | Regular SSH after reboot; current installer connection otherwise |
 
 ## Special Hook Commands
 
@@ -23,6 +23,25 @@ Hooks run as part of a bootstrap that actually runs; they do not trigger one, so
 - `waitForOffline`: Wait for machine to become unreachable (useful during reboot)
 
 These two are exact-match keywords, not shell commands: anything else, including `waitForOnline && echo up`, runs as a shell script via `sh -c`.
+
+The wait keywords probe reachability of the active SSH endpoint. They don't switch endpoints or verify authentication or service health. Use Panix's automatic reboot for the initial reboot: a shell hook that issues `reboot` can fail on disconnect before later hooks run.
+
+### Wait Timeouts
+
+`waitForOffline` uses `flags.runtime.disconnect_timeout` (default `"5m"`). `waitForOnline` uses `flags.runtime.reconnect_timeout` (default `"10m"`). These are workflow-wide settings shared with activation hooks and Panix's automatic reboot waits.
+
+Set them at the top level of `panix.nix`, next to `fleet`:
+
+```nix
+{
+  flags.runtime = {
+    disconnect_timeout = "30s";
+    reconnect_timeout = "15m";
+  };
+}
+```
+
+For one run, use `--runtime.disconnect-timeout` and `--runtime.reconnect-timeout` on `panix deploy`. See [Runtime Tunables](/cli/deploy/#runtime-tunables) for the corresponding environment variables.
 
 ## Example
 
@@ -43,6 +62,8 @@ Set the hook lists on the machine:
 }
 ```
 
+Replace `my-service` with a service the new system should already be running. A failing command fails the phase; it doesn't undo installation.
+
 ## Disable Automatic Reboot
 
 To prevent automatic reboot after `nixos-install`, set this on the machine:
@@ -53,4 +74,4 @@ To prevent automatic reboot after `nixos-install`, set this on the machine:
 }
 ```
 
-When automatic reboot is disabled, `post_bootstrap_provisioned_hooks` still runs immediately after `nixos-install`, inside the installer environment over bootstrap SSH, before any reboot.
+When automatic reboot is disabled, `post_bootstrap_provisioned_hooks` still runs inside the installer after the post-install hooks. It uses the current installer connection, not the installed system's SSH endpoint.

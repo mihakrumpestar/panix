@@ -25,7 +25,7 @@ func NewLocalMachine(t *testing.T, isRoot bool) *machine.Machine {
 	mach := NewMachine()
 	mach.SSH = ssh.SSHClient{Hostname: hostname}
 
-	err := mach.SSH.Init(hostname, hostname, nixver.Info{})
+	err := mach.SSH.Init(hostname, hostname, nixver.Info{}, "")
 	if err != nil {
 		t.Fatalf("initialize local SSH fixture: %v", err)
 	}

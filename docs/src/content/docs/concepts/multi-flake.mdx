@@ -31,7 +31,7 @@ Your infrastructure may span multiple flakes and repositories. A Panix fleet can
 }
 ```
 
-Each flake builds independently, and each installable deduplicates builds across its machines. See the [configuration model](/concepts/configuration-model/) for how installables and machines relate.
+`infrastructure`, `monitoring`, and `secrets-management` are names in Panix, not flake output names. Each configured [installable](/concepts/configuration-model/#why-installables-are-separate-from-machines) shares its build across its targets. Use `panix deploy --tags monitoring` to select the targets from one flake.
 
 ## Flake URL Schemes
 

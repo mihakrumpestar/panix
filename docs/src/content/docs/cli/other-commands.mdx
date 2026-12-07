@@ -61,7 +61,11 @@ Inspect machines (reachability, OS, architecture, generations):
 panix inspect
 ```
 
-Runs only the Inspect phase. Useful for verifying SSH connectivity and machine states before a full deploy.
+Runs only Inspect. To preview it without contacting targets, use `panix inspect --dry-run`.
+
+:::caution
+On a NixOS installer target with `hardware_config.path` set, Inspect can generate or replace a local hardware file and mark it for Git addition. `--dry-run-with-inspect` also runs Inspect for real.
+:::
 
 ## build
 
@@ -85,9 +89,9 @@ panix hardware-config
 
 Use it when switching generators or migrating to another tool: changing `hardware_config.generate` and re-running replaces the stored file without a build, transfer, or activation. Panix marks the file for addition to Git, on a best-effort basis.
 
-It runs Inspect and then a hardware-config phase, so it has the usual TUI, console, and JSON output. The phase is not part of a deploy: Inspect already generates the file for a machine it finds in the NixOS installer, so this phase covers machines that are already installed. Machines without `hardware_config.path`, non-NixOS output types, and installer machines are skipped with the reason logged; a pre-kexec machine is an error, because the generator only exists inside the installer. Two machines may not share one path, and a run with no target fails instead of doing nothing.
+It runs Inspect and then a hardware-config phase. This phase is for already installed machines on types that support NixOS bootstrap. Inspect already captures hardware config for machines in the NixOS installer. A target that still needs kexec cannot run this command; bootstrap it instead. Set a distinct `hardware_config.path` for each target.
 
-`--dry-run` previews the commands without executing any. A generator that writes instead of printing is refused before any machine is contacted. See [Other Hardware Config Generators](/configuration/nix-flags/#other-hardware-config-generators).
+`--dry-run` previews the commands without running them. Panix rejects `nixos-generate-config` without `--show-hardware-config`. If you supply a different generator, make sure it prints a config to stdout and doesn't modify the target. See [Other Hardware Config Generators](/configuration/nix-flags/#other-hardware-config-generators).
 
 ## secrets
 
@@ -101,16 +105,16 @@ Runs Inspect, then the Secrets phase. Useful for updating secrets without a full
 
 ## rollback
 
-Rollback to a previous generation:
+Activate a selected generation. Rollback runs after Inspect and skips output types without a profile path:
 
 ```sh
-panix rollback               # Default: previous generation (--gen=-1)
+panix rollback               # Default: current generation number minus 1
 panix rollback --gen=0       # Current generation
-panix rollback --gen=-2      # Two generations before current
+panix rollback --gen=-2      # Current generation number minus 2
 panix rollback --gen=5       # Specific generation number
 ```
 
-`--gen` semantics: `0` is the current generation, `-N` is the Nth generation before current, and a positive `N` is a specific generation number.
+`--gen` counts generation numbers, not entries in a list. If the current generation is `10` and `9` was deleted, `--gen=-1` fails instead of selecting `8`.
 
 For rolling back automatically after a failed deploy, see [Auto Rollback](/guides/auto-rollback/).
 

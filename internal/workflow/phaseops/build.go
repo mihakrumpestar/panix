@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -42,15 +41,20 @@ func BuildInstallable(
 ) (installable.MetaBuild, error) {
 	out := fleetLeaf.Installable
 
-	buildSSH, storeURL, err := nixBuildTarget(fleetLeaf)
+	buildSSH, err := remoteBuilderSSH(out)
 	if err != nil {
 		return installable.MetaBuild{}, err
 	}
 
-	args := nixBuildCommand(out, installables, outLink, storeURL)
-	if storeURL != "" && nixconfig.IsStockNixBuildCommand(out.Nix.BuildCommand) && hasConflictingBuildStore(args, storeURL) {
+	var built installable.MetaBuild
+	if buildSSH != nil {
+		built.StoreURL, built.SSHConfigFile = buildSSH.NixStoreURL(), buildSSH.ConfigFile()
+	}
+
+	args := nixBuildCommand(out, installables, outLink, built.StoreURL)
+	if built.StoreURL != "" && nixconfig.IsStockNixBuildCommand(out.Nix.BuildCommand) && hasConflictingBuildStore(args, built.StoreURL) {
 		return installable.MetaBuild{}, errors.Errorf("%s: build_on %q requires --store %q; remove conflicting store flags",
-			out.Xpath, out.BuildOn, storeURL)
+			out.Xpath, out.BuildOn, built.StoreURL)
 	}
 
 	env, err := nixBuildEnv(out, buildSSH)
@@ -58,18 +62,16 @@ func BuildInstallable(
 		return installable.MetaBuild{}, err
 	}
 
-	var storePath string
-
 	dryRunPath := strcase.SnakeCase(whatIsBuilding) + "_BUILD_OUTPUT_PATH_PLACEHOLDER"
 
-	err = exc.Exec(
-		"build "+whatIsBuilding,
+	err = exc.Exec("build "+whatIsBuilding,
 		"building "+whatIsBuilding,
 		whatIsBuilding+" build failed",
-		executioner.WithEnv(env, args),
+		executioner.WithEnv(env.args, args),
 		executioner.DisableAutoSSHCommand(),
+		executioner.LocalEnv(env.private...),
 		executioner.Trim(),
-		CaptureResult(&storePath, dryRunPath, func(log *command.CommandLog) (string, error) {
+		CaptureResult(&built.Closure, dryRunPath, func(log *command.CommandLog) (string, error) {
 			path := string(style.StripANSI(log.Output.LastLine()))
 
 			if !isStorePath(path) {
@@ -86,26 +88,11 @@ func BuildInstallable(
 	log.Info().
 		Str("flake", fleetLeaf.Flake.Name.String()).
 		Str("installable", out.Name.String()).
-		Str("closure", storePath).
+		Str("closure", built.Closure).
 		Str("build_on", out.BuildOn).
-		Msgf("Built %s/%s -> %s", fleetLeaf.Flake.Name, out.Name, storePath)
+		Msgf("Built %s/%s -> %s", fleetLeaf.Flake.Name, out.Name, built.Closure)
 
-	return installable.MetaBuild{Closure: storePath, StoreURL: storeURL}, nil
-}
-
-// nixBuildTarget pairs the build's SSH options with its store URL. The leaf's
-// active SSH connection is only needed when building locally.
-func nixBuildTarget(fleetLeaf *fleet.FleetLeaf) (ssh.SSHClient, string, error) {
-	builderSSH, err := remoteBuilderSSH(fleetLeaf.Installable)
-	if err != nil {
-		return ssh.SSHClient{}, "", err
-	}
-
-	if builderSSH == nil {
-		return fleetLeaf.Machine.GetActiveSSH(), "", nil
-	}
-
-	return *builderSSH, builderSSH.NixStoreURL(), nil
+	return built, nil
 }
 
 // remoteBuilderSSH returns the named builder's active connection, which can
@@ -203,31 +190,27 @@ func combineBuildFlags(cfg *nix.NixConfig, outLink string) []string {
 	return append(filtered, "--out-link", outLink)
 }
 
-func nixBuildEnv(installable *installable.Installable, buildSSH ssh.SSHClient) ([]string, error) {
-	evalCacheEnv, err := nixEvalCacheEnv(installable.Xpath.String())
+func nixBuildEnv(installable *installable.Installable, buildSSH *ssh.SSHClient) (nixPhaseEnv, error) {
+	env, err := nixSSHPhaseEnv(installable.Nix.GetBuildEnv(), buildSSH)
 	if err != nil {
-		return nil, err
+		return nixPhaseEnv{}, errors.Wrapf(err, "%s: build environment", installable.Xpath)
 	}
 
-	// User env first so panix-internal vars (XDG_CACHE_HOME, NIX_SSHOPTS)
-	// take precedence on key conflicts.
-	return slices.Concat(installable.Nix.GetBuildEnv(), evalCacheEnv, buildSSH.MaybeNixSSHOpts()), nil
-}
-
-// nixEvalCacheEnv isolates the eval cache per configuration to avoid SQLite busy warnings
-// when building multiple configurations in parallel.
-func nixEvalCacheEnv(xpath string) ([]string, error) {
+	// Isolate each installable's eval cache to avoid SQLite busy warnings
+	// during parallel builds, even if the installable sets XDG_CACHE_HOME.
 	userCacheDir, err := os.UserCacheDir()
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to get user cache dir")
+		return nixPhaseEnv{}, errors.Wrap(err, "failed to get user cache dir")
 	}
 
-	evalCacheDir := filepath.Join(userCacheDir, "panix", xpath)
+	evalCacheDir := filepath.Join(userCacheDir, "panix", installable.Xpath.String())
 
 	err = os.MkdirAll(evalCacheDir, filepermissions.DefaultDirPermissions)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to create eval cache dir")
+		return nixPhaseEnv{}, errors.Wrap(err, "failed to create eval cache dir")
 	}
 
-	return []string{"XDG_CACHE_HOME=" + evalCacheDir}, nil
+	env.args = append(env.args, "XDG_CACHE_HOME="+evalCacheDir)
+
+	return env, nil
 }

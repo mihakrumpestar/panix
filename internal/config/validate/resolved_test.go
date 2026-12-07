@@ -248,7 +248,7 @@ func TestDeploymentSSHValues(t *testing.T) {
 			mach := addValidationMachine(out, tt.machine, "")
 			mach.SSH = tt.regular
 			mach.Bootstrap.SSH = tt.bootstrap
-			require.NoError(t, mach.InitSSH(tt.machine, nixver.Info{}))
+			require.NoError(t, mach.InitSSH(tt.machine, nixver.Info{}, ""))
 
 			err := Deployment(fleetConfig, nil, newValidationFlags())
 

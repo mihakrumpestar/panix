@@ -9,7 +9,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
-	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/pkg/errors"
 )
 
@@ -29,14 +28,13 @@ func ActivateGeneration(
 	targetUser string,
 	generation uint,
 	nixCfg *nix.NixConfig,
-	flavor nixver.Flavor,
 ) (error, error) {
 	closure, err := FindGenerationClosure(exc, mach, preset, targetUser, preset.ProfilePath, generation)
 	if err != nil {
 		return err, nil
 	}
 
-	return nil, Activate(exc, mach, preset, closure, RollbackActivationMode(preset), targetUser, nixCfg, flavor)
+	return nil, Activate(exc, mach, preset, closure, RollbackActivationMode(preset), targetUser, nixCfg)
 }
 
 // FindGenerationClosure resolves a generation link's closure path via readlink,

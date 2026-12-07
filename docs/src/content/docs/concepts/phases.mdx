@@ -7,40 +7,39 @@ sidebar:
 
 import MermaidPin from '../../../components/MermaidPin.astro';
 
-Panix executes an ordered pipeline:
+The phases below run in order **for each target**, not in lockstep across the fleet. A target is one installable and one machine. Machines receiving the same installable share its Build result.
 
 <center>
 **Inspect → Bootstrap → Build → Transfer → Secrets → Activate**
 </center>
+
+The diagram shows common paths, including standalone Build and Rollback. Phases may skip work, and commands vary by output type.
 
 ```mermaid
 flowchart LR
   subgraph Inspect
     direction TB
 
-    A1[TCP reachability] --> B1[SSH echo OK]
-    B1 --> C1[uname -m]
-    C1 --> D1[id -u]
-    D1 --> E1[cat /etc/os-release]
-    E1 --> F1[nix-env --profile --list-generations]
+    A1[Check connection] --> B1[Identify OS and architecture]
+    B1 --> C1[Check Nix and profile generations]
   end
 
   subgraph Bootstrap
     direction TB
 
-    A2[kexec] --> B2[encryption keys]
-    B2 --> C2[disko]
-    C2 --> D2[post-bootstrap hooks]
+    A2[Prepare NixOS installer] --> B2[Disk keys and disko]
+    B2 --> D2[post-bootstrap hooks]
+    C2[Install Nix if missing] --> D2
   end
 
   subgraph Per-installable
     subgraph Build
-      A3[nix build --print-out-paths]
+      A3[Build closure]
     end
   end
 
   subgraph Transfer
-    A4[nix copy --to target]
+    A4[Copy closure if needed]
   end
 
   subgraph Secrets
@@ -54,12 +53,11 @@ flowchart LR
     B6 --> C6[reboot]
     C6 --> D6[post bootstrap provisioned hooks]
 
-    E6[nix-env --profile --set] --> F6[switch-to-configuration]
+    E6[Set profile if configured] --> F6[Run activation or install package]
   end
 
   subgraph Rollback
-    A7[readlink] --> B7[nix-env --profile --set]
-    B7 --> C7[switch-to-configuration switch]
+    A7[Resolve generation] --> B7[Restore profile and activate]
   end
 
   Start --> Inspect
@@ -102,25 +100,25 @@ flowchart LR
 
 | Phase | Scope | Purpose |
 |-------|-------|---------|
-| **Inspect** | Per-machine | TCP reachability, SSH authentication, architecture and kernel detection, OS detection, Nix availability, generation discovery |
-| **Bootstrap** | Per-machine | Per installable type: NixOS bootstrap (kexec into NixOS installer if needed, encryption keys transfer if provided, disko partitioning) or Nix installer bootstrap (install Nix on targets that lack it); see the [Bootstrap guide](/guides/bootstrap/) |
+| **Inspect** | Per target | Check connectivity, OS, architecture, Nix, and generations. Can [capture hardware config](/cli/other-commands/#inspect) in the NixOS installer. |
+| **Bootstrap** | Per target | Prepare the NixOS installer and disks, install Nix, or skip if no provisioning is needed. See [Bootstrap](/guides/bootstrap/). |
 | **Build** | Per-installable | Build the installable closure via `nix build` (local or [remote mode](/configuration/build-modes/)) |
-| **Transfer** | Per-machine | `nix copy` closure to target |
-| **Secrets** | Per-machine | Transfer `local_path` files/directories via rsync, or stream `command` stdout to the remote path, with proper ownership |
-| **Activate** | Per-machine | Dispatches based on installable type: `switch-to-configuration` (nixos), `activate` (darwin/home/droid), or `nix profile add` for `packages` (`nix profile install` when Lix is detected) |
+| **Transfer** | Per target | Copy the closure into the destination store when needed. |
+| **Secrets** | Per target | Transfer configured files or command output to the destination with the requested permissions. |
+| **Activate** | Per target | Activate or install the output according to its [type](/configuration/output-types/). For a full NixOS bootstrap this is when `nixos-install` runs. |
 
 ## Standalone Phases
 
 | Phase | Scope | Purpose |
 |-------|-------|---------|
-| **Hardware-config** | Per-machine | Run the hardware config generator on an installed machine and write its output to the local `hardware_config.path`, staging it for the flake. Run by `panix hardware-config`, after Inspect; see [Other Commands](/cli/other-commands/#hardware-config) |
-| **Rollback** | Per-machine | Switch to a previous generation via the type's activation mechanism, for any type with a profile path |
+| **Hardware-config** | Per target | Capture hardware config from an installed machine with `panix hardware-config`; see [Other Commands](/cli/other-commands/#hardware-config). |
+| **Rollback** | Per target | Activate a selected generation of an output with a profile path. |
 
-Rollback also runs automatically during Activate when activation fails and the machine has `auto_rollback = true;`: see [Auto Rollback](/guides/auto-rollback/).
+After an eligible activation fails, Panix can try to reactivate the generation recorded during Inspect if `auto_rollback = true;`. See [Auto Rollback](/guides/auto-rollback/) for when it applies and what it restores.
 
 ## Scope-Aware Execution
 
-The Build phase runs once per installable, not per machine: three machines sharing an installable build once (see the [configuration model](/concepts/configuration-model/)). The closure is then transferred to each machine independently, in parallel.
+The first target to reach Build starts the build for that installable. Peers wait for its result when they reach Build, but the build does not wait for all peers to finish Inspect or Bootstrap. Transfers and activation then proceed independently. See the [configuration model](/concepts/configuration-model/) for what shares a build and [Build Modes](/configuration/build-modes/) for when to provision a remote builder separately.
 
 ## The TUI
 

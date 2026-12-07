@@ -1,9 +1,11 @@
 ---
 title: Tag-Based Filtering
-description: Deploy subsets of your fleet by selecting machines with tags.
+description: Preview and deploy selected fleet targets using topology names and machine tags.
 sidebar:
   order: 6
 ---
+
+Tags select targets, not phases. Use a topology name to select a flake, type, output, or machine, or set your own tag on a machine.
 
 ## Automatic Tags
 
@@ -31,11 +33,13 @@ Set `tags` on each machine that needs them. A machine matches its own custom tag
 
 ## Filtering
 
-Pass `--tags` to `panix deploy` to select the machines matching any of the given tags. Multiple tags are comma-separated and match with OR semantics:
+Tags match names exactly. Comma-separated tags select targets that match **any** of them, not only those that match all of them. A filter that selects nothing is an error. Disabled and excluded entries still have to pass schema checks.
 
 ```sh
-panix deploy --tags production               # all production-tagged machines
-panix deploy --tags web,nixosConfigurations  # machines matching either tag
+panix config eval --tags production
+panix config eval --tags web,nixosConfigurations
 ```
 
-Save a filter as `flags.tags = [ "production" ];`. Use `--tags=` to clear it for a run. When filtering an installable with [a remote builder](/configuration/build-modes/), keep the builder selected as well.
+[`config eval`](/cli/other-commands/#config-eval) checks the selected flakes and shows the selected targets in JSON without deploying. Review that report locally; it can contain sensitive settings. Pass the same `--tags` value to `panix deploy` once you've confirmed the selection.
+
+Save a filter as [`flags.tags`](/configuration/options/?query=flags.tags) in `panix.nix`, for example `flags.tags = [ "production" ];`. Use `--tags=` to clear it for a run. When filtering an installable with [a remote builder](/configuration/build-modes/), keep the builder selected as well.

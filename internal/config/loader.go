@@ -11,6 +11,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logger"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
+	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog/log"
 )
@@ -46,18 +47,9 @@ func LoadConfig(args flags.Args, fullValidation bool) (*Config, error) {
 		return nil, err
 	}
 
-	conf.Nix, err = nixver.Detect()
+	err = conf.initNixAndSSH()
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to detect nix implementation")
-	}
-
-	log.Info().Str("nix", conf.Nix.GetRaw()).Msg("detected nix implementation")
-
-	for leaf := range conf.Fleet.AllMachines() {
-		err = leaf.Machine.InitSSH(conf.Flags.LocalMachineHostname, *conf.Nix)
-		if err != nil {
-			return nil, errors.Wrap(err, "failed to initialize machine SSH")
-		}
+		return nil, err
 	}
 
 	err = validate.Deployment(conf.Fleet, conf.OutputTypes, &conf.Flags)
@@ -174,6 +166,31 @@ func (c *Config) initSelectedFleet() error {
 			for _, machineEntry := range output.Machines {
 				machineEntry.Value.Init(machineEntry.Key, &output.Attributes)
 			}
+		}
+	}
+
+	return nil
+}
+
+func (c *Config) initNixAndSSH() error {
+	info, err := nixver.Detect()
+	if err != nil {
+		return errors.Wrap(err, "failed to detect nix implementation")
+	}
+
+	c.Nix = info
+	log.Info().Str("nix", info.GetRaw()).Msg("detected nix implementation")
+
+	ambientSSHOpts := os.Getenv(ssh.NixSSHOptsEnv)
+	for leaf := range c.Fleet.AllMachines() {
+		nixSSHOpts, configured := leaf.Installable.Nix.Env[ssh.NixSSHOptsEnv]
+		if !configured {
+			nixSSHOpts = ambientSSHOpts
+		}
+
+		err = leaf.Machine.InitSSH(c.Flags.LocalMachineHostname, *info, nixSSHOpts)
+		if err != nil {
+			return errors.Wrap(err, "failed to initialize machine SSH")
 		}
 	}
 

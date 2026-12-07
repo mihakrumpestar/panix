@@ -17,15 +17,15 @@ func TestResolveCommandPath_RealResolution(t *testing.T) {
 
 	exc, _ := realActivation(t, newActivateMachine(t, true))
 
-	resolved, err := resolveCommandPath(exc, "sh")
+	resolved, err := resolveCommandPath(exc, "sh", "")
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(resolved, "/"), "existing command must resolve to an absolute path, got %q", resolved)
 
-	passed, err := resolveCommandPath(exc, "/usr/bin/special-install")
+	passed, err := resolveCommandPath(exc, "/usr/bin/special-install", "PATH=")
 	require.NoError(t, err)
 	assert.Equal(t, "/usr/bin/special-install", passed)
 
-	_, err = resolveCommandPath(exc, "panix-definitely-not-a-command")
+	_, err = resolveCommandPath(exc, "panix-definitely-not-a-command", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not found on PATH on the target")
 }
@@ -36,7 +36,7 @@ func TestResolveCommandPath_DryRunKeepsBareName(t *testing.T) {
 
 	exc, _ := testutil.NewDryRunExecutioner(t, newActivateMachine(t, true), phase.Activate)
 
-	resolved, err := resolveCommandPath(exc, "nixos-install")
+	resolved, err := resolveCommandPath(exc, "nixos-install", "PATH="+t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, "nixos-install", resolved)
 }

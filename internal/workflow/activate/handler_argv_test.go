@@ -229,6 +229,71 @@ func TestNixosInstallArgv_ZeroLengthPrefixFallsBackToStock(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // The subtests share the process-wide PATH fixture.
+func TestNixosInstallArgv_UsesEffectivePATHForLookup(t *testing.T) {
+	const installer = "panix-test-install"
+
+	targetBin := t.TempDir()
+	globalBin := t.TempDir()
+	installerBin := filepath.Join(t.TempDir(), "installer's $bin")
+	require.NoError(t, os.MkdirAll(installerBin, 0o700))
+
+	for _, bin := range []string{targetBin, globalBin, installerBin} {
+		//nolint:gosec // test-owned stub, only looked up, never executed
+		require.NoError(t, os.WriteFile(filepath.Join(bin, installer), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	}
+
+	t.Setenv("PATH", targetBin+":"+os.Getenv("PATH"))
+
+	for _, tt := range []struct {
+		name            string
+		env, installEnv map[string]string
+		wantArgv        []string
+	}{
+		{
+			name:     "unset inherits target PATH",
+			wantArgv: []string{filepath.Join(targetBin, installer)},
+		},
+		{
+			name:     "global PATH",
+			env:      map[string]string{"PATH": globalBin},
+			wantArgv: []string{"env", "PATH=" + globalBin, filepath.Join(globalBin, installer)},
+		},
+		{
+			name:       "installer PATH overrides global PATH",
+			env:        map[string]string{"PATH": globalBin},
+			installEnv: map[string]string{"PATH": installerBin, "PANIX_INSTALL_ONLY": "installer value"},
+			wantArgv:   []string{"env", "PANIX_INSTALL_ONLY=installer value", "PATH=" + installerBin, filepath.Join(installerBin, installer)},
+		},
+		{
+			name:       "empty installer PATH overrides global PATH",
+			env:        map[string]string{"PATH": globalBin},
+			installEnv: map[string]string{"PATH": ""},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			exc, phaseLog := realActivation(t, newActivateMachine(t, true))
+			nixCfg := &nix.NixConfig{
+				NixosInstallCommand: []string{installer},
+				Env:                 tt.env,
+				NixosInstallEnv:     tt.installEnv,
+			}
+
+			installArgv, label, err := nixosInstallArgv(exc, nixCfg, "/nix/store/closure")
+			if tt.wantArgv == nil {
+				require.ErrorContains(t, err, "not found on PATH on the target")
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantArgv, installArgv)
+			assert.Equal(t, installer, label)
+			assert.NotContains(t, testutil.LastCommandLine(t, phaseLog), "PANIX_INSTALL_ONLY")
+		})
+	}
+}
+
 // A wrapper prefix still runs the built-in installer, so the closure guard has to
 // see through it: env(1) and sudo-style prefixes put nixos-install at any index.
 func TestExecuteBootstrap_ClosureGuardSeesThroughWrapper(t *testing.T) {

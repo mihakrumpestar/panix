@@ -5,16 +5,18 @@ sidebar:
   order: 1
 ---
 
-Bootstrap provisions a target before the regular deploy workflow continues: it converts a bare-metal or existing system into a freshly installed NixOS machine without physical access or installation media, or it installs Nix itself so profile deployments can run on targets that lack it.
+Bootstrap prepares a host you can already reach over SSH. Panix can install NixOS from an installer environment or install Nix on the existing OS. To update a host that's already running NixOS, start with the [Quick Start](/getting-started/) instead.
+
+:::caution[Full NixOS bootstrap can erase disks]
+Check the disks named by your disko configuration, back up data you need, and make sure you have recovery access. First-time NixOS bootstrap can partition disks even with `allow_destructive_actions` unset. That flag is required for **forced** bootstrap, not for disko on a new target.
+:::
 
 ## Demo
 
 <iframe title="Panix bootstrap with kexec" style="aspect-ratio: 16/9; width: 100%; height: auto; border: 0px;" src="https://spectra.video/videos/embed/t2j1bDbQGS2TgLGm1RqfPH?warningTitle=0" allow="fullscreen" sandbox="allow-same-origin allow-scripts allow-popups allow-forms"></iframe>
 
 :::note
-The demo bootstraps with kexec over an existing Arch install and auto-enrolls Lanzaboote with TPM2 disk encryption bound to Secure Boot. It does not show enabling Secure Boot Audit/Setup mode in BIOS, do that before following along.
-
-Note that it was made with an older version of TUI, and therefore looks different from the current one.
+This recording shows an older Panix version provisioning over Arch with kexec. It includes a host-specific Secure Boot and disk encryption setup, not a generic recipe to copy.
 :::
 
 ## Two Bootstrap Modes
@@ -30,31 +32,22 @@ The installable type selects the bootstrap mode. [Built-in output types](/config
 
 ### The Bootstrap Flow
 
-1. **Inspect** phase detects the target OS; if not NixOS, **kexec** boots into a NixOS installer image
-2. **Disko** partitions disks according to your configuration
-3. **Transfer** the system closure
-4. **nixos-install** lays down the system
-5. **Reboot** into your new NixOS system
+Start from an SSH-accessible Linux host that can kexec or a running NixOS installer. Set up [bootstrap SSH](/guides/bootstrap/ssh/) and the regular SSH connection you'll use after installation. The flake needs the system output and, unless you skip partitioning, that output's disko script.
 
-Disk encryption keys are transferred before disko runs, and hooks can run at several points in between:
+1. **Inspect** checks the current environment. Panix uses **kexec** to enter the installer if needed and captures hardware config there if configured.
+2. **Bootstrap** transfers any disk encryption keys before running **disko** to prepare the disks. Post-bootstrap hooks run after partitioning.
+3. **Build**, **Transfer**, and **Secrets** build the system and copy the closure and regular secrets to the future system under `/mnt`.
+4. **Activate** runs `nixos-install` and post-install hooks, then reboots unless configured not to. Provisioned hooks can run after reboot.
 
-Set these options on the target machine:
+If the disks are already prepared, `bootstrap.disable_disko = true;` skips the disko build, copy, partitioning, and pre-disko key transfer. Prepare and mount the intended filesystem layout at `/mnt` yourself in that case.
 
-```nix
-{
-  bootstrap = {
-    disk_encryption_keys = [
-      {
-        local_path = "./secrets/luks.key";
-        remote_path = "/tmp/luks-key";
-      }
-    ];
-    post_bootstrap_hooks = [ "systemd-cryptenroll --tpm2-device=auto /dev/nvme0n1p2" ];
-  };
-}
+Select just the target you're provisioning, for example by assigning it a dedicated `bootstrap-new-server` [tag](/configuration/tag-filtering/). Check the selection before running the live command:
+
+```sh
+panix config eval --tags bootstrap-new-server
 ```
 
-See [Bootstrap SSH](/guides/bootstrap/ssh/) for SSH configuration, [Kexec](/guides/bootstrap/kexec/) for custom images and local tarballs, [Bootstrap Hooks](/guides/bootstrap/hooks/) for hook points, and [Force Reinstall](/guides/reinstall/) for redoing already running systems.
+This check doesn't verify the target disks or the installer connection. See [Kexec](/guides/bootstrap/kexec/) for installer images, [Bootstrap Hooks](/guides/bootstrap/hooks/) for hook points, and [Force Reinstall](/guides/reinstall/) for already installed systems.
 
 ### Hardware Config
 
@@ -76,7 +69,23 @@ After writing the file, Panix marks it for addition (`git add -N`, forced when g
 
 ### Encryption Password
 
-If your bootstrap uses disk encryption, create the password file to list in `bootstrap.disk_encryption_keys`:
+If your disko configuration needs a key file, set [`bootstrap.disk_encryption_keys`](/configuration/options/?query=disk_encryption_keys) on the machine. Use a protected local source or decrypt an encrypted file at runtime. The destination must match the path the disko configuration reads in the installer:
+
+```nix
+{
+  bootstrap.disk_encryption_keys = [
+    {
+      command = ''sops --decrypt --extract '["luks_password"]' ./secrets/server.enc.yaml'';
+      remote_path = "/run/panix/luks-key";
+      permissions = "0600";
+    }
+  ];
+}
+```
+
+Provision the decryption identity separately. Don't put a plaintext password in `panix.nix`, a flake, or a checked-in file. See [Secrets](/guides/secrets/#command-sources) for source and logging behavior.
+
+For a disposable test, create a dummy key file to use as `local_path` instead of `command`:
 
 ```sh
 # `-n` prevents adding newline (problematic for password enrollment)

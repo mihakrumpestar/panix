@@ -40,8 +40,8 @@ type WorkflowOptions struct {
 	RequireAllSuccess bool `json:"require_all_success,omitempty" help:"Abort if any task fails, primarily for CI/CD ('retry' and 'restart' keybinds are disabled in this mode)"`
 	ExitOnComplete    bool `json:"exit_on_complete,omitempty" help:"Exit TUI on completion"`
 
-	DryRun            bool   `json:"dry_run,omitempty" help:"Show what would be done without executing"`
-	DryRunWithInspect bool   `json:"dry_run_with_inspect,omitempty" help:"Show what would be done without executing, but with real inspect query"`
+	DryRun            bool   `json:"dry_run,omitempty" help:"Preview deployment commands without running them"`
+	DryRunWithInspect bool   `json:"dry_run_with_inspect,omitempty" help:"Run Inspect, which can write hardware config, and preview the remaining phases"`
 	OutLinks          bool   `json:"out_links,omitempty" help:"Create GC root outlinks for built installables (like 'nix build --out-link') in out_links_dir, structured as <flake>/<output_type>/<name>. Nix skips outlinks for remote (non-local) build stores"`
 	OutLinksDir       string `json:"out_links_dir,omitempty" help:"Directory for build outlinks" completion-predictor:"dir"`
 
@@ -70,7 +70,7 @@ type EvalFlags struct {
 
 //nolint:lll
 type RollbackFlags struct {
-	Generation int `name:"gen" json:"rollback_generation,omitempty" help:"0=current generation, -N=Nth before current, N=specific generation" default:"-1"`
+	Generation int `name:"gen" json:"rollback_generation,omitempty" help:"0=current generation, -N=current generation number minus N, N=specific generation" default:"-1"`
 }
 
 // Flags contains resolved workflow options and retains the snapshot format.
@@ -118,8 +118,8 @@ type Logging struct {
 //nolint:lll
 type Runtime struct {
 	MaxConcurrency         uint     `json:"max_concurrency" help:"Maximum concurrent workers in the worker pool (0 = unlimited)"`
-	DisconnectTimeout      Duration `json:"disconnect_timeout,omitempty" help:"Timeout for waiting for a host to disconnect during reboot (e.g. '5s', '10m')"`
-	ReconnectTimeout       Duration `json:"reconnect_timeout,omitempty" help:"Timeout for waiting for a host to reconnect after reboot (e.g. '10s', '20m')"`
+	DisconnectTimeout      Duration `json:"disconnect_timeout,omitempty" help:"Timeout for waiting for SSH to go offline during reboot or in waitForOffline hooks"`
+	ReconnectTimeout       Duration `json:"reconnect_timeout,omitempty" help:"Timeout for waiting for SSH to come online after reboot or in waitForOnline hooks"`
 	SSHReachabilityTimeout Duration `json:"ssh_reachability_timeout,omitempty" help:"TCP dial timeout for SSH reachability probe"`
 	FlakeValidationTimeout Duration `json:"flake_validation_timeout,omitempty" help:"Timeout for nix flake metadata/eval during validation"`
 }

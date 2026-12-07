@@ -10,13 +10,11 @@ import (
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/workflow/phaseops"
-	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/pkg/errors"
 )
 
 type Handler struct {
 	TargetGeneration int
-	NixFlavor        nixver.Flavor
 }
 
 // ShouldSkip with no profile path means no generations to roll back, e.g. packages.
@@ -60,7 +58,7 @@ func (h Handler) RunPhase(exc *executioner.Executioner, fleetLeaf *fleet.FleetLe
 	inst := fleetLeaf.Installable
 
 	resolveErr, activationErr := phaseops.ActivateGeneration(
-		exc, fleetLeaf.Machine, inst.Preset, inst.User, targetGenNum, &inst.Nix, h.NixFlavor)
+		exc, fleetLeaf.Machine, inst.Preset, inst.User, targetGenNum, &inst.Nix)
 	if resolveErr != nil {
 		return resolveErr //nolint:wrapcheck // error is pre-annotated with statusIfFailed
 	}

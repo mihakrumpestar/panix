@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mihakrumpestar/panix/pkg/nixver"
+	"github.com/mihakrumpestar/panix/pkg/shellquote"
 )
 
 const testUserKnownHosts = KnownHostsFile("/home/user/.ssh/known_hosts")
@@ -112,7 +114,7 @@ func decodeTestSSHConfig(t *testing.T, alias string, directives ...string) *SSHC
 func initTestSSHClient(t *testing.T, client SSHClient, machine, local string) SSHClient {
 	t.Helper()
 
-	require.NoError(t, client.Init(machine, local, nixver.Info{}))
+	require.NoError(t, client.Init(machine, local, nixver.Info{}, ""))
 
 	return client
 }
@@ -164,14 +166,84 @@ func TestInit_LocalAlias_NoSSHConfigNeeded(t *testing.T) {
 	assertSSHClientParams(t, client, "this-machine", SSHDefaultUsername, SSHDefaultPort)
 }
 
+//nolint:paralleltest // Isolate HOME from the real SSH config.
 func TestInit_RemoteAlias_NilSSHConfig(t *testing.T) {
-	t.Parallel()
+	t.Setenv("HOME", t.TempDir())
 
 	// Missing SSH config is not fatal: the remote alias remains unresolved.
 	client := initTestSSHClient(t, SSHClient{}, "remote-alias", "this-machine")
 	assert.True(t, client.hostnameIsAlias)
 	assert.False(t, client.IsLocal())
-	assertSSHClientParams(t, client, "remote-alias", SSHDefaultUsername, SSHDefaultPort)
+
+	account, err := user.Current()
+	require.NoError(t, err)
+	assertSSHClientParams(t, client, "remote-alias", account.Username, SSHDefaultPort)
+}
+
+//nolint:paralleltest // Isolate HOME and the SSH control cache.
+func TestInitSharesTheSelectedSSHConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	prepareControlSocketCache(t)
+
+	const alias = "server"
+
+	require.NoError(t, os.Mkdir(filepath.Join(home, ".ssh"), 0o700))
+	writeSSHConfigFixture(t, filepath.Join(home, ".ssh", "config"), "Host server\n HostName 192.0.2.1\n")
+
+	config := filepath.Join(home, "alternate 'config'")
+	writeSSHConfigFixture(t, config, "Host server\n HostName 192.0.2.2\n User deploy\n Port 2222\n")
+
+	override := filepath.Join(home, "override")
+	writeSSHConfigFixture(t, override, "Host server\n HostName 192.0.2.3\n User other\n Port 2223\n")
+
+	nixOpts := "-Fpreset -F " + shellquote.Quote(config)
+	for _, tt := range []struct {
+		name, nixOpts, configFile, host, user string
+		flags                                 []string
+		port                                  uint16
+	}{
+		{name: "inherited", nixOpts: nixOpts, configFile: config, host: "192.0.2.2", user: "deploy", port: 2222},
+		{name: "explicit", nixOpts: nixOpts, flags: []string{"-vF" + override}, configFile: override, host: "192.0.2.3", user: "other", port: 2223},
+		{name: "no files", nixOpts: "-F NONE", configFile: "none", host: alias, port: 22},
+		{name: "normal config files", host: "192.0.2.1", port: 22},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := SSHClient{ExtraFlags: tt.flags}
+			require.NoError(t, client.Init(alias, "local-test", nixver.Info{}, tt.nixOpts))
+			assert.Equal(t, alias, client.SSHTarget())
+			assert.Equal(t, "ssh-ng://"+alias, client.NixStoreURL())
+			assert.Equal(t, tt.host, client.Hostname)
+			assert.Equal(t, tt.port, client.Port)
+
+			if tt.user != "" {
+				assert.Equal(t, tt.user, client.Username)
+			}
+
+			sshArgs := client.MaybeSSHCommandArguments()
+			direct, err := scanSSHArgs(sshArgs)
+			require.NoError(t, err)
+			assert.Equal(t, tt.configFile, direct.configFile)
+
+			encoded, err := client.NixSSHOptions(tt.nixOpts)
+			require.NoError(t, err)
+			nixArgs, err := splitNixSSHArgs(encoded, nixver.Info{})
+			require.NoError(t, err)
+			nixOpts, err := scanSSHArgs(nixArgs)
+			require.NoError(t, err)
+			assert.Equal(t, direct.configFile, nixOpts.configFile)
+
+			if tt.configFile != "" {
+				assert.NotContains(t, sshArgs, "ControlMaster=auto", "alternate configs must not reuse the default socket")
+				assert.NotContains(t, nixArgs, "ControlMaster=auto")
+			}
+		})
+	}
+}
+
+func writeSSHConfigFixture(t *testing.T, path, config string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
 }
 
 func TestKnownHostsFile_IsTemporary(t *testing.T) {
@@ -299,8 +371,9 @@ func TestSSHConfig_RetrieveFullParamsFromSSHConfig(t *testing.T) {
 func TestSSHConfig_RetrieveFullParamsFromSSHConfig_MissingHostname(t *testing.T) {
 	t.Parallel()
 
-	_, err := retrieveTestSSHConfigParams(t, "User deploy")
-	assert.ErrorIs(t, err, ErrSSHConfigMissingHostname)
+	client, err := retrieveTestSSHConfigParams(t, "User deploy", "Port 2222")
+	require.NoError(t, err)
+	assertSSHClientParams(t, client, "my-server", "deploy", 2222)
 }
 
 func TestSSHConfig_RetrieveFullParamsFromSSHConfig_NilReceiver(t *testing.T) {

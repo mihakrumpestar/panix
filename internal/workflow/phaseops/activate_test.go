@@ -8,7 +8,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
-	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -231,40 +230,4 @@ func newWrapTestMachine(isRoot bool, sudoProgram attributes.SudoProgram) *machin
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
 
 	return mach
-}
-
-// TestProfileSubcmdForFlavor pins the flavor split: Lix needs "install" because
-// it never adopted the Nix 2.30 rename to "add".
-func TestProfileSubcmdForFlavor(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		flavor nixver.Flavor
-		want   string
-	}{
-		{
-			name:   "Nix uses add",
-			flavor: nixver.FlavorNix,
-			want:   "add",
-		},
-		{
-			name:   "Lix uses install",
-			flavor: nixver.FlavorLix,
-			want:   "install",
-		},
-		{
-			name:   "empty flavor defaults to add",
-			flavor: "",
-			want:   "add",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			assert.Equal(t, tt.want, profileSubcmdForFlavor(tt.flavor))
-		})
-	}
 }

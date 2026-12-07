@@ -69,9 +69,9 @@ func (c *NixConfig) GetNixosInstallEnv() []string {
 	return mergeEnvToSlice(c.Env, c.NixosInstallEnv)
 }
 
-// GetProfileAddEnv returns env vars for `nix profile add`: the global
-// env merged with profile-install-specific env (specific keys override
-// global). Returns KEY=VALUE strings sorted by key, or nil if neither is set.
+// GetProfileAddEnv returns env vars for the package version check and profile
+// install. Step-specific keys override global ones. Returns sorted KEY=VALUE
+// strings, or nil if neither environment is set.
 func (c *NixConfig) GetProfileAddEnv() []string {
 	return mergeEnvToSlice(c.Env, c.ProfileAddEnv)
 }

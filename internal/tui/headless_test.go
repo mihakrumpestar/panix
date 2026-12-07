@@ -341,7 +341,7 @@ func makeHeadlessProgressTestConfig(t *testing.T) *config.Config {
 
 	for leaf := range conf.Fleet.AllMachines() {
 		leaf.Machine.SSH.Hostname = "localhost"
-		require.NoError(t, leaf.Machine.SSH.Init("localhost", "localhost", nixver.Info{}))
+		require.NoError(t, leaf.Machine.SSH.Init("localhost", "localhost", nixver.Info{}, ""))
 	}
 
 	return conf

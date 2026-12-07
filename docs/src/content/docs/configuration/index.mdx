@@ -5,11 +5,11 @@ sidebar:
   order: 1
 ---
 
-Panix reads a Nix module from `panix.nix` in your working directory. Set `-c` (`--config`) or `PANIX_CONFIG` to use another file. You do not need to change any of the flakes you deploy.
+`panix.nix` tells Panix which flake outputs to deploy, which machines receive them, and which deployment settings to use. Keep the actual system or package definitions in your flakes. Panix looks for `panix.nix` in the working directory unless you set `-c` (`--config`) or `PANIX_CONFIG`.
 
-Only evaluate configuration you trust. Project evaluation is offline and restricts imports to the configuration directory, Panix's schema, and the pinned Nix library. These restrictions do not make it a sandbox for untrusted code. Checking or deploying the target flakes is separate and may require the network.
+Start with the [Quick Start](/getting-started/) to deploy one machine, or use [Options](/configuration/options/) to find a setting by name.
 
-The Nix package includes the pinned `nixpkgs.lib` in its store closure. Use a module function (`{ lib, ... }: { ... }`) to call helpers such as `lib.genAttrs`; no separate nixpkgs installation is needed. Parts of `lib` that read outside its directory, such as `lib.maintainers`, are unavailable. A plain attribute set works too.
+Only evaluate configuration you trust. Panix evaluates the project offline with restricted imports; this is not a sandbox for untrusted Nix code. Checking or deploying the target flakes is separate and may require the network. The [reference](/configuration/reference/) covers imports and the bundled Nix library.
 
 ## Fleet Tree
 
@@ -21,13 +21,13 @@ The Nix package includes the pinned `nixpkgs.lib` in its store closure. Use a mo
 }
 ```
 
-Each key under `fleet` names a flake. Put built-in or [custom output types](/configuration/output-types/#custom-output-types) directly under that key, alongside flake settings such as `url` and `disabled`.
+Read this as `fleet.<flake>.<type>.<output>`. Here, `my-flake` is Panix's name for a flake, `nixosConfigurations` is the output type, and `webserver` is the key in that flake's outputs. Put output types directly under the flake name, alongside `url` and `disabled` options.
 
-Without `machines`, this NixOS output deploys to one machine named `webserver`. Put machine settings such as `ssh`, `tags`, and `bootstrap` directly on the output. If you omit `ssh.hostname`, Panix uses `webserver` as the SSH alias.
+Without `machines`, this output deploys to one machine named `webserver`. The same shorthand works for all output types: put machine settings such as `ssh`, `tags`, and `bootstrap` directly on the output. If you omit `ssh.hostname`, Panix uses the machine name as the SSH alias.
 
-Use `machines.<name>` instead when you need different machine names or several targets. Do not mix inline machine settings with an explicit `machines` map on the same output. Other output types still require `machines`.
+Use `machines.<name>` instead when you need a different machine name or several targets. Do not mix inline machine settings with an explicit `machines` map on the same output.
 
-See the [Quick Start](/getting-started/) and [configuration model](/concepts/configuration-model/) for examples.
+See the [configuration model](/concepts/configuration-model/) for examples of sharing an output across machines.
 
 ## Top-Level Keys
 
@@ -41,6 +41,7 @@ See the [Quick Start](/getting-started/) and [configuration model](/concepts/con
 
 | Page | Contents |
 |------|----------|
+| [Options](/configuration/options/) | Search every public `panix.nix` option, with types, defaults, and examples |
 | [Configuration Reference](/configuration/reference/) | Option ownership, value syntax, saved flags, and the Nix schema |
 | [Output Types](/configuration/output-types/) | Built-in output types, preset fields, custom output types, attrpath resolution |
 | [Nix Command Flags](/configuration/nix-flags/) | Base flags, extra flags, environment variables, and command overrides |

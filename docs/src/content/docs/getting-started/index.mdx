@@ -5,50 +5,54 @@ sidebar:
   order: 1
 ---
 
+import { Code } from 'astro-expressive-code/components';
+import quickStartConfig from '../../../snippets/panix.quickstart.nix?raw';
+
+Deploy `nixosConfigurations.home-server` from a local flake to a running NixOS machine. You don't need to install Panix on the target or change the flake's outputs.
+
 ## Prerequisites
 
-- [Nix](https://nixos.org/download.html) installed on your local machine
-- [SSH key authentication](/guides/ssh-config/) to target machine(s)
-- A Nix flake with your NixOS configuration(s)
+- [Nix](https://nixos.org/download.html) with flakes enabled on your control machine.
+- A local `flake.nix` with a `nixosConfigurations.home-server` output. Substitute your own output name if it differs.
+- A running NixOS host, reachable with [SSH key authentication](/guides/ssh-config/). The SSH user needs sufficient privileges to activate a system configuration.
 
-Panix itself needs no installation: step 3 runs it with `nix run`. To add it to a flake or use the binary cache, see [Installation](/getting-started/installation/).
+Check the full [requirements](/getting-started/requirements/) for tools on each side. If the machine is not installed yet, start with the [bootstrap guide](/guides/bootstrap/).
 
 ## 1. Prepare the Remote
 
-For this example, start with an already provisioned NixOS machine you can reach over SSH. For a new machine or a live ISO, see the [bootstrap guide](/guides/bootstrap/).
+Confirm that `ssh home-server` reaches the intended machine with the intended user. This walkthrough uses the same name for the flake output and the SSH alias.
 
 ## 2. Create panix.nix
 
-From your flake directory, write `panix.nix`. For example, if your flake exposes `nixosConfigurations.home-server` and you can connect with `ssh home-server`:
+Save this as `panix.nix` next to `flake.nix`, then run Panix from that directory:
 
-```nix
-{
-  fleet.my-infra.nixosConfigurations.home-server = { };
-}
-```
+<Code code={quickStartConfig} lang="nix" title="panix.nix" />
 
-With no `url` set, Panix uses the current directory. The output name `home-server` is also the machine name and default SSH alias. To override the SSH host, put `ssh.hostname = "home-server.example.com";` inside the output block. Use an explicit `machines` map to choose a different machine name or deploy the output to multiple machines.
+- `my-infra` is a label for this flake in Panix. Omitting `url` uses the current directory.
+- `nixosConfigurations.home-server` selects the output. With `machines` omitted, `home-server` is also the machine's name and default SSH alias.
 
-For a longer example to customize, run:
-
-```sh
-nix run github:mihakrumpestar/panix -- init
-```
-
-See [Configuration](/configuration/) for options.
+If the SSH alias differs from the output name, [use the alias as the machine key](/guides/ssh-config/#use-an-ssh-alias) under `machines` instead of setting `ssh.hostname`.
 
 ## 3. Deploy
+
+First validate the project and its flake output. This does not run deployment phases:
+
+```sh
+nix run github:mihakrumpestar/panix -- config eval
+```
+
+Check that `home-server` is the selected machine in the [resolved JSON](/cli/other-commands/#config-eval). Keep the report private if it contains sensitive settings. This check doesn't test SSH access or build the system.
+
+When the target looks right, run the deployment:
 
 ```sh
 nix run github:mihakrumpestar/panix -- deploy
 ```
 
-This runs the full pipeline:
+On an existing NixOS host with this config, Panix checks the target, builds the system, copies its closure, and activates it. The [TUI](/tui/keybinds/) shows the status of each [phase](/concepts/phases/); press `r` to retry failed work.
 
-<center>
-Inspect → Bootstrap → Build → Transfer → Secrets → Activate
-</center>
+## Next steps
 
-See [concepts/phases](/concepts/phases/) for what each phase does.
-
-The interactive TUI shows real-time progress for each machine and phase. If a phase fails, press `r` to retry just the failed phases without restarting.
+- See the [CLI reference](/cli/) to build without deploying or to run Panix in automation.
+- Add [more machines or flakes](/concepts/multi-flake/) or look up a setting in [Options](/configuration/options/).
+- [Install Panix or use the binary cache](/getting-started/installation/) if you'll run it regularly.

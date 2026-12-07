@@ -46,12 +46,21 @@ const allOptions = `Showing all ${options.length} ${options.length === 1 ? 'opti
 			<div class="results-toolbar">
 				<p class="result-count" role="status" data-option-count>{allOptions}</p>
 				<details class="path-guide">
-					<summary>How to read option paths</summary>
+					<summary>How to read this reference</summary>
 					<p>
 						Replace placeholders such as <code>&lt;flake&gt;</code> and <code>&lt;machine&gt;</code> with your own names.
-						With <strong>NixOS shorthand</strong>, set machine options directly on a <code>nixosConfigurations</code> output
-						when you omit <code>machines</code>. See the <a href="/configuration/reference/">configuration reference</a> for examples.
+						With <strong>single-target shorthand</strong>, omit <code>machines</code> and set machine options directly on
+						an output of any type. The output name is also the machine key. See the
+						<a href="/configuration/reference/#fleet-and-targets">configuration reference</a> for examples.
 					</p>
+					<p>
+						Write paths Panix uses at runtime as quoted strings, such as <code>"./keys/id_ed25519"</code>, not <code>./keys/id_ed25519</code>.
+						Don't interpolate Nix paths or packages into option strings; that can attach a Nix store dependency.
+					</p>
+					<p>
+						A command list starts with the executable, for example <code>[ "nix" "build" ]</code>, and cannot be empty or contain empty strings.
+					</p>
+					<p>A default here is a schema default. Some <code>null</code> values, such as unset base flags, select a runtime default.</p>
 				</details>
 			</div>
 			<div class="empty-state" data-option-empty hidden>

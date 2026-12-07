@@ -39,7 +39,7 @@ func TestProjectSchemaDecodesIntoGo(t *testing.T) {
 	assert.Equal(t, "zulu", output.BuildOn)
 	assert.Equal(t, []string{}, output.Nix.BuildDefaultFlags)
 	assert.Equal(t, []string{"--to", "$PANIX_STORE_URL", "--no-check-sigs"}, output.Nix.CopyDefaultFlags)
-	assert.Nil(t, output.Nix.ProfileAddCommand, "Go chooses at runtime for Nix or Lix")
+	assert.Nil(t, output.Nix.ProfileAddCommand, "Go supplies the stock package command when unset")
 
 	host, ok := output.Machines.Get("zulu")
 	require.True(t, ok)

@@ -490,7 +490,7 @@ func runBuildOnValidationCase(t *testing.T, tt buildOnValidationCase, builder, l
 	}
 
 	for leaf := range fleetConfig.AllMachines() {
-		require.NoError(t, leaf.Machine.InitSSH(localHost, nixver.Info{}))
+		require.NoError(t, leaf.Machine.InitSSH(localHost, nixver.Info{}, ""))
 	}
 
 	err := Deployment(fleetConfig, nil, newValidationFlags())

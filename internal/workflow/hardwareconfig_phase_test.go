@@ -27,7 +27,7 @@ func newHardwarePhaseMachine(t *testing.T, name, hardwarePath string) *machine.M
 	mach.Logs = logs.New()
 
 	client := &ssh.SSHClient{Hostname: name}
-	require.NoError(t, client.Init(name, name, nixver.Info{}))
+	require.NoError(t, client.Init(name, name, nixver.Info{}, ""))
 
 	mach.SSH = *client
 	mach.Xpath = xpath.New("flake", "nixosConfigurations", "cfg", name)

@@ -102,6 +102,56 @@ func TestConfigEvalStandaloneNix(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(root, "flake.lock"), "target validation must not write a lock file")
 }
 
+func TestConfigEvalUsesNixSSHConfig(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	shellConfig := filepath.Join(dir, "shell-config")
+	fleetConfig := filepath.Join(dir, "fleet-config")
+
+	writeFixtureFile(t, shellConfig, "Host ssh-fixture\n HostName 192.0.2.11\n User shell-user\n Port 2211\n")
+	writeFixtureFile(t, fleetConfig, "Host ssh-fixture\n HostName 192.0.2.12\n User fleet-user\n Port 2212\n")
+
+	for _, tt := range []struct {
+		name, configLine, host, user string
+		port                         uint16
+	}{
+		{name: "inherited", host: "192.0.2.11", user: "shell-user", port: 2211},
+		{name: "installable override", configLine: `nix.env.NIX_SSHOPTS = "-F ` + fleetConfig + `";`,
+			host: "192.0.2.12", user: "fleet-user", port: 2212},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := nixTestProject(t)
+			writeFixtureFile(t, filepath.Join(root, "panix.nix"), `{
+  fleet.local.nixosConfigurations.web = {
+    machines.ssh-fixture = {};
+    `+tt.configLine+`
+  };
+}`)
+			stdout, _ := runSuccessfulCLI(t, root,
+				[]string{"NIX_SSHOPTS=-F " + shellConfig, "SSH_CONFIG=" + filepath.Join(dir, "ignored")}, "config", "eval")
+
+			var result struct {
+				Fleet fleet.Fleet `json:"fleet"`
+			}
+
+			require.NoError(t, json.Unmarshal(stdout, &result))
+			require.Len(t, result.Fleet.Flakes, 1)
+
+			for leaf := range result.Fleet.AllMachines() {
+				assert.Equal(t, "ssh-fixture", leaf.Machine.Name.String())
+				assert.Equal(t, tt.host, leaf.Machine.SSH.Hostname)
+				assert.Equal(t, tt.user, leaf.Machine.SSH.Username)
+				assert.Equal(t, tt.port, leaf.Machine.SSH.Port)
+			}
+
+			assert.Equal(t, 1, result.Fleet.MachineCount())
+		})
+	}
+}
+
 //nolint:funlen // Keep the command cases and their expected JSON together.
 func TestConfigEvalTagSelection(t *testing.T) {
 	t.Parallel()

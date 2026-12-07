@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-Browse and search `panix.nix` settings on the [Options](/configuration/options/) page. It is generated from the same Nix module schema Panix uses to validate configs.
+This page explains where to put deployment settings and how their values are resolved. For the type, default, and examples of an individual setting, use the searchable [Options catalog](/configuration/options/), generated from the schema Panix evaluates.
 
 To generate a standalone Markdown copy:
 
@@ -18,36 +18,55 @@ See [IDE Support](/configuration/ide-support/) for using the schema's `lib.optio
 
 ## Fleet and Targets
 
+Use `fleet.<flake>.<type>.<output>` to name what you deploy. For a single target of any built-in or custom type, omit `machines` and put the machine settings directly on the output:
+
 ```nix
 {
-  fleet.my-infra = {
-    url = "path:../infrastructure"; # Omit to use the current directory.
-    nixosConfigurations.web = {
-      activation_mode = "switch";
-      nix.copy_flags = [ "--substitute-on-destination" ];
+  fleet.my-infra.nixosConfigurations.web = {
+    nix.copy_flags = [ "--substitute-on-destination" ];
+    ssh.hostname = "web-01.example.com";
+    tags = [ "production" ];
+  };
+}
+```
 
-      tags = [ "production" ];
-      ssh = {
-        hostname = "web-01.example.com";
-        port = 2222;
+This creates one machine named `web`. To give targets separate names or deploy the output to several hosts, move the machine settings under `machines`, but keep `nix` and other installable settings on the output:
+
+```nix
+{
+  fleet.my-infra.nixosConfigurations.web = {
+    nix.copy_flags = [ "--substitute-on-destination" ];
+    machines = {
+      web-01 = {
+        ssh.hostname = "web-01.example.com";
+        tags = [ "production" ];
       };
-      secrets = [
-        {
-          local_path = "./secrets/web.key";
-          remote_path = "/run/secrets/web.key";
-          permissions = "0600";
-        }
-      ];
+      web-02 = { };
     };
   };
 }
 ```
 
-- `fleet` maps names to flakes. Each flake contains `url`, `disabled`, and its output-type groups. See the [configuration model](/concepts/configuration-model/) for what belongs on a flake, installable, or machine.
-- With no `machines` map, Panix evaluates this NixOS output as one machine named `web`. To use an explicit map, move the machine settings (`tags`, `ssh`, `secrets`, and so on) under `machines.<name>` and leave `activation_mode` and `nix` on the output.
-- `output_types` registers reusable [custom output types](/configuration/output-types/). An installable selects a preset by its output type key, not with a `preset` field.
-- Runtime paths (SSH keys, secret sources, outlinks, log files, local flake URLs) are **quoted strings**. Relative runtime paths are relative to where you invoke Panix, not to the configuration file. Nix source imports use path literals, e.g. `imports = [ ./machines.nix ];`, and resolve relative to the importing file.
-- Write permission modes as four-digit octal strings such as `"0600"` and durations as strings such as `"10m"`, `"1h30m"`, or `"0s"` where zero is supported. Ports and ownership IDs are integers.
+An explicit `machines` map must be nonempty. Don't combine the two forms for an output, even across imports. In shorthand, `disabled` still belongs to the installable.
+
+Set `url` and flake-level `disabled` alongside the flake's output types. `url` defaults to the current directory. For [custom output types](/configuration/output-types/#custom-output-types), define the preset under top-level `output_types` and select it with the type key, not a `preset` setting. The [configuration model](/concepts/configuration-model/) maps settings to each level.
+
+Output-type groups are absent unless declared. In a module that reads an optional group, use a fallback such as `config.fleet.my-infra.nixosConfigurations or { }`.
+
+## Imports and Paths
+
+Use Nix module imports to split a project into files. Imports are relative to the file containing the import:
+
+```nix
+{
+  imports = [ ./targets/web.nix ];
+  flags.output = "console";
+}
+```
+
+The imported file is another Panix module. Project evaluation is offline and restricts imports to the configuration directory, Panix's schema, and the bundled pinned `nixpkgs.lib`. A module function such as `{ lib, ... }: { ... }` can use helpers like `lib.genAttrs`, but library helpers that read outside the bundled directory are not available. These restrictions do not make untrusted config safe to evaluate. Checks against the target flakes are separate and may use the network.
+
+Runtime paths (SSH keys, secret sources, outlinks, log files, local flake URLs) are **quoted strings**. Relative runtime paths start at the working directory, even when `--config` points elsewhere. Use four-digit octal strings such as `"0600"` for permissions and strings such as `"10m"` or `"1h30m"` for durations. Ports and ownership IDs are integers.
 
 ## Saved Workflow Flags
 
@@ -57,18 +76,9 @@ Set workflow defaults under `flags`:
 {
   flags = {
     tags = [ "production" ];
-    skip_phases = [ "bootstrap" ];
     dry_run = true;
-    validate = {
-      flakes = true;
-      bootstrap_secrets = true;
-    };
     timeout = "10m";
-    logging.progress_interval = "30s";
     runtime.max_concurrency = 8;
-    tui.theme = "rose-pine";
-    profile.cpu = "./panix.cpu";
-    snapshot.on_exit = true;
   };
 }
 ```
@@ -90,6 +100,6 @@ To request one mode for all types, set `flags.activation_mode.alltypes = "test";
 
 If there is no matching workflow override, the installable's `activation_mode` takes precedence over its type's default. Panix only passes a mode argument to activation scripts for presets that declare supported modes. For example, the built-in `homeConfigurations` preset runs its activation script without a mode argument.
 
-`--config` (or `PANIX_CONFIG`), output paths for `init` and `eval`, `rollback --gen`, and `init --force` belong to the invocation, not to `flags`. See [Deploy Flags](/cli/deploy/) for CLI names and environment mappings.
+`--config` (or `PANIX_CONFIG`), report and scaffold output paths, `rollback --gen`, and `init --force` belong to the invocation, not to `flags`. See [Deploy Flags](/cli/deploy/) for CLI names and environment mappings, and [Options](/configuration/options/?query=flags.) for the saved settings.
 
 See the [demo config](https://github.com/mihakrumpestar/panix/blob/main/examples/panix.demo.nix) for a starting point or the [deployment example](https://github.com/mihakrumpestar/panix/blob/main/examples/panix.deploy.nix) for reusable Nix helpers.

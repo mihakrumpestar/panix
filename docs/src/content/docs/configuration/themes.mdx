@@ -60,11 +60,11 @@ Set the theme name in `panix.nix`:
 }
 ```
 
-Or override it for one run:
+Or override it for one run. Use a build preview in a terminal to try the theme without deploying:
 
 ```sh
-panix deploy --tui.theme=rose-pine-dawn
-PANIX_TUI_THEME=rose-pine-dawn panix deploy
+panix build --dry-run --tui.theme=rose-pine-dawn
+PANIX_TUI_THEME=rose-pine-dawn panix build --dry-run
 ```
 
 The CLI flag beats `PANIX_TUI_THEME`, which beats `flags.tui.theme`. If none is set, Panix uses `panix`.
@@ -96,7 +96,7 @@ Start with a `panix-themes.nix` file containing a `themes` attrset keyed by them
 }
 ```
 
-Set `flags.tui.theme = "ember";` in `panix.nix`, select `ember` in the picker, or run `panix config eval --tui.theme=ember` to check the file without deploying. See the [full example](https://github.com/mihakrumpestar/panix/blob/main/examples/panix-themes.nix) for more fields.
+Set `flags.tui.theme = "ember";` in `panix.nix` or select `ember` in the picker. `panix config eval --tui.theme=ember` checks the theme along with the project and its selected flake outputs, without deploying. See the [full example](https://github.com/mihakrumpestar/panix/blob/main/examples/panix-themes.nix) for more fields.
 
 Theme files are ordinary Nix expressions, not deployment modules. They can use `let` bindings, relative `import`s within their own directory, or a `{ lib }: ...` function to access the pinned `nixpkgs.lib`. Evaluation is offline. Only use files you trust.
 

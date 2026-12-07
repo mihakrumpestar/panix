@@ -143,8 +143,8 @@ var presets = map[FlakeOutputType]Preset{
 		Bootstrap:            BootstrapNixInstall,
 
 		DocOrder:      6,
-		DocDeploys:    "[Arbitrary packages](/guides/packages/)",
-		DocActivation: "`nix profile add` (nix profile install under Lix)",
+		DocDeploys:    "[Arbitrary packages](https://panix.xyz/guides/packages/)",
+		DocActivation: "`nix profile add` or `nix profile install` (target-dependent)",
 	},
 	// User-defined output convention for nix-maid (https://codeberg.org/viperML/nix-maid)
 	// configuration bundles; activated via bin/activate in the closure.

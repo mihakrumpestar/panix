@@ -5,13 +5,13 @@ sidebar:
   order: 2
 ---
 
-Flakes contain installables, installables contain machines:
+The fleet describes two independent choices: what to build and where to deploy it. One target is one installable paired with one machine.
 
 <center>
 **Fleet → Flake → Installable → Machine**
 </center>
 
-For a NixOS output that deploys to one machine, you can omit `machines` and put machine settings directly on the output. Panix evaluates it into a single machine with the output name as its key. For multiple machines, a different machine key, or non-NixOS output types, use `fleet.<flake>.<type>.<name>.machines.<machine>`.
+For any output type, you can omit `machines` and put machine settings directly on the output. Panix creates one target with the output name as its machine key. For multiple machines or a different machine key, use `fleet.<flake>.<type>.<output>.machines.<machine>`. Do not mix inline machine settings and `machines` on the same output.
 
 Each level owns its settings; Panix does not copy policy down the tree. Use Nix values and functions to share settings explicitly.
 
@@ -19,21 +19,31 @@ Each level owns its settings; Panix does not copy policy down the tree. Use Nix 
 |-------|------|
 | `fleet` | Map of named flakes |
 | Flake | `url` (defaults to `"."`), `disabled`, and output-type groups |
-| Installable | `nix` command, flags, and environment settings; `build_on`; `disabled`; `activation_mode`; `user`; and its `machines` |
+| Installable (`<type>.<output>` in a flake) | `nix` command, flags, and environment settings; `build_on`; `disabled`; `activation_mode`; `user`; and its `machines` |
 | Machine | SSH, custom tags, secrets, bootstrap, hardware config, activation hooks, rollback policy, and other physical target settings |
 
 Panix reads named entries in alphabetical order, not source order. Flake, type, installable, and machine names remain [tag selectors](/configuration/tag-filtering/).
 
 ## Why Installables Are Separate From Machines
 
-An installable is a flake output (e.g. a `nixosConfigurations` or `homeConfigurations` entry) that defines what to build and deploy.
+An installable is a flake output that defines what to build and deploy. Machines say where it goes. If you're running 50 interchangeable web servers or CI workers, define the role once instead of maintaining an identical output for every host.
 
-Traditional deployment tools assume one machine, one configuration: 50 identical machines mean 50 entries and 50 builds. Panix breaks this mapping: many machines share one installable, each can get its hostname and network identity from DHCP. Two effects compound:
+- **Build once, deploy many.** Panix shares one build result across all selected machines receiving that installable. Each machine still transfers and activates it independently.
+- **Bootstrap in parallel.** When bringing up a batch of new servers, Panix can [prepare several machines at once](/guides/bootstrap/) and install the same system closure on each.
+- **Add or replace hosts without changing the flake.** Add or update the machine entry with its SSH target and any host-specific secrets or bootstrap settings. The shared system can get its network identity at runtime, for example through DHCP, rather than baking a hostname into each build.
 
-- **Build deduplication**: one installable means one build, regardless of how many machines consume it.
-- **Parallel bootstrap**: all machines sharing an installable can be bootstrapped simultaneously, since none needs machine-specific configuration.
+Here both servers receive `nixosConfigurations.servers`:
 
-The machine's role is purely operational: it holds the SSH connection, target address, and transfer and activation state. The installable is the blueprint; the machine is where it lands.
+```nix
+{
+  fleet.my-flake.nixosConfigurations.servers.machines = {
+    server-01 = { };
+    server-02 = { };
+  };
+}
+```
+
+Use separate outputs when the hosts need different system closures, for example because they have different architectures or need different settings in the system build.
 
 ## Multiple Output Types Per Machine
 
@@ -57,7 +67,7 @@ For user-level types, activation runs as the SSH user by default. To deploy to a
 The `user` field is meaningful for every installable type. For user-level types (`homeConfigurations`, `nixOnDroidConfigurations`, `packages`, `maidConfigurations`) it selects the profile owner. For system-level types (`nixosConfigurations`, `darwinConfigurations`, `systemConfigs`) a non-root target user runs every privileged command (profile set, activation, rollback, generation listing) as that user via `su -l`, with each command elevated by the machine's `sudo_program`. A system-level `user = "root";` is treated like an unset `user` (the plain sudo path). `su -l` requires SSHing as root, and a non-root system-level target user needs passwordless sudo. If the activation user is already the SSH user, omit `user`. On local machines the executing user is the user running Panix, not the SSH username.
 
 :::caution
-Each (installable, machine) pair is independent: no activation ordering, no gating when bootstrapping. If the target machine is in the NixOS installer, non-`nixosConfigurations` types also try to run; pass `--tags=nixosConfigurations` on bootstrap to exclude them.
+Panix doesn't order different outputs deployed to the same host. To provision a machine, select only the system target (for example with a dedicated machine tag), then deploy its other outputs after reboot. Otherwise, those jobs can race provisioning or run against the installer.
 :::
 
 See [Output Types](/configuration/output-types/) for built-in build paths, activation and profile settings, and custom `output_types` declarations. The [Bootstrap guide](/guides/bootstrap/) explains how the type selects a bootstrap mode.

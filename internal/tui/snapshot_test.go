@@ -2,13 +2,17 @@ package tui
 
 import (
 	"bytes"
+	"encoding/base64"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/snapshot"
+	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/tui/zeroterm"
+	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,4 +49,46 @@ func TestQuitLegacySnapshot(t *testing.T) {
 	require.NotNil(t, cmd)
 	assert.IsType(t, zeroterm.QuitCmd(), cmd())
 	require.NoError(t, mdl.err)
+}
+
+//nolint:paralleltest // Isolates clipboard commands on PATH and captures the terminal fallback on stdout.
+func TestSnapshotReplayCopiesSelectedLog(t *testing.T) {
+	const text = "saved command output"
+
+	mdl := newTestModel(true)
+	require.Empty(t, mdl.Init(), "replay should not start a workflow")
+
+	path := xpath.New("snapshot", "command")
+	output := buffer.NewLinesBuf()
+	output.WriteString(text)
+
+	frame := buffer.NewLinesBufDiff()
+	frame.AppendFrom(mdl.viewports.RenderViewportVersioned(path, output, 1, 0))
+	_ = mdl.Update(zeroterm.MouseClickMsg{X: 1, Y: 1, Lines: frame})
+	require.Equal(t, path, mdl.viewports.GetActiveInnerViewportXpath())
+
+	clipboard, err := os.CreateTemp(t.TempDir(), "clipboard")
+	require.NoError(t, err)
+	t.Setenv("PATH", filepath.Dir(clipboard.Name()))
+
+	previous := os.Stdout
+	os.Stdout = clipboard
+
+	defer func() {
+		os.Stdout = previous
+
+		assert.NoError(t, clipboard.Close())
+	}()
+
+	_ = mdl.Update(zeroterm.KeyPressMsg{Key: "ctrl+c"})
+
+	_, err = clipboard.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+
+	written, err := io.ReadAll(clipboard)
+	require.NoError(t, err)
+
+	want := "\x1b]52;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07"
+	assert.True(t, bytes.Equal([]byte(want), written), "clipboard output = %q, want %q", written, want)
+	assert.Nil(t, mdl.workflow)
 }

@@ -172,4 +172,17 @@ in
           ]
       )).success;
     true;
+
+  invalid_excluded_inline_machine_is_rejected =
+    assert
+      !(builtins.tryEval (
+        evaluate
+          [ "m1" ]
+          [
+            {
+              fleet."lab/flake".packages.bad.ssh.port = 65536;
+            }
+          ]
+      )).success;
+    true;
 }

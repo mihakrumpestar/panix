@@ -182,7 +182,7 @@ func (m *model) isKeyDisabled(keyDef footer.KeyDef) bool {
 }
 
 func (m *model) handleCopy() zeroterm.Cmd {
-	if m.workflow == nil {
+	if !m.isSnapshot && m.workflow == nil {
 		return nil
 	}
 

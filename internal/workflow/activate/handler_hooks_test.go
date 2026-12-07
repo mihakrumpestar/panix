@@ -17,7 +17,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,7 +73,7 @@ func newHookTestFleetLeaf(t *testing.T, profilePath string) *fleet.FleetLeaf {
 
 func runHookTestActivation(exc *executioner.Executioner, leaf *fleet.FleetLeaf, closure string, mode flags.ActivationMode) error {
 	return withSpawn(func() error {
-		return executeActivation(exc, mode, nixver.FlavorNix, leaf, closure, &leaf.Installable.Nix)
+		return executeActivation(exc, mode, leaf, closure, &leaf.Installable.Nix)
 	})
 }
 
@@ -310,6 +309,26 @@ func TestExecuteActivation_HooksNotTriggeredDuringRollback(t *testing.T) {
 	assert.Equal(t, "pre\n", readMarker(t, preRuns), "pre hooks must run exactly once, not during rollback")
 	assert.NoFileExists(t, filepath.Join(base, "post-ran"), "post hooks must not run after a failed activation")
 	assert.Contains(t, commandDescriptions(t, phaseLog), "find generation closure", "rollback must have run")
+}
+
+func TestExecuteActivation_PackageProbeFailureSkipsRollback(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	leaf := newHookTestFleetLeaf(t, filepath.Join(base, "profile"))
+	leaf.Machine.AutoRollback = true
+	leaf.Installable.Preset.ActivationPath = ""
+	leaf.Installable.Preset.SetProfile = new(true)
+	leaf.Installable.Nix.ProfileAddEnv = map[string]string{"PATH": t.TempDir()} // No nix on the target PATH.
+	leaf.Installable.Nix.NixEnvCommand = []string{"/bin/sh", "-c", "exit 1"}    // Never touch a real profile.
+
+	exc, phaseLog := realActivation(t, leaf.Machine)
+	err := runHookTestActivation(exc, leaf, filepath.Join(base, "closure"), flags.ActivationMode{})
+	require.ErrorContains(t, err, "nix.profile_add_command")
+
+	lines := testutil.CommandLines(t, phaseLog)
+	require.Len(t, lines, 1, "failed probe must not set the profile, install, or roll back")
+	assert.Contains(t, lines[0], " nix --version")
 }
 
 // Dry-run logs the hook steps around the activation without executing

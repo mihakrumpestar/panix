@@ -65,6 +65,7 @@ type ExecOptions struct {
 	skipIfLocal           bool
 	disableAutoSSHCommand bool
 	trim                  bool
+	localEnv              []string
 	onFailure             func(*logs_command.CommandLog, error) error
 	onSuccess             func(*logs_command.CommandLog) error
 	onDryRun              func()
@@ -81,6 +82,15 @@ func SkipIfLocal() ExecOption {
 func DisableAutoSSHCommand() ExecOption {
 	return func(excOpt *ExecOptions) {
 		excOpt.disableAutoSSHCommand = true
+	}
+}
+
+// LocalEnv overlays the local subprocess environment with KEY=VALUE pairs
+// without adding them to logged argv. It does not set the remote environment
+// or affect lookup of the executable itself.
+func LocalEnv(env ...string) ExecOption {
+	return func(excOpt *ExecOptions) {
+		excOpt.localEnv = append(excOpt.localEnv, env...)
 	}
 }
 

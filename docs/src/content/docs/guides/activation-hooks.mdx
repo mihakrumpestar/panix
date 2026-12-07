@@ -5,24 +5,24 @@ sidebar:
   order: 11
 ---
 
-Run commands around the activation step of `panix deploy`, per machine, on the target machine, for both local and remote machines.
+Use activation hooks to run a task immediately before or after activating an output. A pre-hook can prevent activation; a post-hook can check a newly activated service. Neither is a general rollback trigger.
 
 Activation hooks follow the [shell and privilege rules for bootstrap hooks](/guides/bootstrap/hooks/). Panix runs them in list order and stops the phase on the first failure.
 
 ## Configuration
 
-Set `activation_hooks` on the machine. For example, inside an installable:
+Set [`activation_hooks`](/configuration/options/?query=activation_hooks) on the machine. For example, inside an installable:
 
 ```nix
 {
   machines.web-01.activation_hooks = {
     pre = [ ''echo "Activating $PANIX_CLOSURE on $PANIX_MACHINE"'' ];
-    post = [ "waitForOnline" ];
+    post = [ "systemctl is-active my-service" ];
   };
 }
 ```
 
-Each of `pre` and `post` is a list of commands. Omit a list or set it to `[ ]` for no hooks at that point.
+Replace `my-service` with the service to check. Each of `pre` and `post` is a list of commands. Omit a list or set it to `[ ]` for no hooks at that point.
 
 ## When hooks run
 
@@ -33,14 +33,14 @@ Each of `pre` and `post` is a list of commands. Omit a list or set it to `[ ]` f
 
 Failure semantics:
 
-- A `pre` hook failure stops the machine: activation is skipped. No rollback is needed because the system was not touched.
-- A `post` hook failure fails the phase but does not trigger auto rollback.
-- Hooks are not run for the bootstrap path (see [bootstrap hooks](/guides/bootstrap/hooks/) for that) or during rollback.
-- In dry-run mode hooks are logged as steps but not executed.
+- A `pre` hook failure skips activation. Panix does not undo work already done by the hook or by earlier phases.
+- A `post` hook failure fails the phase but leaves the activated system in place.
+- The `nixos-install` path uses [bootstrap hooks](/guides/bootstrap/hooks/) instead. Installing Nix alone doesn't bypass activation hooks later in the run. Rollback does not run activation hooks.
+- `--dry-run` previews hooks without executing them. NixOS `dry-activate` is a mode of the activation script, not a workflow preview; pre-hooks and earlier phases may still execute.
 
 ## Special Hook Commands
 
-`waitForOnline` and `waitForOffline` are the same [exact-match wait keywords as in bootstrap hooks](/guides/bootstrap/hooks/#special-hook-commands), not shell commands. A string such as `waitForOnline && echo up` runs via `sh -c` instead.
+`waitForOnline` and `waitForOffline` are the same [exact-match wait keywords as in bootstrap hooks](/guides/bootstrap/hooks/#special-hook-commands), not shell commands. A string such as `waitForOnline && echo up` runs via `sh -c` instead. Both use the shared [workflow wait timeouts](/guides/bootstrap/hooks/#wait-timeouts).
 
 ## Environment Variables
 
@@ -50,7 +50,7 @@ Every hook invocation receives:
 |----------|-------|
 | `PANIX_HOOK_PHASE` | `pre` or `post` |
 | `PANIX_CLOSURE` | Store path of the new closure |
-| `PANIX_PROFILE_PATH` | Profile path of the preset; may contain a literal `~` for user-level presets, which expands against the hook-running user's home (the SSH user), not necessarily the deploy target user |
+| `PANIX_PROFILE_PATH` | Profile path of the preset. It can contain a literal `~`; shell parameter expansion doesn't replace it with a home directory. |
 | `PANIX_PREV_GENERATION` | Generation number active before activation, may be empty |
 | `PANIX_ACTIVATION_MODE` | Resolved activation mode, e.g. `switch`; may be empty for presets without a default activation mode |
 | `PANIX_INSTALLABLE` | Installable name |

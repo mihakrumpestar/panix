@@ -7,11 +7,11 @@ sidebar:
 
 ## Requirements
 
-- **Nix**: `nix` on PATH, plus common utilities (`uname`, `id`, `echo`, `cat`, `readlink`, `curl`, `tar`) that run on the target machines during Inspect, Bootstrap, and Rollback
-- **rsync**: on the control host and targets for file transfers (included in kexec images); version 3.2.3 or newer, since Panix passes `--mkpath`
-- **kexec memory**: 1GB RAM minimum without swap for kexec bootstrap
-- **SSH key auth**: password authentication is not supported
-- **Flakes**: only Nix flakes are supported
+- **Control machine:** `nix` with flakes enabled, and `ssh` for remote targets.
+- **Existing target:** Nix, common shell utilities such as `uname`, `id`, `cat`, and `readlink`, and an account with the privileges required by the output type.
+- **SSH:** key authentication for remote targets. Panix cannot answer SSH or sudo password prompts.
+- **File transfers:** when using `rsync` for secrets or local bootstrap artifacts, the default flags need rsync 3.2.3 or newer on both ends.
+- **Bootstrap:** check the [bootstrap guide](/guides/bootstrap/) for installer, privilege, and download requirements. For kexec, budget at least 1 GB RAM without relying on swap.
 
 :::caution
 macOS's bundled rsync (2.6.9 before Sequoia, openrsync from Sequoia onward) does not support the `--mkpath` flag Panix passes by default, so deploys fail until you install GNU rsync 3.2.3 or newer on the control host (for example `nix shell nixpkgs#rsync`, or `brew install rsync`). Targets need the same, since Panix pushes and `--mkpath` is forwarded to the receiving side. The flags are configurable via [`rsync_default_flags`](/configuration/nix-flags/).
@@ -19,13 +19,14 @@ macOS's bundled rsync (2.6.9 before Sequoia, openrsync from Sequoia onward) does
 
 ## Lix Support
 
-[Lix](https://lix.systems) is a Nix fork that Panix detects and supports automatically. Detection runs on the local machine only; the local nix flavor decides behavior for all targets. Panix adjusts:
+[Lix](https://lix.systems) is a Nix fork. Panix detects it automatically and adjusts these defaults:
 
-- **Store URL format**: Lix uses `?port=N` query params instead of `:port` in the host.
-- **`nix profile` command**: Nix 2.30 renamed `nix profile install` to `nix profile add` (keeping `install` as an alias), but Lix only supports `install`. With Lix detected locally, Panix uses `nix profile install` for package activation on all targets.
+- **SSH store URLs:** For explicit endpoints, Panix uses `ssh-ng://user@host?port=2222` when the control machine runs Lix and `ssh-ng://user@host:2222` when it runs upstream Nix. With an SSH alias, the port comes from the SSH config instead.
+- **`NIX_SSHOPTS`:** Lix splits it on whitespace. If the control machine runs Lix, use an [alternate SSH config](/guides/ssh-config/#use-an-alternate-ssh-config) path without spaces.
+- **Package activation:** The target's version decides, not the control machine's. Panix runs `nix profile add` on upstream Nix 2.30+ and Determinate Nix 3.3+, and `nix profile install` on Lix and earlier releases. See [Deploying Packages](/guides/packages/) for overrides.
 
 :::caution
-In mixed environments (local Lix with remote Nix, or the reverse), remote builds (`build_on`, see [Build Modes](/configuration/build-modes/)) can hit store URL format mismatches. Local build mode works without issues.
+Remote builds between a Nix control machine and a Lix builder, or the reverse, can hit store URL format mismatches. Leave [`build_on`](/configuration/build-modes/#remote-mode) unset to build locally and avoid that mismatch.
 :::
 
 ## Caveats

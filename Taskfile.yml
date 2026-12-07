@@ -214,7 +214,7 @@ tasks:
       #- go mod vendor
 
   generate:
-    desc: Run go generate and sync CLI help, Nix example, output types, and themes
+    desc: Refresh generated artifacts, docs blocks, and the options catalog
     cmds:
       - go generate ./...
       - |
@@ -240,7 +240,7 @@ tasks:
         go run ./gen/outputtypes_gen.go > "$scratch/output_types"
         go run ./gen/themestable_gen.go > "$scratch/themes_table"
 
-        # Update README.md panix.nix example
+        # Update the README.md fleet example
         replace_block "README.md" "<!-- PANIX_NIX_START -->" "<!-- PANIX_NIX_END -->" nix "$PANIX_NIX"
 
         # Update README.md built-in output types table
@@ -257,6 +257,8 @@ tasks:
 
         # Update docs built-in themes table
         replace_block "docs/src/content/docs/configuration/themes.mdx" "{/* THEMES_TABLE_START */}" "{/* THEMES_TABLE_END */}" "" "$scratch/themes_table"
+
+      - task: docs:options
 
   release:
     desc: |

@@ -34,7 +34,7 @@ func newLocalExecMachine(t *testing.T) *machine.Machine {
 		MetaInspect: atomicpointer.New[machine.MetaInspect](),
 	}
 	client := &ssh.SSHClient{Hostname: "local-test"}
-	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
+	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}, ""))
 
 	mach.SSH = *client
 	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: true})

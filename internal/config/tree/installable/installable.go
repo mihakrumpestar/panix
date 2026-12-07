@@ -30,6 +30,8 @@ type MetaBuild struct {
 	Closure string `json:"closure,omitempty"`
 	// StoreURL is the build's remote store, or empty for a local build.
 	StoreURL string `json:"-"`
+	// SSHConfigFile is the config selection when StoreURL was opened.
+	SSHConfigFile string `json:"-"`
 }
 
 // ClosureRef returns the full flake installable for evaluating or building the closure.

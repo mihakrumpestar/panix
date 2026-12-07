@@ -23,6 +23,7 @@ func (ex *Executioner) shellStream(description, statusIfRunning, statusIfFailed 
 	defer cancel()
 
 	cmd := ex.prepareCommand(cmdCtx, commandWithArgs)
+	cmd.Env = append(cmd.Env, excOpt.localEnv...)
 
 	return ex.runProcess(run, func() error {
 		ptyFile, err := pty.Start(cmd)
