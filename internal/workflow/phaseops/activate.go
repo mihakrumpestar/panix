@@ -34,6 +34,11 @@ func SetProfile(
 ) error {
 	const field = "nix_env_set_default_flags"
 
+	profilePath, err := ResolveProfilePath(mach, preset, targetUser, profilePath)
+	if err != nil {
+		return err
+	}
+
 	flags, err := ExpandFlags(field, nixCfg.NixEnvSetDefaultFlags, runtimevars.Vars{
 		runtimevars.Profile: profilePath,
 		runtimevars.Closure: closure,

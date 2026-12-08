@@ -316,56 +316,47 @@ func handleUnbootstrapped(exc *executioner.Executioner, machineI *machine.Machin
 	return phaseops.GenerateHardwareConfig(exc, machineI) //nolint:wrapcheck // error is pre-annotated with its own context
 }
 
-// Nix cannot list generations if the profile's parent directory doesn't exist.
-// Check as the same user as nix-env, and only skip an absent path under a
-// searchable directory. Existing files, broken links and permissions errors
-// are left to nix-env. No Nix at all is normal before bootstrap.
-// Resolve parent segments lexically like nix-env, after any login-shell expansion.
-const stockGenerationListScript = `
-if ! command -v nix-env >/dev/null && ! command -v nix >/dev/null; then exit 0; fi
-profile=$1
-shift
-case "/$profile/" in
-    */../*)
-        case "$profile" in
-            /*) ;;
-            *) cwd=$(pwd -P) || exec "$@"; profile=$cwd/$profile ;;
-        esac
-        rest=$profile/
-        profile=
-        while [ -n "$rest" ]; do
-            part=${rest%%/*}
-            rest=${rest#*/}
-            case "$part" in
-                ''|.) ;;
-                ..) profile=${profile%/*} ;;
-                *) profile=$profile/$part ;;
-            esac
-        done
-        profile=${profile:-/}
-        ;;
-esac
-dir=${profile%/*}
-if [ "$dir" = "$profile" ]; then dir=.; fi
-dir=${dir:-/}
-if [ ! -d "$dir" ]; then
-    while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
-        case "$dir" in
-            /|.) break ;;
-            */*) dir=${dir%/*}; dir=${dir:-/} ;;
-            *) dir=. ;;
-        esac
-    done
-    [ -d "$dir" ] && [ -x "$dir" ] && exit 0
-fi
-exec "$@"
-`
+const (
+	generationAbsenceMarker = "panix:generation-prerequisite-absent"
+	exitCommandNotFound     = 127
+)
 
-// Only the stock argv puts the checked profile unambiguously under our
-// control. Leave custom flag lists and command wrappers on their own path.
-func usesStockGenerationList(nixCfg *nix.NixConfig) bool {
-	return nixconfig.IsStockGenerationList(nixCfg.NixEnvCommand, nixCfg.NixEnvListGenerationsDefaultFlags)
-}
+const missingNixEnvScript = `
+if ! command -v nix-env >/dev/null && ! command -v nix >/dev/null; then
+    printf '%s\n' '` + generationAbsenceMarker + `'
+fi`
+
+// Probe only after a failed listing. Normalize after any login-shell
+// expansion, and report absence only below a searchable existing directory.
+// In particular, a dangling symlink is not a missing directory.
+const missingProfileParentScript = `
+profile=$1
+case "$profile" in
+    /*) ;;
+    *) cwd=$(pwd -P) || exit 0; profile=$cwd/$profile ;;
+esac
+rest=$profile/
+profile=
+while [ -n "$rest" ]; do
+    part=${rest%%/*}
+    rest=${rest#*/}
+    case "$part" in
+        ''|.) ;;
+        ..) profile=${profile%/*} ;;
+        *) profile=$profile/$part ;;
+    esac
+done
+dir=${profile%/*}
+dir=${dir:-/}
+parent=$dir
+while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do
+    [ "$dir" != / ] || exit 0
+    dir=${dir%/*}
+    dir=${dir:-/}
+done
+if [ "$dir" != "$parent" ] && [ -d "$dir" ] && [ -x "$dir" ]; then
+    printf '%s\n' '` + generationAbsenceMarker + `'
+fi`
 
 // generationsArgv builds the privilege-wrapped generation listing command. The
 // env prefix stays inline (not WithEnv) so it sits inside the wrap regardless of
@@ -399,12 +390,7 @@ func generationsArgv(
 		}
 	}
 
-	var guard []string
-	if usesStockGenerationList(nixCfg) {
-		guard = []string{"sh", "-c", stockGenerationListScript, "panix-list-generations", profilePath}
-	}
-
-	args := argv.Argv([]string{"env", "NIX_PAGER=cat"}, guard, nixCfg.NixEnvCommand, flags)
+	args := argv.Argv([]string{"env", "NIX_PAGER=cat"}, nixCfg.NixEnvCommand, flags)
 
 	return phaseops.WrapAsTargetUser(machineI, preset, targetUser, args), nil
 }
@@ -419,12 +405,15 @@ func readGenerations(
 	targetUser string,
 	nixCfg *nix.NixConfig,
 ) error {
+	profilePath, err := phaseops.ResolveProfilePath(machineI, preset, targetUser, profilePath)
+	if err != nil {
+		return errors.Wrap(err, "failed to resolve generation profile")
+	}
+
 	args, err := generationsArgv(machineI, preset, profilePath, targetUser, nixCfg)
 	if err != nil {
 		return err
 	}
-
-	legacyNixEnv := phaseops.CommandInvokes(nixCfg.NixEnvCommand, "nix-env") && !usesStockGenerationList(nixCfg)
 
 	type generationResult struct {
 		data *machine.Generations
@@ -458,23 +447,85 @@ func readGenerations(
 				mi.Date = stringbyte.StringByte(result.date)
 			}
 		}),
-		executioner.OnFailure(func(_ *command.CommandLog, err error) error {
-			// Preserve the old fallback for custom nix-env invocations. The
-			// stock preflight handles fresh profiles before invoking nix-env,
-			// so a failure from it is an actual error.
-			var exitErr *exec.ExitError
-			if legacyNixEnv && errors.As(err, &exitErr) {
-				code := exitErr.ExitCode()
-				if code == 1 || code == 127 {
-					return nil
-				}
-			}
-
-			return err
-		}),
+		onGenerationListFailure(exc, machineI, preset, targetUser, profilePath, nixCfg),
 	)
 
 	return errors.Wrap(err, "failed to list generations")
+}
+
+func onGenerationListFailure(
+	exc *executioner.Executioner,
+	mach *machine.Machine,
+	preset installable.Preset,
+	targetUser, profilePath string,
+	nixCfg *nix.NixConfig,
+) executioner.ExecOption {
+	stock := nixconfig.IsStockGenerationList(nixCfg.NixEnvCommand, nixCfg.NixEnvListGenerationsDefaultFlags)
+	invokesNixEnv := phaseops.CommandInvokes(nixCfg.NixEnvCommand, "nix-env")
+
+	return executioner.OnFailure(func(log *command.CommandLog, failure error) error {
+		var exitErr *exec.ExitError
+		if !invokesNixEnv || !errors.As(failure, &exitErr) {
+			return failure
+		}
+
+		code := exitErr.ExitCode()
+		if code != 1 && code != exitCommandNotFound {
+			return failure
+		}
+
+		// With custom argv we cannot know which profile nix-env actually read.
+		// Preserve the legacy exit-code handling only for those nix-env calls.
+		if !stock {
+			return nil
+		}
+
+		if errors.Is(failure, executioner.ErrWaitAndReadError) {
+			return failure
+		}
+
+		absent, probeErr := probeGenerationAbsence(exc, mach, preset, targetUser, profilePath, code)
+		if probeErr != nil {
+			return errors.Wrapf(failure, "could not confirm missing generation prerequisite: %v", probeErr)
+		}
+
+		if !absent {
+			return failure
+		}
+
+		// Do not retain the expected Nix diagnostic in the completed log.
+		log.Output.Reset()
+		mach.MetaInspect.Update(func(mi *machine.MetaInspect) { mi.Generations = nil })
+
+		return nil
+	})
+}
+
+func probeGenerationAbsence(
+	exc *executioner.Executioner,
+	mach *machine.Machine,
+	preset installable.Preset,
+	targetUser, profilePath string,
+	exitCode int,
+) (bool, error) {
+	args := []string{"sh", "-c", missingProfileParentScript, "panix-check-profile", profilePath}
+	if exitCode == exitCommandNotFound {
+		args = []string{"sh", "-c", missingNixEnvScript}
+	}
+
+	var absent bool
+
+	err := exc.Exec(
+		"check generation prerequisites",
+		"checking for a fresh profile or Nix-less target",
+		"generation prerequisite check failed",
+		phaseops.WrapAsTargetUser(mach, preset, targetUser, args),
+		phaseops.CaptureResult(&absent, false, func(log *command.CommandLog) (bool, error) {
+			return strings.TrimSpace(log.Output.String()) == generationAbsenceMarker, nil
+		}),
+	)
+
+	return absent, errors.Wrap(err, "check generation prerequisites")
 }
 
 // parseNixEnvGenerations expects one generation per line, current marked:

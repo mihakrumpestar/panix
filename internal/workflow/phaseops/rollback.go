@@ -41,21 +41,26 @@ func ActivateGeneration(
 // wrapped as the installable's target user via WrapAsTargetUser.
 func FindGenerationClosure(
 	exc *executioner.Executioner,
-	machine *machine.Machine,
+	mach *machine.Machine,
 	preset installable.Preset,
 	targetUser string,
 	profilePath string,
 	generation uint,
 ) (string, error) {
+	profilePath, err := ResolveProfilePath(mach, preset, targetUser, profilePath)
+	if err != nil {
+		return "", err
+	}
+
 	var closurePath string
 
 	generationLink := fmt.Sprintf("%s-%d-link", profilePath, generation)
 
-	err := exc.Exec(
+	err = exc.Exec(
 		"find generation closure",
 		"finding generation closure path",
 		"failed to find generation closure",
-		WrapAsTargetUser(machine, preset, targetUser, []string{"readlink", generationLink}),
+		WrapAsTargetUser(mach, preset, targetUser, []string{"readlink", generationLink}),
 		CaptureResult(&closurePath, "/nix/store/dry-run-closure", func(log *command.CommandLog) (string, error) {
 			resolved := strings.TrimSpace(log.Output.String())
 			if resolved == "" {
