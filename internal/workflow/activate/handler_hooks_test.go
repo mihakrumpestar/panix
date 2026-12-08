@@ -1,15 +1,12 @@
 package activate
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
@@ -19,13 +16,8 @@ import (
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
-	"github.com/mihakrumpestar/panix/pkg/nixver"
-	"github.com/mihakrumpestar/panix/pkg/ssh"
+	"github.com/mihakrumpestar/panix/internal/testutil"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
-	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,46 +37,10 @@ func withSpawn(fn func() error) error {
 	return fn()
 }
 
-// newHookTestMachine builds a LOCAL machine with inspect data, so activation
-// hooks and scripts run for real through the local transport.
-func newHookTestMachine(t *testing.T) *machine.Machine {
+func realActivation(t *testing.T, mach *machine.Machine) (*executioner.Executioner, *phaselogs.PhaseLog) {
 	t.Helper()
 
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-	}
-	client := &ssh.SSHClient{Hostname: "local-test"}
-	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
-
-	mach.SSH = *client
-	mach.Name = stringbyte.StringByte("my-machine")
-	structdefault.Apply(&mach.Attributes)
-	mach.MetaInspect.Store(&machine.MetaInspect{
-		IsRoot:      true,
-		Generations: &machine.Generations{Current: 42, Available: []uint{41, 42}},
-	})
-
-	return mach
-}
-
-// newHookTestExecutioner builds a real (non dry-run) local executioner: hooks
-// and activation scripts execute, and the phase log records every step.
-func newHookTestExecutioner(t *testing.T, mach *machine.Machine) (*executioner.Executioner, *phaselogs.PhaseLog) {
-	t.Helper()
-
-	phaseLog := phaselogs.NewPhaseLog()
-	exc := executioner.NewExecutioner(executioner.ExecutionerConf{
-		Ctx:          context.Background(),
-		Timeout:      10 * time.Second,
-		Xpath:        xpath.New("test"),
-		Machine:      mach,
-		Phase:        phase.Activate,
-		PhaseLog:     phaseLog,
-		OnUpdateHook: func() {},
-	})
-
-	return exc, phaseLog
+	return testutil.NewRealExecutioner(t, mach, phase.Activate)
 }
 
 // newHookTestFleetLeaf assembles a user-level installable whose activation
@@ -94,6 +50,7 @@ func newHookTestFleetLeaf(t *testing.T, profilePath string) *fleet.FleetLeaf {
 	t.Helper()
 
 	inst := &installable.Installable{
+		Nix: *testutil.NewNixConfig(),
 		Preset: installable.Preset{
 			ProfilePath:           profilePath,
 			ActivationPath:        "bin/activate",
@@ -102,13 +59,22 @@ func newHookTestFleetLeaf(t *testing.T, profilePath string) *fleet.FleetLeaf {
 			ActivationDefaultMode: "switch",
 			IsSystemLevel:         new(false),
 		},
-		Name:     "my-installable",
-		Machines: atomicorderedmap.New[string, *machine.Machine](),
+		Name: "my-installable",
 	}
 
-	structdefault.Apply(&inst.Nix)
+	mach := newActivateMachine(t, true)
+	mach.Name = stringbyte.StringByte("my-machine")
+	mach.MetaInspect.Update(func(mi *machine.MetaInspect) {
+		mi.Generations = &machine.Generations{Current: 42, Available: []uint{41, 42}}
+	})
 
-	return &fleet.FleetLeaf{Installable: inst, Machine: newHookTestMachine(t)}
+	return &fleet.FleetLeaf{Installable: inst, Machine: mach}
+}
+
+func runHookTestActivation(exc *executioner.Executioner, leaf *fleet.FleetLeaf, closure string, mode flags.ActivationMode) error {
+	return withSpawn(func() error {
+		return executeActivation(exc, mode, leaf, closure, &leaf.Installable.Nix)
+	})
 }
 
 // writeActivateScript materializes closureDir/bin/activate writing a marker
@@ -125,6 +91,15 @@ func writeActivateScript(t *testing.T, closureDir string, exitCode int) {
 	script := fmt.Sprintf("#!/bin/sh\ntouch '%s'\nexit %d\n", filepath.Join(closureDir, "activated"), exitCode)
 	// #nosec G306 -- the exec bit is required: the activation script must be runnable
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "activate"), []byte(script), 0o700))
+}
+
+func prepareHookTestActivation(t *testing.T, base string) (*fleet.FleetLeaf, string) {
+	t.Helper()
+
+	closure := filepath.Join(base, "closure")
+	writeActivateScript(t, closure, 0)
+
+	return newHookTestFleetLeaf(t, filepath.Join(base, "profile")), closure
 }
 
 // envDumpHook returns a hook command writing the PANIX_* hook environment to
@@ -145,32 +120,18 @@ func envDumpHook(path string) attributes.HookCommand {
 		refs = append(refs, `"$`+name+`"`)
 	}
 
-	return attributes.HookCommand(fmt.Sprintf("printf '%%s\\n' %s > '%s'", joinWords(refs), path))
+	return attributes.HookCommand(fmt.Sprintf("printf '%%s\\n' %s > '%s'", strings.Join(refs, " "), path))
 }
 
-// joinWords joins already-quoted shell words with single spaces.
-func joinWords(words []string) string {
-	return strings.Join(words, " ")
-}
-
-// envDumpExpectation renders the expected envDumpHook file content for the
-// given fleet leaf, phase and mode.
-func envDumpExpectation(leaf *fleet.FleetLeaf, hookPhase, mode, closure string) string {
-	mi := leaf.Machine.MetaInspect.Load()
-
-	prevGeneration := ""
-	if mi != nil && mi.Generations != nil {
-		prevGeneration = strconv.FormatUint(uint64(mi.Generations.Current), 10)
-	}
-
+func envDumpExpectation(profilePath, hookPhase, mode, closure string) string {
 	values := []string{
 		hookPhase,
 		closure,
-		leaf.Installable.Preset.ProfilePath,
-		prevGeneration,
+		profilePath,
+		"42",
 		mode,
-		leaf.Installable.Name.String(),
-		leaf.Machine.Name.String(),
+		"my-installable",
+		"my-machine",
 	}
 
 	return strings.Join(values, "\n") + "\n"
@@ -209,27 +170,21 @@ func TestExecuteActivation_HooksRunWithEnv(t *testing.T) {
 	t.Parallel()
 
 	base := t.TempDir()
-	closure := filepath.Join(base, "closure")
-	writeActivateScript(t, closure, 0)
+	leaf, closure := prepareHookTestActivation(t, base)
 
-	leaf := newHookTestFleetLeaf(t, filepath.Join(base, "profile"))
-	mach := leaf.Machine
-
+	profilePath := filepath.Join(base, "profile")
 	leaf.Machine.ActivationHooks = attributes.ActivationHooks{
 		Pre:  []attributes.HookCommand{envDumpHook(filepath.Join(base, "pre-env"))},
 		Post: []attributes.HookCommand{envDumpHook(filepath.Join(base, "post-env"))},
 	}
 
-	exc, phaseLog := newHookTestExecutioner(t, mach)
-
-	err := withSpawn(func() error {
-		return executeActivation(exc, flags.ActivationMode{}, nixver.FlavorNix, leaf, closure, &leaf.Installable.Nix)
-	})
+	exc, phaseLog := realActivation(t, leaf.Machine)
+	err := runHookTestActivation(exc, leaf, closure, flags.ActivationMode{})
 	require.NoError(t, err)
 
 	assert.FileExists(t, filepath.Join(closure, "activated"), "activation must have run")
-	assert.Equal(t, envDumpExpectation(leaf, "pre", "switch", closure), readMarker(t, filepath.Join(base, "pre-env")))
-	assert.Equal(t, envDumpExpectation(leaf, "post", "switch", closure), readMarker(t, filepath.Join(base, "post-env")))
+	assert.Equal(t, envDumpExpectation(profilePath, "pre", "switch", closure), readMarker(t, filepath.Join(base, "pre-env")))
+	assert.Equal(t, envDumpExpectation(profilePath, "post", "switch", closure), readMarker(t, filepath.Join(base, "post-env")))
 
 	descriptions := commandDescriptions(t, phaseLog)
 	assert.Equal(t, []string{"pre activation hook 1", "activate", "post activation hook 1"}, descriptions,
@@ -241,52 +196,58 @@ func TestExecuteActivation_HooksRunWithEnv(t *testing.T) {
 func TestExecuteActivation_PreHookFailurePreventsActivation(t *testing.T) {
 	t.Parallel()
 
-	base := t.TempDir()
-	closure := filepath.Join(base, "closure")
-	writeActivateScript(t, closure, 0)
-
-	leaf := newHookTestFleetLeaf(t, filepath.Join(base, "profile"))
+	leaf, closure := prepareHookTestActivation(t, t.TempDir())
 	leaf.Machine.AutoRollback = true
 	leaf.Machine.ActivationHooks = attributes.ActivationHooks{
 		Pre: []attributes.HookCommand{"exit 1"},
 	}
 
-	exc, _ := newHookTestExecutioner(t, leaf.Machine)
-
-	err := withSpawn(func() error {
-		return executeActivation(exc, flags.ActivationMode{}, nixver.FlavorNix, leaf, closure, &leaf.Installable.Nix)
-	})
+	exc, _ := realActivation(t, leaf.Machine)
+	err := runHookTestActivation(exc, leaf, closure, flags.ActivationMode{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "pre activation hooks failed")
 
 	assert.NoFileExists(t, filepath.Join(closure, "activated"), "activation must be skipped")
 }
 
-// Post hooks are skipped for non-mutating modes: dry-activate changed
-// nothing, so there is nothing to follow up.
-func TestExecuteActivation_PostHooksSkippedForNonMutatingMode(t *testing.T) {
+func TestExecuteActivation_NonMutatingModeSkipsPostHooksAndRollback(t *testing.T) {
 	t.Parallel()
 
-	base := t.TempDir()
-	closure := filepath.Join(base, "closure")
-	writeActivateScript(t, closure, 0)
+	for _, tt := range []struct {
+		name     string
+		exitCode int
+	}{
+		{"success skips post hooks", 0},
+		{"failure skips rollback", 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	leaf := newHookTestFleetLeaf(t, filepath.Join(base, "profile"))
-	leaf.Machine.ActivationHooks = attributes.ActivationHooks{
-		Post: []attributes.HookCommand{"exit 1"},
+			base := t.TempDir()
+			closure := filepath.Join(base, "closure")
+			writeActivateScript(t, closure, tt.exitCode)
+
+			leaf := newHookTestFleetLeaf(t, filepath.Join(base, "profile"))
+			leaf.Machine.AutoRollback = true
+			leaf.Machine.ActivationHooks = attributes.ActivationHooks{
+				Pre:  []attributes.HookCommand{"true"},
+				Post: []attributes.HookCommand{"exit 1"},
+			}
+
+			exc, phaseLog := realActivation(t, leaf.Machine)
+			err := runHookTestActivation(exc, leaf, closure, flags.ActivationMode{AllTypes: "dry-activate"})
+
+			if tt.exitCode == 0 {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "activation failed")
+				require.ErrorContains(t, err, "exit status 1")
+			}
+
+			assert.FileExists(t, filepath.Join(closure, "activated"), "activation must have run")
+			assert.Equal(t, []string{"pre activation hook 1", "activate"}, commandDescriptions(t, phaseLog))
+		})
 	}
-
-	exc, phaseLog := newHookTestExecutioner(t, leaf.Machine)
-
-	// The dry-activate override exercises the CLI override resolution path.
-	err := withSpawn(func() error {
-		return executeActivation(exc, flags.ActivationMode{AllTypes: "dry-activate"}, nixver.FlavorNix, leaf, closure, &leaf.Installable.Nix)
-	})
-	require.NoError(t, err)
-
-	assert.FileExists(t, filepath.Join(closure, "activated"), "activation must have run")
-	descriptions := commandDescriptions(t, phaseLog)
-	assert.NotContains(t, descriptions, "post activation hook 1", "post hooks must be skipped for dry-activate")
 }
 
 // A failing post hook fails the phase without rolling back the successful
@@ -294,21 +255,14 @@ func TestExecuteActivation_PostHooksSkippedForNonMutatingMode(t *testing.T) {
 func TestExecuteActivation_PostHookFailureFailsWithoutRollback(t *testing.T) {
 	t.Parallel()
 
-	base := t.TempDir()
-	closure := filepath.Join(base, "closure")
-	writeActivateScript(t, closure, 0)
-
-	leaf := newHookTestFleetLeaf(t, filepath.Join(base, "profile"))
+	leaf, closure := prepareHookTestActivation(t, t.TempDir())
 	leaf.Machine.AutoRollback = true
 	leaf.Machine.ActivationHooks = attributes.ActivationHooks{
 		Post: []attributes.HookCommand{"exit 1"},
 	}
 
-	exc, phaseLog := newHookTestExecutioner(t, leaf.Machine)
-
-	err := withSpawn(func() error {
-		return executeActivation(exc, flags.ActivationMode{}, nixver.FlavorNix, leaf, closure, &leaf.Installable.Nix)
-	})
+	exc, phaseLog := realActivation(t, leaf.Machine)
+	err := runHookTestActivation(exc, leaf, closure, flags.ActivationMode{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "post activation hooks failed")
 
@@ -345,17 +299,36 @@ func TestExecuteActivation_HooksNotTriggeredDuringRollback(t *testing.T) {
 		Post: []attributes.HookCommand{attributes.HookCommand(fmt.Sprintf("touch '%s'", filepath.Join(base, "post-ran")))},
 	}
 
-	exc, phaseLog := newHookTestExecutioner(t, leaf.Machine)
-
-	err := withSpawn(func() error {
-		return executeActivation(exc, flags.ActivationMode{}, nixver.FlavorNix, leaf, failingClosure, &leaf.Installable.Nix)
-	})
+	exc, phaseLog := realActivation(t, leaf.Machine)
+	err := runHookTestActivation(exc, leaf, failingClosure, flags.ActivationMode{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "auto-rollback succeeded", "the rollback activation must succeed")
+	assert.Contains(t, err.Error(), "exit status 1", "the original activation failure must be retained")
+	assert.FileExists(t, filepath.Join(rollbackClosure, "activated"), "roll back to the generation recorded by Inspect")
 
 	assert.Equal(t, "pre\n", readMarker(t, preRuns), "pre hooks must run exactly once, not during rollback")
 	assert.NoFileExists(t, filepath.Join(base, "post-ran"), "post hooks must not run after a failed activation")
 	assert.Contains(t, commandDescriptions(t, phaseLog), "find generation closure", "rollback must have run")
+}
+
+func TestExecuteActivation_PackageProbeFailureSkipsRollback(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	leaf := newHookTestFleetLeaf(t, filepath.Join(base, "profile"))
+	leaf.Machine.AutoRollback = true
+	leaf.Installable.Preset.ActivationPath = ""
+	leaf.Installable.Preset.SetProfile = new(true)
+	leaf.Installable.Nix.ProfileAddEnv = map[string]string{"PATH": t.TempDir()} // No nix on the target PATH.
+	leaf.Installable.Nix.NixEnvCommand = []string{"/bin/sh", "-c", "exit 1"}    // Never touch a real profile.
+
+	exc, phaseLog := realActivation(t, leaf.Machine)
+	err := runHookTestActivation(exc, leaf, filepath.Join(base, "closure"), flags.ActivationMode{})
+	require.ErrorContains(t, err, "nix.profile_add_command")
+
+	lines := testutil.CommandLines(t, phaseLog)
+	require.Len(t, lines, 1, "failed probe must not set the profile, install, or roll back")
+	assert.Contains(t, lines[0], " nix --version")
 }
 
 // Dry-run logs the hook steps around the activation without executing
@@ -364,30 +337,14 @@ func TestExecuteActivation_DryRunLogsHooksWithoutExecuting(t *testing.T) {
 	t.Parallel()
 
 	base := t.TempDir()
-	closure := filepath.Join(base, "closure")
-	writeActivateScript(t, closure, 0)
-
-	leaf := newHookTestFleetLeaf(t, filepath.Join(base, "profile"))
+	leaf, closure := prepareHookTestActivation(t, base)
 	leaf.Machine.ActivationHooks = attributes.ActivationHooks{
 		Pre:  []attributes.HookCommand{attributes.HookCommand(fmt.Sprintf("touch '%s'", filepath.Join(base, "pre-ran")))},
 		Post: []attributes.HookCommand{attributes.HookCommand(fmt.Sprintf("touch '%s'", filepath.Join(base, "post-ran")))},
 	}
 
-	_, phaseLog := newHookTestExecutioner(t, leaf.Machine)
-
-	exc := executioner.NewExecutioner(executioner.ExecutionerConf{
-		Ctx:          context.Background(),
-		DryRun:       true,
-		Xpath:        xpath.New("test"),
-		Machine:      leaf.Machine,
-		Phase:        phase.Activate,
-		PhaseLog:     phaseLog,
-		OnUpdateHook: func() {},
-	})
-
-	err := withSpawn(func() error {
-		return executeActivation(exc, flags.ActivationMode{}, nixver.FlavorNix, leaf, closure, &leaf.Installable.Nix)
-	})
+	exc, phaseLog := testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Activate)
+	err := runHookTestActivation(exc, leaf, closure, flags.ActivationMode{})
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{"pre activation hook 1", "activate", "post activation hook 1"}, commandDescriptions(t, phaseLog))

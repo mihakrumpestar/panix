@@ -7,6 +7,7 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
+	configtree "github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -14,89 +15,57 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
 	"github.com/mihakrumpestar/panix/internal/tui/statstable"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
-	"github.com/mihakrumpestar/panix/pkg/tui/spinners"
 	"github.com/mihakrumpestar/panix/pkg/tui/tree"
-	"github.com/mihakrumpestar/panix/pkg/tui/viewports"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 )
-
-func TestMain(m *testing.M) {
-	os.Exit(m.Run())
-}
 
 var allPhases = phase.PhasesInOrder()
 
 // View-only benchmarks: Render without Recalculate (measures pure rendering cost).
-func Benchmark__View_1x3x1(b *testing.B)  { benchView(b, 1, 3, 1) }
-func Benchmark__View_1x3x4(b *testing.B)  { benchView(b, 1, 3, 4) }
-func Benchmark__View_2x16x4(b *testing.B) { benchView(b, 2, 16, 4) }
+func Benchmark__View_1x3x1(b *testing.B)  { benchBuildLogs(b, 1, 3, 1, false) }
+func Benchmark__View_1x3x4(b *testing.B)  { benchBuildLogs(b, 1, 3, 4, false) }
+func Benchmark__View_2x16x4(b *testing.B) { benchBuildLogs(b, 2, 16, 4, false) }
 
 // Full-path benchmarks: Recalculate + Render (measures the production TUI frame cost).
-func Benchmark__Full_1x3x1(b *testing.B)  { benchFull(b, 1, 3, 1) }
-func Benchmark__Full_1x3x4(b *testing.B)  { benchFull(b, 1, 3, 4) }
-func Benchmark__Full_2x16x4(b *testing.B) { benchFull(b, 2, 16, 4) }
+func Benchmark__Full_1x3x1(b *testing.B)  { benchBuildLogs(b, 1, 3, 1, true) }
+func Benchmark__Full_1x3x4(b *testing.B)  { benchBuildLogs(b, 1, 3, 4, true) }
+func Benchmark__Full_2x16x4(b *testing.B) { benchBuildLogs(b, 2, 16, 4, true) }
 
-func benchView(b *testing.B, flakesCount, configsCount, machinesN int) {
+func benchBuildLogs(b *testing.B, flakesCount, configsCount, machinesN int, recalculate bool) {
 	b.Helper()
 
 	conf := makeTestConfig(flakesCount, configsCount, machinesN)
-	buildLogs, viewportsInst, spinnersInst, cachedTree := setupRender(conf)
-
-	b.ResetTimer()
+	buildLogs, cachedTree := setupRender(conf)
 
 	for b.Loop() {
+		if recalculate {
+			conf.Fleet.Recalculate(conf.Phases)
+		}
+
 		target := buffer.NewLinesBuf()
-		buildLogs.RenderInto(target, cachedTree, viewportsInst, spinnersInst)
+		buildLogs.RenderInto(target, cachedTree, buildLogs.viewports, buildLogs.spinners)
 		target.Release()
 	}
 }
 
-func benchFull(b *testing.B, flakesCount, configsCount, machinesN int) {
-	b.Helper()
+func setupRender(conf *config.Config) (*BuildLogs, *tree.Node) {
+	scheme := testTheme()
+	buildLogs := buildLogsFixture(conf, scheme, 0)
+	buildLogs.statsTable = statstable.New(conf.Fleet, scheme)
+	buildLogs.phaseStatus = phaseflow.New(conf.Fleet, scheme, conf.Phases)
+	cachedTree := tree.NewTree(scheme.Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
 
-	conf := makeTestConfig(flakesCount, configsCount, machinesN)
-	buildLogs, viewportsInst, spinnersInst, cachedTree := setupRender(conf)
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		conf.Fleet.Recalculate(conf.Phases)
-
-		target := buffer.NewLinesBuf()
-		buildLogs.RenderInto(target, cachedTree, viewportsInst, spinnersInst)
-		target.Release()
-	}
-}
-
-func setupRender(conf *config.Config) (
-	*BuildLogs, *viewports.Viewports, *spinners.Spinners, *tree.Node,
-) {
-	statsTbl := statstable.New(conf.Fleet, testTheme())
-	phaseFlow := phaseflow.New(conf.Fleet, testTheme(), conf.Phases)
-	buildLogs := New(conf, testTheme(), statsTbl, phaseFlow)
-
-	tableS := testTheme().Table
-
-	viewportsInst := viewports.New(&viewports.Dimensions{Width: 200, Height: 80},
-		conf.Flags.CommandOutputMaxHeight, tableS.Border.Style,
-		tableS.SelectionHighlightBackground.Style, tableS.SelectionHighlightBorder.Style,
-	)
-	spinnersInst := spinners.New(testTheme().Spinner.FrameBytes, testTheme().Spinner.Interval.Duration())
-
-	cachedTree := tree.NewTree(testTheme().Tree.Enumerator.Style, TreeStep, tree.DefaultGlyphs())
-
-	return buildLogs, viewportsInst, spinnersInst, cachedTree
+	return buildLogs, cachedTree
 }
 
 func initPhaseXpaths(xp xpath.Xpath) map[phase.Phase]xpath.Xpath {
-	phaseXpaths := make(map[phase.Phase]xpath.Xpath, len(phase.PhaseRegistry))
+	phaseXpaths := make(map[phase.Phase]xpath.Xpath, len(allPhases))
 
-	for _, pm := range phase.PhaseRegistry {
-		phaseXpaths[pm.Phase] = xp.NewXpathWithAppend(pm.Phase.String())
+	for _, p := range allPhases {
+		phaseXpaths[p] = xp.NewXpathWithAppend(p.String())
 	}
 
 	return phaseXpaths
@@ -106,7 +75,7 @@ func initPhaseXpaths(xp xpath.Xpath) map[phase.Phase]xpath.Xpath {
 func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 	const outputType = installable.FlakeOutputType("nixosConfigurations")
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
+	flakes := make(configtree.Entries[*flake.Flake], 0, flakesCount)
 
 	for flakeIdx := range flakesCount {
 		flakeName := "flake" + strconv.Itoa(flakeIdx)
@@ -115,10 +84,7 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 		flakeObj.Xpath = xpath.New(flakeName)
 		flakeObj.PhaseXpaths = initPhaseXpaths(flakeObj.Xpath)
 		flakeObj.Logs = logs.New()
-		flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]]()
-
-		attrMap := atomicorderedmap.New[string, *installable.Installable]()
-		flakeObj.Installables.Set("nixosConfigurations", attrMap)
+		outputs := make(configtree.Entries[*installable.Installable], 0, configsCount)
 
 		for confIdx := range configsCount {
 			cfgName := "cfg" + strconv.Itoa(confIdx)
@@ -128,38 +94,29 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 			out.Xpath = xpath.New(flakeName, cfgName)
 			out.PhaseXpaths = initPhaseXpaths(out.Xpath)
 			out.Logs = logs.New()
-			out.Machines = atomicorderedmap.New[string, *machine.Machine]()
+			out.Machines = make(configtree.Entries[*machine.Machine], 0, machinesN)
 
 			for machIdx := range machinesN {
 				machName := "m" + strconv.Itoa(machIdx)
-
-				var mach *machine.Machine
-
-				switch machIdx % 4 {
-				case 0:
-					mach = newTestMachine(allPhases, true)
-				case 1:
-					mach = newTestMachine(allPhases, false)
-				case 2:
-					mach = newTestMachineWithOutput(allPhases)
-				case 3:
-					mach = newTestMachineWithError(allPhases)
-				}
-
+				states := [...]testMachineState{machineRunning, machineFinished, machineWithOutput, machineFailed}
+				mach := newTestMachine(allPhases, states[machIdx%len(states)])
 				mach.Name = stringbyte.StringByte(machName)
 				mach.Xpath = xpath.New(flakeName, cfgName, machName)
 				mach.PhaseXpaths = initPhaseXpaths(mach.Xpath)
-				out.Machines.Set(machName, mach)
+				out.Machines = append(out.Machines, configtree.Entry[*machine.Machine]{Key: machName, Value: mach})
 			}
 
-			attrMap.Set(cfgName, out)
+			outputs = append(outputs, configtree.Entry[*installable.Installable]{Key: cfgName, Value: out})
 		}
 
-		flakesMap.Set(flakeName, flakeObj)
+		flakeObj.Installables = configtree.Entries[configtree.Entries[*installable.Installable]]{
+			{Key: outputType.String(), Value: outputs},
+		}
+		flakes = append(flakes, configtree.Entry[*flake.Flake]{Key: flakeName, Value: flakeObj})
 	}
 
 	fleetInst := &fleet.Fleet{
-		Flakes: flakesMap,
+		Flakes: flakes,
 		Logs:   logs.New(),
 	}
 
@@ -169,52 +126,16 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 	}
 }
 
-func newTestMachine(phases []phase.Phase, running bool) *machine.Machine {
-	mach := &machine.Machine{}
-	mach.Logs = logs.New()
-	mach.State = atomicpointer.New[machine.State]()
-	mach.MetaInspect = atomicpointer.New[machine.MetaInspect]()
+type testMachineState uint8
 
-	for _, phaseI := range phases {
-		phaseLog := mach.Logs.PhaseLogs.GetOrCreate(phaseI)
-		phaseLog.TimeAndState.StartTimer()
+const (
+	machineRunning testMachineState = iota
+	machineFinished
+	machineWithOutput
+	machineFailed
+)
 
-		if running {
-			continue
-		}
-
-		phaseLog.TimeAndState.EndTimerWithError(nil)
-
-		cmd := phaseLog.NewCommand(xpath.New("test"), describe(phaseI), "in progress...", "failed", []string{"nix", string(phaseI)}, 0)
-		cmd.TimeAndState.StartTimer()
-		cmd.TimeAndState.EndTimerWithError(nil)
-		cmd.Output.Write([]byte("done in 0.5s"))
-	}
-
-	return mach
-}
-
-func newTestMachineWithOutput(phases []phase.Phase) *machine.Machine {
-	mach := &machine.Machine{}
-	mach.Logs = logs.New()
-	mach.State = atomicpointer.New[machine.State]()
-	mach.MetaInspect = atomicpointer.New[machine.MetaInspect]()
-
-	for _, phaseI := range phases {
-		phaseLog := mach.Logs.PhaseLogs.GetOrCreate(phaseI)
-		phaseLog.TimeAndState.StartTimer()
-
-		cmd := phaseLog.NewCommand(xpath.New("test"), describe(phaseI), "in progress...", "failed", []string{"nix", string(phaseI)}, 0)
-		cmd.TimeAndState.StartTimer()
-		cmd.Output.Write([]byte("output line 1"))
-		cmd.Output.Write([]byte("output line 2"))
-		cmd.Output.Write([]byte("output line 3"))
-	}
-
-	return mach
-}
-
-func newTestMachineWithError(phases []phase.Phase) *machine.Machine {
+func newTestMachine(phases []phase.Phase, state testMachineState) *machine.Machine {
 	mach := &machine.Machine{}
 	mach.Logs = logs.New()
 	mach.State = atomicpointer.New[machine.State]()
@@ -223,14 +144,38 @@ func newTestMachineWithError(phases []phase.Phase) *machine.Machine {
 	for idx, phaseI := range phases {
 		phaseLog := mach.Logs.PhaseLogs.GetOrCreate(phaseI)
 		phaseLog.TimeAndState.StartTimer()
-		phaseLog.TimeAndState.EndTimerWithError(os.ErrNotExist)
+
+		if state == machineRunning {
+			continue
+		}
+
+		var phaseErr error
+		if state == machineFailed {
+			phaseErr = os.ErrNotExist
+		}
+
+		if state != machineWithOutput {
+			phaseLog.TimeAndState.EndTimerWithError(phaseErr)
+		}
 
 		cmd := phaseLog.NewCommand(xpath.New("test"), describe(phaseI), "in progress...", "failed", []string{"nix", string(phaseI)}, 0)
 		cmd.TimeAndState.StartTimer()
-		cmd.TimeAndState.EndTimerWithError(os.ErrNotExist)
 
-		if idx == 0 {
-			cmd.Output.Write([]byte("error: something went wrong"))
+		if state != machineWithOutput {
+			cmd.TimeAndState.EndTimerWithError(phaseErr)
+		}
+
+		switch state {
+		case machineFinished:
+			cmd.Output.WriteString("done in 0.5s")
+		case machineWithOutput:
+			cmd.Output.WriteString("output line 1")
+			cmd.Output.WriteString("output line 2")
+			cmd.Output.WriteString("output line 3")
+		case machineFailed:
+			if idx == 0 {
+				cmd.Output.WriteString("error: something went wrong")
+			}
 		}
 	}
 

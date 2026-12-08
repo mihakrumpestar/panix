@@ -124,6 +124,44 @@ func TestRenderFrameDetectsChanges(t *testing.T) {
 	assert.Equal(t, "Hello World", string(prevBuf.Line(0)))
 }
 
+func TestRenderFrameKeepsEmptyClickBufferActive(t *testing.T) {
+	t.Parallel()
+
+	frame := toLinesBuffer("clickable")
+	t.Cleanup(frame.Release)
+
+	output, err := os.CreateTemp(t.TempDir(), "frame")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = output.Close() })
+
+	prog := NewProgram(&frameTestModel{frame: frame})
+	prog.terminal = &Terminal{out: output}
+	prog.height = 2
+	prog.renderFrame()
+	prog.renderFrame() // Unchanged.
+
+	click, ok := prog.enrichMouseMsg(MouseClickMsg{}).(MouseClickMsg)
+	require.True(t, ok)
+	require.NotNil(t, click.Lines)
+	assert.Equal(t, "clickable", string(click.Lines.Line(0)))
+
+	frame.Reset()
+
+	prog.forceFullRender = true
+	prog.renderFrame() // Empty.
+
+	emptyClick, ok := prog.enrichMouseMsg(MouseClickMsg{}).(MouseClickMsg)
+	require.True(t, ok)
+	require.Same(t, click.Lines, emptyClick.Lines)
+	assert.Zero(t, emptyClick.Lines.Len())
+	assert.Equal(t, uint64(3), prog.RenderCounter())
+	assert.True(t, prog.forceFullRender, "empty render does not consume a pending force")
+
+	written, err := os.ReadFile(output.Name())
+	require.NoError(t, err)
+	assert.Equal(t, "\x1b[1;1Hclickable\x1b[0m\x1b[K\x1b[2;1H\x1b[J", string(written))
+}
+
 type renderTestModel struct {
 	content string
 }

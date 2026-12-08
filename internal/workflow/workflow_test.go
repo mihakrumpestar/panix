@@ -6,14 +6,10 @@ import (
 	"time"
 
 	"github.com/mihakrumpestar/panix/internal/config"
-	"github.com/mihakrumpestar/panix/internal/config/logs"
-	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
-	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
+	"github.com/mihakrumpestar/panix/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,7 +17,7 @@ import (
 func TestStartWorkflow_CancelledContextNoFailedCount(t *testing.T) {
 	t.Parallel()
 
-	conf := makeWorkflowTestConfig()
+	conf := makeWorkflowTestConfig(1, 1)
 	conf.Flags.DryRun = true
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -40,7 +36,7 @@ func TestStartWorkflow_CancelledContextNoFailedCount(t *testing.T) {
 func TestStartWorkflow_CancelledDuringRun(t *testing.T) {
 	t.Parallel()
 
-	conf := makeWorkflowTestConfig()
+	conf := makeWorkflowTestConfig(1, 1)
 	conf.Flags.DryRun = true
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -61,7 +57,7 @@ func TestStartWorkflow_CancelledDuringRun(t *testing.T) {
 func TestCancelAsync_DoesNotBlock(t *testing.T) {
 	t.Parallel()
 
-	conf := makeWorkflowTestConfig()
+	conf := makeWorkflowTestConfig(1, 1)
 	conf.Flags.DryRun = true
 
 	workflowInst, err := NewWorkflow(context.Background(), conf)
@@ -86,7 +82,7 @@ func TestCancelAsync_DoesNotBlock(t *testing.T) {
 func TestDone_ClosedAfterStartWorkflowReturns(t *testing.T) {
 	t.Parallel()
 
-	conf := makeWorkflowTestConfig()
+	conf := makeWorkflowTestConfig(1, 1)
 	conf.Flags.DryRun = true
 
 	workflowInst, err := NewWorkflow(context.Background(), conf)
@@ -107,35 +103,35 @@ func TestDone_ClosedAfterStartWorkflowReturns(t *testing.T) {
 	}
 }
 
-func makeWorkflowTestConfig() *config.Config {
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-		Logs:        logs.New(),
+func makeWorkflowTestConfig(machinesPerInstallable, installables int) *config.Config {
+	fake := testutil.NewFaker()
+	outputs := make([]*installable.Installable, installables)
+
+	for idx := range outputs {
+		machines := make([]*machine.Machine, machinesPerInstallable)
+		for i := range machines {
+			machines[i] = testutil.NewMachine()
+		}
+
+		outputs[idx] = fake.Installable(machines...)
 	}
-	mach.State.Store(&machine.State{})
 
-	machinesMap := atomicorderedmap.New[string, *machine.Machine]()
-	machinesMap.Set("m0", mach)
+	flakeObj := fake.Flake(outputs...)
+	flakeObj.Init("flake0", nil)
 
-	inst := &installable.Installable{}
-	inst.Logs = logs.New()
-	inst.Machines = machinesMap
+	for outputType, entry := range flakeObj.AllInstallables() {
+		inst := entry.Value
+		inst.Init(installable.FlakeOutputType(outputType), entry.Key, &flakeObj.Attributes, nil)
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
-	flakeObj := &flake.Flake{URL: "github:test/test"}
-	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]]()
-
-	attrMap := atomicorderedmap.New[string, *installable.Installable]()
-	attrMap.Set("cfg0", inst)
-	flakeObj.Installables.Set("nixosConfigurations", attrMap)
-	flakesMap.Set("flake0", flakeObj)
+		for _, machineEntry := range inst.Machines {
+			mach := machineEntry.Value
+			mach.Init(machineEntry.Key, &inst.Attributes)
+			mach.State.Store(&machine.State{})
+		}
+	}
 
 	return &config.Config{
-		Fleet: &fleet.Fleet{
-			Flakes: flakesMap,
-		},
+		Fleet:  fake.Fleet(flakeObj),
 		Phases: []phase.Phase{phase.Inspect, phase.Build, phase.Activate},
 	}
 }

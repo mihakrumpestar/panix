@@ -92,25 +92,17 @@ func transferCommandPipeSpecWithStagingSuffix(
 	remotePath := mach.MaybeBootstrappingPath(source.RemotePath, bootstrapsNixOS)
 	stagingPath := transferCommandTempPath(remotePath, stagingSuffix)
 
+	destination := func(script string) []string {
+		return slices.Concat(mach.MaybeSudo(), []string{"sh", "-c", script})
+	}
+
 	return executioner.PipeSpec{
 		Source:        transferCommandSourceArgv(source),
 		DisplaySource: []string{"command source", remotePath},
-		Probe: slices.Concat(
-			mach.MaybeSudo(),
-			[]string{"sh", "-c", transferCommandProbeScript(remotePath, source)},
-		),
-		Write: slices.Concat(
-			mach.MaybeSudo(),
-			[]string{"sh", "-c", transferCommandScript(remotePath, stagingPath, source)},
-		),
-		Commit: slices.Concat(
-			mach.MaybeSudo(),
-			[]string{"sh", "-c", transferCommandCommitScript(remotePath, stagingPath)},
-		),
-		Cleanup: slices.Concat(
-			mach.MaybeSudo(),
-			[]string{"sh", "-c", transferCommandCleanupScript(stagingPath)},
-		),
+		Probe:         destination(transferCommandProbeScript(remotePath, source)),
+		Write:         destination(transferCommandScript(remotePath, stagingPath, source)),
+		Commit:        destination(transferCommandCommitScript(remotePath, stagingPath)),
+		Cleanup:       destination(transferCommandCleanupScript(stagingPath)),
 	}
 }
 
@@ -131,36 +123,46 @@ func transferCommandTempPath(remotePath, stagingSuffix string) string {
 	return path.Join(path.Dir(remotePath), ".panix-secret."+path.Base(remotePath)+"."+stagingSuffix+".tmp")
 }
 
+// transferDestinationChecks refuses unsafe final paths before each operation,
+// including the recheck after staging and before renaming.
+func transferDestinationChecks(remotePath, symlinkAction, directoryAction string) []string {
+	quotedPath := shellquote.Quote(remotePath)
+
+	return []string{
+		"if [ -L " + quotedPath + " ]; then",
+		"  echo " + shellquote.Quote("refusing to "+symlinkAction+" symlink: "+remotePath) + " >&2",
+		"  exit 1",
+		"fi",
+		"if [ -d " + quotedPath + " ]; then",
+		"  echo " + shellquote.Quote("refusing to "+directoryAction+" directory: "+remotePath) + " >&2",
+		"  exit 1",
+		"fi",
+	}
+}
+
 // The write stages under a noclobber path, rejects symlink and directory
 // destinations, and keeps the bytes private until chown/chmod. The -h metadata
 // flags never follow a swapped symlink.
 func transferCommandScript(remotePath, stagingPath string, source attributes.TransferSource) string {
-	quotedPath := shellquote.Quote(remotePath)
 	// Remote paths are POSIX even when the control host is not.
 	quotedDir := shellquote.Quote(path.Dir(remotePath))
-	quotedTemp := shellquote.Quote(stagingPath)
 
 	lines := []string{
 		"set -e",
 		"umask 077",
 		"mkdir -p -- " + quotedDir,
-		"if [ -L " + quotedPath + " ]; then",
-		"  echo " + shellquote.Quote("refusing to write through symlink: "+remotePath) + " >&2",
-		"  exit 1",
-		"fi",
-		"if [ -d " + quotedPath + " ]; then",
-		"  echo " + shellquote.Quote("refusing to write to directory: "+remotePath) + " >&2",
-		"  exit 1",
-		"fi",
-		"tmp=" + quotedTemp,
+	}
+	lines = append(lines, transferDestinationChecks(remotePath, "write through", "write to")...)
+	lines = append(lines,
+		"tmp="+shellquote.Quote(stagingPath),
 		"rm -f -- \"$tmp\"",
 		"set -C",
 		"cat > \"$tmp\"",
 		"if [ ! -f \"$tmp\" ] || [ -L \"$tmp\" ]; then",
-		"  echo " + shellquote.Quote("refusing non-regular staged file: "+stagingPath) + " >&2",
+		"  echo "+shellquote.Quote("refusing non-regular staged file: "+stagingPath)+" >&2",
 		"  exit 1",
 		"fi",
-	}
+	)
 
 	// chown before chmod: chown clears setuid/setgid bits.
 	if source.UID != nil && source.GID != nil {
@@ -176,20 +178,14 @@ func transferCommandScript(remotePath, stagingPath string, source attributes.Tra
 // prefers mv -T so a symlink-to-directory cannot receive the payload.
 func transferCommandCommitScript(remotePath, stagingPath string) string {
 	quotedPath := shellquote.Quote(remotePath)
-	quotedTemp := shellquote.Quote(stagingPath)
 
-	return shellScript(
+	lines := []string{
 		"set -e",
-		"tmp="+quotedTemp,
+		"tmp=" + shellquote.Quote(stagingPath),
 		"trap 'rm -f -- \"$tmp\"' EXIT HUP INT TERM",
-		"if [ -L "+quotedPath+" ]; then",
-		"  echo "+shellquote.Quote("refusing to replace symlink: "+remotePath)+" >&2",
-		"  exit 1",
-		"fi",
-		"if [ -d "+quotedPath+" ]; then",
-		"  echo "+shellquote.Quote("refusing to replace directory: "+remotePath)+" >&2",
-		"  exit 1",
-		"fi",
+	}
+	lines = append(lines, transferDestinationChecks(remotePath, "replace", "replace")...)
+	lines = append(lines,
 		"case \"$(mv --help 2>&1 || true)\" in",
 		"  *-T*)",
 		"    mv -T -- \"$tmp\" "+quotedPath,
@@ -200,6 +196,8 @@ func transferCommandCommitScript(remotePath, stagingPath string) string {
 		"esac",
 		"trap - EXIT HUP INT TERM",
 	)
+
+	return shellScript(lines...)
 }
 
 // The cleanup removes only this transfer's staging path.
@@ -213,18 +211,8 @@ func transferCommandProbeScript(remotePath string, source attributes.TransferSou
 	quotedPath := shellquote.Quote(remotePath)
 	quotedPerm := shellquote.Quote(source.Permissions.StatString())
 
-	lines := []string{
-		"set -e",
-		"if [ -L " + quotedPath + " ]; then",
-		"  echo " + shellquote.Quote("refusing to read through symlink: "+remotePath) + " >&2",
-		"  exit 1",
-		"fi",
-		"if [ -d " + quotedPath + " ]; then",
-		"  echo " + shellquote.Quote("refusing to read directory: "+remotePath) + " >&2",
-		"  exit 1",
-		"fi",
-		"if [ -f " + quotedPath + " ] && [ ! -L " + quotedPath + " ]; then",
-	}
+	lines := append([]string{"set -e"}, transferDestinationChecks(remotePath, "read through", "read")...)
+	lines = append(lines, "if [ -f "+quotedPath+" ] && [ ! -L "+quotedPath+" ]; then")
 
 	if source.UID != nil && source.GID != nil {
 		quotedOwner := shellquote.Quote(fmt.Sprintf("%d:%d", *source.UID, *source.GID))

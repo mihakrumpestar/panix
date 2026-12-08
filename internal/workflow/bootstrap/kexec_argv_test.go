@@ -1,75 +1,77 @@
 package bootstrap
 
 import (
+	"path"
 	"strings"
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/internal/executioner"
+	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// newKexecMachine builds a LOCAL machine with a controlled runtime IsRoot,
-// so recorded argv shows privilege prefixes directly.
+// newKexecMachine sets the local SSH user expected in staging ownership argv.
 func newKexecMachine(t *testing.T, isRoot bool) *machine.Machine {
 	t.Helper()
 
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-	}
-	client := &ssh.SSHClient{Hostname: "local-test", Username: "kexec-user"}
-	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
-
-	mach.SSH = *client
-	structdefault.Apply(&mach.Attributes)
-	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: isRoot})
+	mach := testutil.NewLocalMachine(t, isRoot)
+	mach.SSH.Username = "kexec-user"
 
 	return mach
 }
 
+func dryBootstrap(t *testing.T, isRoot bool) (*machine.Machine, *executioner.Executioner, *phaselogs.PhaseLog) {
+	t.Helper()
+
+	mach := newKexecMachine(t, isRoot)
+	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
+
+	return mach, exc, phaseLog
+}
+
 // The staging dir must be owned by the ACTIVE connection's user (bootstrap
 // during kexec staging), not the regular SSH user, which may differ.
-func TestCreateKexecDirectory_BootstrapSSHUser(t *testing.T) {
-	t.Parallel()
-
+//
+//nolint:paralleltest // stubbing SSH requires changing PATH
+func TestStageKexecTarball_BootstrapSSHUser(t *testing.T) {
+	stubBootstrapCommands(t, map[string]string{"ssh": dumpBootstrapArgv})
 	mach := newKexecMachine(t, false)
 
 	bootstrapClient := &ssh.SSHClient{Hostname: "10.0.0.9", Port: 22, Username: "bootstrap-admin"}
-	require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}))
+	require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}, ""))
 	mach.Bootstrap.SSH = *bootstrapClient
 	mach.State.Store(&machine.State{ActiveSSH: machine.SSHTypeBootstrap})
+	exc, phaseLog := realBootstrap(t, mach)
 
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
-
-	stagingDir, err := createKexecDirectory(exc, mach)
+	tarball, err := stageKexecTarball(exc, mach, "https://example.com/kexec.tar.gz")
 	require.NoError(t, err)
 
+	stagingDir := path.Dir(tarball)
 	assert.True(t, strings.HasPrefix(stagingDir, "/tmp/panix-kexec-"), stagingDir)
 
 	// Assert usernames: the active connection's user owns the staging dir.
-	line := testutil.LastCommandLine(t, phaseLog)
-	assert.Contains(t, line, "install")
-	assert.Contains(t, line, "-d")
-	assert.Contains(t, line, "-m")
-	assert.Contains(t, line, "700")
-	assert.Contains(t, line, "bootstrap-admin")
-	assert.Contains(t, line, stagingDir)
-	assert.NotContains(t, line, "kexec-user")
-	assert.NotContains(t, line, "/tmp/kexec")
+	install, ok := phaseLog.CommandLogs.Get(0)
+	require.True(t, ok)
+
+	args := strings.Split(strings.TrimSpace(install.Output.String()), "\n")
+	wantTail := []string{"10.0.0.9", "'sudo'", "'install'", "'-d'", "'-m'", "'700'", "'-o'", "'bootstrap-admin'", "'" + stagingDir + "'"}
+	require.GreaterOrEqual(t, len(args), len(wantTail))
+	assert.Equal(t, wantTail, args[len(args)-len(wantTail):])
+	assert.NotContains(t, install.Output.String(), "kexec-user")
+	assert.NotContains(t, install.Output.String(), "/tmp/kexec")
 }
 
 // Each run creates a fresh elevated dir owned by the SSH user (mode 700);
 // only the kexec run itself elevates beyond this.
-func TestCreateKexecDirectory_Elevation(t *testing.T) {
+func TestStageKexecTarball_ElevationAndDownload(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -93,46 +95,34 @@ func TestCreateKexecDirectory_Elevation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newKexecMachine(t, tt.isRoot)
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
+			mach, exc, phaseLog := dryBootstrap(t, tt.isRoot)
 
-			stagingDir, err := createKexecDirectory(exc, mach)
+			tarball, err := stageKexecTarball(exc, mach, "https://example.com/file.tar.gz")
 			require.NoError(t, err)
+
+			stagingDir := path.Dir(tarball)
 			assert.True(t, strings.HasPrefix(stagingDir, "/tmp/panix-kexec-"), stagingDir)
+			assert.Equal(t, "kexec.tar", path.Base(tarball))
 
 			lines := testutil.CommandLines(t, phaseLog)
-			require.Len(t, lines, 1)
-			assert.Equal(t, tt.want+stagingDir, lines[0])
+			require.Equal(t, []string{
+				tt.want + stagingDir,
+				"curl --fail -# -L --proto =https --proto-redir =https https://example.com/file.tar.gz -o " + tarball,
+			}, lines)
 			assert.NotContains(t, lines[0], "/tmp/kexec")
 		})
 	}
-}
-
-// The tarball lands inside the per-run staging dir.
-func TestDownloadOrTransferKexec_UsesStagingDir(t *testing.T) {
-	t.Parallel()
-
-	mach := newKexecMachine(t, false)
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
-
-	const stagingDir = "/tmp/panix-kexec-test0123456789"
-
-	require.NoError(t, downloadOrTransferKexec(exc, mach, "https://example.com/file.tar.gz", stagingDir))
-
-	assert.Equal(t, "curl --fail -# -L --proto =https --proto-redir =https https://example.com/file.tar.gz -o "+stagingDir+"/kexec.tar",
-		testutil.LastCommandLine(t, phaseLog))
 }
 
 // No elevation: the staging dir is SSH-user-owned, so tar needs no prefix.
 func TestExtractKexecTarball_NoElevation(t *testing.T) {
 	t.Parallel()
 
-	mach := newKexecMachine(t, false)
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
+	mach, exc, phaseLog := dryBootstrap(t, false)
 
 	const stagingDir = "/tmp/panix-kexec-test0123456789"
 
-	require.NoError(t, extractKexecTarball(exc, mach, "https://example.com/file.tar.gz", stagingDir))
+	require.NoError(t, extractKexecTarball(exc, mach, "https://example.com/file.tar.gz", stagingDir+"/kexec.tar"))
 
 	assert.Equal(t,
 		"tar -xzf "+stagingDir+"/kexec.tar -C "+stagingDir,
@@ -144,14 +134,12 @@ func TestExtractKexecTarball_NoElevation(t *testing.T) {
 func TestExtractKexecTarball_CommandOverride(t *testing.T) {
 	t.Parallel()
 
-	mach := newKexecMachine(t, false)
+	mach, exc, phaseLog := dryBootstrap(t, false)
 	mach.Bootstrap.Kexec.TarCommand = []string{"bsdtar", "--no-same-owner"}
-
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
 
 	const stagingDir = "/tmp/panix-kexec-test0123456789"
 
-	require.NoError(t, extractKexecTarball(exc, mach, "https://example.com/file.tar.gz", stagingDir))
+	require.NoError(t, extractKexecTarball(exc, mach, "https://example.com/file.tar.gz", stagingDir+"/kexec.tar"))
 
 	assert.Equal(t,
 		"bsdtar --no-same-owner -xzf "+stagingDir+"/kexec.tar -C "+stagingDir,
@@ -177,8 +165,7 @@ func TestRunKexecCommand_Elevation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newKexecMachine(t, tt.isRoot)
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
+			mach, exc, phaseLog := dryBootstrap(t, tt.isRoot)
 
 			require.NoError(t, runKexecCommand(exc, mach, stagingDir))
 
@@ -231,7 +218,8 @@ func TestResolveKexecURL_Expansion(t *testing.T) {
 			name:  "default image is a $PANIX_ARCH template",
 			arch:  "aarch64",
 			image: attributes.KexecImage(""),
-			want:  strings.ReplaceAll(attributes.KexecImage("").String(), "$PANIX_ARCH", "aarch64"),
+			want: "https://github.com/nix-community/nixos-images/releases/latest/download/" +
+				"nixos-kexec-installer-noninteractive-aarch64-linux.tar.gz",
 		},
 		{
 			name:  "foreign references stay untouched",

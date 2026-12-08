@@ -1,46 +1,51 @@
 ---
 title: Overview
-description: Overview of the panix.yml configuration file and the pages that document every option.
+description: The panix.nix project file, fleet tree, and configuration options.
 sidebar:
   order: 1
 ---
 
-Panix is configured through a single YAML file (default: `panix.yml`) that defines your fleet structure, SSH connections, build options, and deployment targets.
+`panix.nix` tells Panix which flake outputs to deploy, which machines receive them, and which deployment settings to use. Keep the actual system or package definitions in your flakes. Panix looks for `panix.nix` in the working directory unless you set `-c` (`--config`) or `PANIX_CONFIG`.
+
+Start with the [Quick Start](/getting-started/) to deploy one machine, or use [Options](/configuration/options/) to find a setting by name.
+
+Only evaluate configuration you trust. Panix evaluates the project offline with restricted imports; this is not a sandbox for untrusted Nix code. Checking or deploying the target flakes is separate and may require the network. The [reference](/configuration/reference/) covers imports and the bundled Nix library.
 
 ## Fleet Tree
 
-The core of the file is the fleet tree: flakes contain installables, installables contain machines, and settings cascade down each level.
-
-```yaml
-fleet:
-  flakes:
-    my-flake:
-      installables:
-        nixosConfigurations:
-          webserver: { machines: { web-01: } }
+```nix
+{
+  fleet.my-flake.nixosConfigurations.webserver = {
+    ssh.hostname = "web-01.example.com";
+  };
+}
 ```
 
-See the [Quick Start](/getting-started/) for a full minimal configuration, and the [configuration model](/concepts/configuration-model/) for how inheritance works across the tree.
+Read this as `fleet.<flake>.<type>.<output>`. Here, `my-flake` is Panix's name for a flake, `nixosConfigurations` is the output type, and `webserver` is the key in that flake's outputs. Put output types directly under the flake name, alongside `url` and `disabled` options.
+
+Without `machines`, this output deploys to one machine named `webserver`. The same shorthand works for all output types: put machine settings such as `ssh`, `tags`, and `bootstrap` directly on the output. If you omit `ssh.hostname`, Panix uses the machine name as the SSH alias.
+
+Use `machines.<name>` instead when you need a different machine name or several targets. Do not mix inline machine settings with an explicit `machines` map on the same output.
+
+See the [configuration model](/concepts/configuration-model/) for examples of sharing an output across machines.
 
 ## Top-Level Keys
 
 | Key | Purpose |
 |-----|---------|
-| `flags` | Global flags: activation mode, output mode, TUI settings, logging, snapshots, profiling. All overridable via CLI arguments |
-| `output_types` | Custom output type presets, applied as defaults to installables of that type |
-| `fleet` | Fleet definition: flakes, installables, machines, SSH, secrets, nix options |
-
-When the same setting comes from several sources, the highest-precedence one wins: CLI flag > `PANIX_*` environment variable > config file > built-in default.
+| `fleet` | Deployment targets grouped by flake |
+| [`flags`](/configuration/reference/#saved-workflow-flags) | Saved workflow options, such as tag filtering, activation, logging, and TUI settings; see the reference for override precedence |
+| `output_types` | Reusable presets for custom output types |
 
 ## In This Section
 
 | Page | Contents |
 |------|----------|
-| [Full YAML Reference](/configuration/reference/) | Annotated fleet tree example and the complete auto-generated YAML schema |
+| [Options](/configuration/options/) | Search every public `panix.nix` option, with types, defaults, and examples |
+| [Configuration Reference](/configuration/reference/) | Option ownership, value syntax, saved flags, and the Nix schema |
 | [Output Types](/configuration/output-types/) | Built-in output types, preset fields, custom output types, attrpath resolution |
-| [Templating](/configuration/templating/) | Go template syntax, Sprout functions, YAML anchors and merge keys |
-| [Nix Command Flags](/configuration/nix-flags/) | Nix base flags, extra flags, per-level overrides, and whole-command replacement |
-| [Tag-Based Filtering](/configuration/tag-filtering/) | Tag inheritance and deploying subsets of the fleet |
+| [Nix Command Flags](/configuration/nix-flags/) | Base flags, extra flags, environment variables, and command overrides |
+| [Tag-Based Filtering](/configuration/tag-filtering/) | Topology names, machine tags, and subset deployment |
 | [Build Modes](/configuration/build-modes/) | Local vs remote builds |
-| [Themes](/configuration/themes/) | TUI color themes, the `ctrl+t` theme picker, custom themes via `panix-themes.yml` |
-| [IDE Support](/configuration/ide-support/) | YAML schema for editor validation and autocompletion |
+| [Themes](/configuration/themes/) | TUI color themes, the `ctrl+t` theme picker, custom themes via `panix-themes.nix` |
+| [IDE Support](/configuration/ide-support/) | Nix language server option completion |

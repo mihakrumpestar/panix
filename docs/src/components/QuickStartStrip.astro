@@ -1,28 +1,21 @@
 ---
 import LandingSection from "./LandingSection.astro";
 import { Code } from "astro-expressive-code/components";
+import quickStartConfig from "../../../examples/panix.demo.nix?raw";
 
 const steps = [
   {
     n: "01",
     label: "Describe your fleet",
-    desc: "One YAML file. No changes to your flake.",
-    lang: "yaml",
-    meta: 'title="panix.yml" frame="terminal"',
-    code: `fleet:
-  flakes:
-    my-infra:           # a flake from your repo
-      installables:
-        nixosConfigurations:    # what to deploy
-          web:
-            machines:
-              web01:            # an SSH host
-`,
+    desc: "List your deployment targets in panix.nix next to flake.nix.",
+    lang: "nix",
+    meta: 'title="panix.nix" frame="terminal"',
+    code: quickStartConfig,
   },
   {
     n: "02",
     label: "Deploy",
-    desc: "Runs straight from the flake, no install step.",
+    desc: "Adjust the example to match your flake outputs and SSH targets, then run:",
     lang: "sh",
     meta: 'title="sh" frame="terminal"',
     code: "nix run github:mihakrumpestar/panix -- deploy",
@@ -48,7 +41,7 @@ const steps = [
           {/* Expressive Code renders the highlighted code with a framed
               terminal look, the same engine as every docs code block. */}
           <div class="qs-code">
-            <Code code={step.code} lang={step.lang} meta={step.meta} />
+            <Code code={step.code} lang={step.lang} meta={step.meta} wrap />
           </div>
         </li>
       ))
@@ -57,19 +50,28 @@ const steps = [
 </LandingSection>
 
 <style>
-  .steps {
+  /* Reset the docs list gutter so the cards align with the section heading. */
+  :global(.landing-inner) > .steps {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
     gap: 1.25rem;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   @media (min-width: 50rem) {
-    .steps {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    :global(.landing-inner) > .steps {
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      align-items: start;
       gap: 1.5rem;
+    }
+  }
+
+  /* Fit the full deploy command without taking width away from the example. */
+  @media (min-width: 84rem) {
+    :global(.landing-inner:has(#quickstart)) {
+      max-width: 80rem;
     }
   }
 
@@ -77,7 +79,7 @@ const steps = [
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    padding: 1.25rem;
+    padding: clamp(0.75rem, 3vw, 1.25rem);
     background: var(--sl-color-black);
     border: 1px solid var(--sl-color-gray-5);
     border-radius: 0.5rem;
@@ -124,6 +126,12 @@ const steps = [
 
   .qs-code :global(.expressive-code) {
     font-size: 0.8125rem;
+  }
+
+  @media (max-width: 22rem) {
+    .qs-code :global(.expressive-code) {
+      --ec-codePadInl: 0.5rem;
+    }
   }
 
   .qs-code :global(.expressive-code .frame) {

@@ -7,33 +7,35 @@ sidebar:
 
 Boot a NixOS installer image on the target without physical access, by replacing the running kernel in memory.
 
-Kexec loads a new kernel and initramfs directly into memory, bypassing the BIOS/UEFI boot process. Once in the installer environment, disko can repartition the disks and the NixOS bootstrap flow continues: transfer the closure (kexec does not reuse the previous one), run `nixos-install`, and reboot into the freshly installed system.
+Kexec loads the installer kernel and initramfs into memory, bypassing the BIOS/UEFI boot process. It interrupts the running system. Disk preparation and installation happen separately in the [bootstrap flow](/guides/bootstrap/#the-bootstrap-flow); have a recovery path if the installer doesn't come online.
 
 ## SSH After Kexec
 
-After kexec starts, Panix reconnects using the same SSH settings as before (hostname, username, identity_file) and the port from `kexec.ssh_port` (default: 22 for the default kexec image).
+Panix reconnects using the bootstrap SSH endpoint, or regular SSH for a forced run without an alternate endpoint, with `bootstrap.kexec.ssh_port` (default `22`). If you rely on a port change, use an explicit endpoint rather than an SSH alias. Verify the installer host key before trusting the new connection.
 
-If your custom kexec installer uses a different SSH port, configure it:
+If your custom kexec installer uses a different SSH port, set it on the machine:
 
-```yaml
-bootstrap:
-  kexec:
-    ssh_port: 22222  # Custom SSH port for kexec installer
+```nix
+{
+  bootstrap.kexec.ssh_port = 22222;
+}
 ```
 
 ## Custom Kexec Image
 
-You can provide a custom kexec tarball:
+To use a custom kexec tarball, set its URL on the machine:
 
-```yaml
-bootstrap:
-  kexec:
-    image: https://example.com/custom-kexec-$PANIX_ARCH.tar.gz #  Optional custom image tarball (default: https://github.com/nix-community/nixos-images/releases/latest/download/nixos-kexec-installer-noninteractive-$PANIX_ARCH-linux.tar.gz);
-    # $PANIX_ARCH is expanded from the detected machine architecture
-    extra_flags: # Optional flags passed to kexec (default: "")
-      - "--no-sync"
-    ssh_port: 22 # Optional kexec ssh port (default: 22)
+```nix
+{
+  bootstrap.kexec = {
+    image = "https://example.com/custom-kexec-$PANIX_ARCH.tar.gz";
+    extra_flags = [ "--no-sync" ];
+    ssh_port = 22;
+  };
+}
 ```
+
+When `image` is unset, Panix uses the noninteractive installer from [nixos-images](https://github.com/nix-community/nixos-images/releases/latest).
 
 ## Local Kexec Tarball
 
@@ -48,18 +50,12 @@ curl -L -o ./kexec-$ARCH.tar.gz \
   https://github.com/nix-community/nixos-images/releases/latest/download/nixos-kexec-installer-noninteractive-$ARCH-linux.tar.gz
 ```
 
-**Configure in `panix.yml`:**
+**Configure the machine in `panix.nix`:**
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
-
-```yaml
-machines:
-  my-machine:
-    ssh:
-      hostname: 192.168.1.100
-    bootstrap:
-      kexec:
-        image: ./kexec-$PANIX_ARCH.tar.gz  # $PANIX_ARCH expanded from detected architecture
+```nix
+{
+  bootstrap.kexec.image = "./kexec-$PANIX_ARCH.tar.gz";
+}
 ```
 
-The `$PANIX_ARCH` variable is replaced with the detected architecture (e.g. `x86_64`). Unknown `PANIX_*` variables, and known ones that are not available in the current context, fail the deployment with an error. Panix detects whether `image` is a local path or an HTTP URL: local paths are transferred via `rsync` (which needs a modern rsync, see [Requirements](/getting-started/requirements/)), URLs trigger a remote download with `curl`.
+Panix replaces `$PANIX_ARCH` with the detected architecture (for example `x86_64`). Unknown or unavailable `PANIX_*` variables fail the run. Use a trusted local image or an HTTPS URL; downloads and redirects require HTTPS. Local paths are transferred with `rsync`. See [Requirements](/getting-started/requirements/).

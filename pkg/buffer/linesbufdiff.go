@@ -56,41 +56,11 @@ func (b *LinesBufDiff) LastLine() []byte {
 }
 
 func (b *LinesBufDiff) String() string {
-	if b.Len() == 0 {
-		return ""
-	}
-
-	size := len(b.LinesBuf.buf) + b.Len() - 1
-	out := make([]byte, 0, size)
-
-	for i := range b.Len() {
-		if i > 0 {
-			out = append(out, '\n')
-		}
-
-		out = append(out, b.Line(i)...)
-	}
-
-	return string(out)
+	return string(b.Bytes())
 }
 
 func (b *LinesBufDiff) Bytes() []byte {
-	if b.Len() == 0 {
-		return nil
-	}
-
-	size := len(b.LinesBuf.buf) + b.Len() - 1
-	result := make([]byte, 0, size)
-
-	for i := range b.Len() {
-		if i > 0 {
-			result = append(result, '\n')
-		}
-
-		result = append(result, b.Line(i)...)
-	}
-
-	return result
+	return b.LinesBuf.joinedLines()
 }
 
 // Diff compares b (new/current frame) with src (previous frame) line-by-line,

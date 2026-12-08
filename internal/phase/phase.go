@@ -7,10 +7,10 @@ import (
 )
 
 var (
-	ErrAllPhasesSkipped  = errors.New("all phases skipped")
-	ErrInspectRequired   = errors.New("inspect phase required")
-	ErrInvalidFirstPhase = errors.New("phase can't be first")
-	ErrUnknownPhase      = errors.New("unknown phase")
+	ErrAllPhasesSkipped = errors.New("all phases skipped")
+	ErrInspectRequired  = errors.New("inspect phase required")
+	ErrBuildRequired    = errors.New("build phase required")
+	ErrUnknownPhase     = errors.New("unknown phase")
 )
 
 type Phase string
@@ -30,165 +30,50 @@ func (p Phase) String() string {
 	return string(p)
 }
 
-// GetPhaseScope returns the scope at which a phase should execute.
-func (p Phase) GetPhaseScope() PhaseScope {
-	meta, ok := GetPhaseMetadata(p)
-	if ok {
-		return meta.Scope
-	}
-
-	return ScopeMachine
-}
-
-// ShouldRunOnce returns true if this phase should only run once per scope instance.
-func (p Phase) ShouldRunOnce() bool {
-	scope := p.GetPhaseScope()
-
-	return scope != ScopeMachine
-}
-
-// PhaseScope defines at what level a phase should execute.
-type PhaseScope int
-
-const (
-	ScopeMachine     PhaseScope = iota // Once per machine
-	ScopeInstallable                   // Once per installable
-	ScopeFlake                         // Once per flake
-	ScopeFleet                         // Once per fleet
-)
-
-// PhaseMetadata defines the behavior of each phase.
-type PhaseMetadata struct {
-	Phase      Phase
-	Scope      PhaseScope
-	ValidFirst bool
-}
-
-// PhaseRegistry contains metadata for all phases, they are defined in execution order (but not all phases are all orders).
-var PhaseRegistry = []PhaseMetadata{
-	{Phase: Inspect, Scope: ScopeMachine, ValidFirst: true},
-	{Phase: HardwareConfig, Scope: ScopeMachine},
-	{Phase: Bootstrap, Scope: ScopeMachine},
-	{Phase: Build, Scope: ScopeInstallable, ValidFirst: true},
-	{Phase: Transfer, Scope: ScopeMachine},
-	{Phase: Secrets, Scope: ScopeMachine},
-	{Phase: Activate, Scope: ScopeMachine},
-	{Phase: Rollback, Scope: ScopeMachine},
-}
-
-// GetPhaseMetadata returns metadata for a specific phase.
-func GetPhaseMetadata(phase Phase) (PhaseMetadata, bool) {
-	for _, pm := range PhaseRegistry {
-		if pm.Phase == phase {
-			return pm, true
-		}
-	}
-
-	return PhaseMetadata{}, false
-}
-
-// PhasesInOrder returns the standard deploy workflow phases in execution order.
+// PhasesInOrder lists all known phases in build-log display order.
 func PhasesInOrder() []Phase {
-	result := make([]Phase, len(PhaseRegistry))
-
-	for idx, pm := range PhaseRegistry {
-		result[idx] = pm.Phase
-	}
-
-	return result
+	return []Phase{Inspect, HardwareConfig, Bootstrap, Build, Transfer, Secrets, Activate, Rollback}
 }
 
-// ValidatePhases filters and validates the requested phases against the registry.
-// It preserves the execution order defined in PhaseRegistry, removes skipped phases,
-// and validates that the first phase is allowed to start a workflow.
-func ValidatePhases(requestedPhases []Phase, skipPhases []Phase) ([]Phase, error) {
-	for _, p := range requestedPhases {
-		_, ok := GetPhaseMetadata(p)
-		if !ok {
-			return nil, errors.Wrapf(ErrUnknownPhase, "%s", p)
-		}
-	}
-
-	var result []Phase
-
-	for _, pm := range PhaseRegistry {
-		if slices.Contains(requestedPhases, pm.Phase) {
-			result = append(result, pm.Phase)
-		}
-	}
-
-	result = slices.DeleteFunc(result, func(phase Phase) bool {
-		return slices.Contains(skipPhases, phase)
-	})
-
-	if len(result) == 0 {
-		return nil, ErrAllPhasesSkipped
-	}
-
-	inspectErr := validateInspectSkip(skipPhases, result)
-	if inspectErr != nil {
-		return nil, inspectErr
-	}
-
-	firstPhase := result[0]
-
-	meta, ok := GetPhaseMetadata(firstPhase)
-	if !ok || !meta.ValidFirst {
-		validFirst := validFirstPhases()
-
-		return nil, errors.Wrapf(ErrInvalidFirstPhase, "%s (allowed: %v)", firstPhase, validFirst)
-	}
-
-	inspectErr = validateInspectRequirement(result)
-	if inspectErr != nil {
-		return nil, inspectErr
-	}
-
-	return result, nil
-}
-
-// validateInspectSkip fails closed when inspect is explicitly skipped: the
-// remaining phases cannot tell a fresh machine from an already-installed one,
-// and Activate would install to /mnt. It runs before the first-phase check, so
-// an explicit skip reports the missing inspect requirement.
-func validateInspectSkip(skipPhases, result []Phase) error {
-	if !slices.Contains(skipPhases, Inspect) {
-		return nil
-	}
-
-	return requireBuildOnly(result)
-}
-
-// validateInspectRequirement enforces the same invariant when inspect was never
-// requested. It runs after the first-phase check, so invalid first phases keep
-// their specific error. Build is the only phase that can run offline; every
-// other phase depends on inspect.
-func validateInspectRequirement(result []Phase) error {
-	if slices.Contains(result, Inspect) {
-		return nil
-	}
-
-	return requireBuildOnly(result)
-}
-
-func requireBuildOnly(result []Phase) error {
-	for _, phase := range result {
-		if phase != Build {
-			return errors.Wrapf(ErrInspectRequired, "cannot run %s without inspect", phase)
+// ValidateSkipPhases checks skip names without selecting a workflow.
+func ValidateSkipPhases(skipPhases []Phase) error {
+	knownPhases := PhasesInOrder()
+	for _, p := range skipPhases {
+		if !slices.Contains(knownPhases, p) {
+			return errors.Wrapf(ErrUnknownPhase, "invalid skip_phases entry %q", p)
 		}
 	}
 
 	return nil
 }
 
-func validFirstPhases() []Phase {
-	var result []Phase
+// ApplySkips removes already-validated skip names from an ordered command plan
+// and checks the dependencies of the remaining phases.
+func ApplySkips(plan, skipPhases []Phase) ([]Phase, error) {
+	var remaining []Phase
 
-	for _, pm := range PhaseRegistry {
-		if pm.ValidFirst {
-			result = append(result, pm.Phase)
+	for _, p := range plan {
+		if !slices.Contains(skipPhases, p) {
+			remaining = append(remaining, p)
 		}
 	}
 
-	return result
+	if len(remaining) == 0 {
+		return nil, ErrAllPhasesSkipped
+	}
+
+	hasInspect := slices.Contains(remaining, Inspect)
+	hasBuild := slices.Contains(remaining, Build)
+
+	for _, current := range remaining {
+		switch {
+		case !hasInspect && current != Build:
+			// Only Build is safe without knowing whether a target is already installed.
+			return nil, errors.Wrapf(ErrInspectRequired, "cannot run %s without inspect", current)
+		case !hasBuild && (current == Transfer || current == Activate):
+			return nil, errors.Wrapf(ErrBuildRequired, "cannot run %s without build", current)
+		}
+	}
+
+	return remaining, nil
 }

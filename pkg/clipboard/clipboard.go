@@ -121,7 +121,8 @@ func copyWithOSC52(text string) error {
 func writeOSC52(w io.Writer, text string) error {
 	encoded := base64.StdEncoding.EncodeToString([]byte(text))
 
-	_, err := w.Write([]byte("\x1b]52;" + encoded + "\x07"))
+	// OSC 52's first parameter selects the clipboard (c).
+	_, err := w.Write([]byte("\x1b]52;c;" + encoded + "\x07"))
 	if err != nil {
 		return errors.Wrap(err, "writing OSC52 sequence")
 	}

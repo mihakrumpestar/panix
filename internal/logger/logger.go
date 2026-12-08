@@ -17,6 +17,15 @@ import (
 )
 
 func InitLogging(logging flags.Logging, output flags.OutputMode) error {
+	return initLogging(logging, output, os.Stdout)
+}
+
+// InitEvalLogging keeps diagnostics separate from the evaluated JSON on stdout.
+func InitEvalLogging(logging flags.Logging) error {
+	return initLogging(logging, flags.OutputModeConsole, os.Stderr)
+}
+
+func initLogging(logging flags.Logging, output flags.OutputMode, stream io.Writer) error {
 	headless := output != flags.OutputModeTui
 	fileLogging := logging.Log || logging.Debug
 
@@ -35,7 +44,7 @@ func InitLogging(logging flags.Logging, output flags.OutputMode) error {
 		zerolog.SetGlobalLevel(zerolog.DebugLevel)
 	}
 
-	w, logFilePath, err := buildWriter(logging.LogFile, output, fileLogging, headless)
+	w, logFilePath, err := buildWriter(logging.LogFile, output, stream, fileLogging, headless)
 	if err != nil {
 		return err
 	}
@@ -54,7 +63,7 @@ func InitLogging(logging flags.Logging, output flags.OutputMode) error {
 	return nil
 }
 
-func buildWriter(logFile string, output flags.OutputMode, fileLogging, headless bool) (io.Writer, string, error) {
+func buildWriter(logFile string, output flags.OutputMode, stream io.Writer, fileLogging, headless bool) (io.Writer, string, error) {
 	var (
 		writers     []io.Writer
 		logFilePath string
@@ -72,7 +81,7 @@ func buildWriter(logFile string, output flags.OutputMode, fileLogging, headless 
 	}
 
 	if headless {
-		writers = append(writers, stdoutWriter(output))
+		writers = append(writers, streamWriter(output, stream))
 	}
 
 	if len(writers) == 1 {
@@ -120,13 +129,13 @@ func openLogFilePath(path string) (io.Writer, string, error) {
 	return file, path, nil
 }
 
-func stdoutWriter(output flags.OutputMode) io.Writer {
+func streamWriter(output flags.OutputMode, stream io.Writer) io.Writer {
 	if output == flags.OutputModeJSON {
-		return os.Stdout
+		return stream
 	}
 
 	return zerolog.ConsoleWriter{
-		Out:        os.Stdout,
+		Out:        stream,
 		TimeFormat: time.RFC3339,
 		NoColor:    !flags.IsTerminal(),
 	}

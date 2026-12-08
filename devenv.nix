@@ -22,6 +22,7 @@ let
     sops # Encrypts the sops secret fixture
   ];
   releaseTools = with pkgs; [
+    curl # Fetches the E2E installer release metadata during task update
     nix-update
     gh
     git-cliff
@@ -49,11 +50,6 @@ in
       default = true;
       description = "QEMU VM, ISO and secret-fixture tooling for e2e tests (task go:test:e2e).";
     };
-    bench.enable = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Python stack for benchmark graphing (tests/e2e/bench_graph.py).";
-    };
     release.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -79,16 +75,6 @@ in
       lsp.enable = false;
     };
 
-    # Python for benchmark graphing.
-    languages.python = {
-      enable = config.panix.groups.bench.enable;
-      package = pkgs.python3.withPackages (ps: [
-        ps.matplotlib
-        ps.numpy
-        ps.pandas
-      ]);
-    };
-
     packages = [
       pkgs.go-task # Task runner used by every task
     ]
@@ -97,9 +83,18 @@ in
     ++ lib.optionals config.panix.groups.release.enable releaseTools;
 
     env = {
-      PANIX_CONFIG = "examples/panix.deploy.yml";
+      PANIX_CONFIG = "examples/panix.deploy.nix";
       CGO_ENABLED = "0";
     };
+
+    # Materialize the flake's pinned lib for plain Go runs, not the toolchain's nixpkgs.
+    tasks."panix:nixpkgs-lib" =
+      lib.mkIf (config.panix.groups.go.enable || config.panix.groups.e2e.enable)
+        {
+          before = [ "devenv:enterShell" ];
+          cwd = config.devenv.root;
+          exec = "bash scripts/nixpkgs-lib.sh --ensure >/dev/null";
+        };
 
     # Git hooks are declared here and installed by devenv on shell entry.
     # .pre-commit-config.yaml and the .git/hooks scripts are shared by every
@@ -125,13 +120,11 @@ in
       ci.module = {
         panix.groups.docs.enable = false;
         panix.groups.e2e.enable = false;
-        panix.groups.bench.enable = false;
         panix.groups.release.enable = false;
       };
       docs.module = {
         panix.groups.go.enable = false;
         panix.groups.e2e.enable = false;
-        panix.groups.bench.enable = false;
         panix.groups.release.enable = false;
       };
     };

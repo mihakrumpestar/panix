@@ -1,0 +1,54 @@
+{
+  "mode": "dark",
+  "colors": {
+    "accent": "#c792ea",
+    "success": "#c3e88d",
+    "warning": "#ffcb6b",
+    "error": "#f07178",
+    "running": "#89ddff",
+    "muted": "#676e95",
+    "text": "#a6accd",
+    "selection": "#495072",
+    "phase": "#c792ea",
+    "subtle": "#515772"
+  },
+  "glyphs": {
+    "status_ok": "✔",
+    "status_failed": "✖",
+    "status_running": "🔄",
+    "header_separator": "┆",
+    "snapshot_icon": "◈",
+    "error_icon": "✕",
+    "row_span_marker": "↳",
+    "header_title_sep": "›",
+    "phase_arrow": "▸",
+    "flake": "❄",
+    "installable": "⬢",
+    "output_type": "🧬",
+    "machine": "💻",
+    "phase": "📋",
+    "command": "⚙",
+    "error": "⚠"
+  },
+  "border": {
+    "table": "sharp",
+    "overlay": "sharp",
+    "viewport": "sharp",
+    "notification": "rounded"
+  },
+  "spinner": {
+    "frames": [
+      "◜",
+      "◠",
+      "◝",
+      "◞",
+      "◡",
+      "◟"
+    ],
+    "interval": "120ms"
+  },
+  "bold": {
+    "footer_help_selected_key": false,
+    "phase": true
+  }
+}

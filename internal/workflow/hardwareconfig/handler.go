@@ -94,7 +94,7 @@ func Prepare(conf *config.Config) error {
 
 	found := false
 
-	for _, fleetLeaf := range conf.Fleet.AllMachines() {
+	for fleetLeaf := range conf.Fleet.AllMachines() {
 		machineI := fleetLeaf.Machine
 		if machineI.HardwareConfig.Path == "" || !fleetLeaf.Installable.Preset.BootstrapsNixOS() {
 			continue

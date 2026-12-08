@@ -9,20 +9,15 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/logs/stats"
 	"github.com/mihakrumpestar/panix/internal/phase"
-	"github.com/mihakrumpestar/panix/internal/tui/footer"
-	"github.com/mihakrumpestar/panix/internal/tui/header"
-	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
-	"github.com/mihakrumpestar/panix/internal/tui/statstable"
 	"github.com/mihakrumpestar/panix/internal/workflow"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
-	"github.com/mihakrumpestar/panix/pkg/tui/spinners"
 	"github.com/mihakrumpestar/panix/pkg/tui/viewports"
 	"github.com/mihakrumpestar/panix/pkg/tui/zeroterm"
 	"github.com/pkg/errors"
@@ -33,7 +28,7 @@ import (
 func TestStartWorkflowCmd_ReturnsWorkflowDoneMsg(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
 	workflow, err := workflow.NewWorkflow(mdl.ctx, mdl.conf)
 	require.NoError(t, err)
@@ -50,7 +45,7 @@ func TestStartWorkflowCmd_ReturnsWorkflowDoneMsg(t *testing.T) {
 func TestWorkflowDoneMsg_WithErr_SetsModelError(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
 	workflow, err := workflow.NewWorkflow(mdl.ctx, mdl.conf)
 	require.NoError(t, err)
@@ -69,7 +64,7 @@ func TestWorkflowDoneMsg_WithErr_SetsModelError(t *testing.T) {
 func TestWorkflowDoneMsg_WithoutErr_NoError(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
 	w, err := workflow.NewWorkflow(mdl.ctx, mdl.conf)
 	require.NoError(t, err)
@@ -87,7 +82,7 @@ func TestWorkflowDoneMsg_WithoutErr_NoError(t *testing.T) {
 func TestErrMsg_AlwaysQuits(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
 	msg := errMsg{err: errors.New("something fatal")}
 
@@ -100,7 +95,7 @@ func TestErrMsg_AlwaysQuits(t *testing.T) {
 func TestRestartWorkflow_ClearsError(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
 	mdl.err = errors.New("workflow completed with 1 machine(s) failed")
 
@@ -113,7 +108,7 @@ func TestRestartWorkflow_ClearsError(t *testing.T) {
 func TestRestartWorkflow_IgnoresCancelErrors(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
 	w, err := workflow.NewWorkflow(mdl.ctx, mdl.conf)
 	require.NoError(t, err)
@@ -132,7 +127,7 @@ func TestRestartWorkflow_IgnoresCancelErrors(t *testing.T) {
 func TestRestartWorkflow_NoExistingWorkflow(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 	mdl.workflow = nil
 
 	cmd := mdl.workflowRestartCmd()
@@ -143,10 +138,10 @@ func TestRestartWorkflow_NoExistingWorkflow(t *testing.T) {
 func TestHandleQuit_DetectsFailedMachinesFromFleetState(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 	require.NoError(t, mdl.err, "no error initially")
 
-	for _, fleetLeaf := range mdl.conf.Fleet.AllMachines() {
+	for fleetLeaf := range mdl.conf.Fleet.AllMachines() {
 		fleetLeaf.Machine.State.Store(&machine.State{
 			Status: stats.Failed,
 		})
@@ -163,7 +158,7 @@ func TestHandleQuit_DetectsFailedMachinesFromFleetState(t *testing.T) {
 func TestHandleQuit_PreservesExistingError(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 	existingErr := errors.New("workflow completed with 2 machine(s) failed")
 	mdl.err = existingErr
 
@@ -176,9 +171,9 @@ func TestHandleQuit_PreservesExistingError(t *testing.T) {
 func TestHandleQuit_NoErrorWhenAllSucceeded(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
-	for _, fleetLeaf := range mdl.conf.Fleet.AllMachines() {
+	for fleetLeaf := range mdl.conf.Fleet.AllMachines() {
 		fleetLeaf.Machine.State.Store(&machine.State{
 			Status: stats.Done,
 		})
@@ -193,7 +188,7 @@ func TestHandleQuit_NoErrorWhenAllSucceeded(t *testing.T) {
 func TestHandleQuit_RunningWorkflow_ShowsHintAndWaits(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
 	workflow, err := workflow.NewWorkflow(mdl.ctx, mdl.conf)
 	require.NoError(t, err)
@@ -227,7 +222,7 @@ func TestHandleQuit_RunningWorkflow_ShowsHintAndWaits(t *testing.T) {
 
 	// Once the workflow finishes, the done message completes the quit and resolves
 	// the failed-machines error.
-	for _, fleetLeaf := range mdl.conf.Fleet.AllMachines() {
+	for fleetLeaf := range mdl.conf.Fleet.AllMachines() {
 		fleetLeaf.Machine.State.Store(&machine.State{
 			Status: stats.Failed,
 		})
@@ -247,14 +242,14 @@ func TestHandleQuit_RunningWorkflow_ShowsHintAndWaits(t *testing.T) {
 func TestHandleForceQuit_ReturnsQuitCmdAndSetsFailedMachinesError(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
 	workflow, err := workflow.NewWorkflow(mdl.ctx, mdl.conf)
 	require.NoError(t, err)
 
 	mdl.workflow = workflow
 
-	for _, fleetLeaf := range mdl.conf.Fleet.AllMachines() {
+	for fleetLeaf := range mdl.conf.Fleet.AllMachines() {
 		fleetLeaf.Machine.State.Store(&machine.State{
 			Status: stats.Failed,
 		})
@@ -276,7 +271,7 @@ func TestHandleForceQuit_ReturnsQuitCmdAndSetsFailedMachinesError(t *testing.T) 
 func TestWorkflowDoneMsg_Quitting_ReturnsQuitCmd(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
 	workflow, err := workflow.NewWorkflow(mdl.ctx, mdl.conf)
 	require.NoError(t, err)
@@ -295,7 +290,7 @@ func TestWorkflowDoneMsg_Quitting_ReturnsQuitCmd(t *testing.T) {
 func TestKeys_DisabledWhileQuitting(t *testing.T) {
 	t.Parallel()
 
-	mdl := newTestModel(t)
+	mdl := newTestModel(false)
 
 	workflow, err := workflow.NewWorkflow(mdl.ctx, mdl.conf)
 	require.NoError(t, err)
@@ -332,32 +327,12 @@ func TestKeys_DisabledWhileQuitting(t *testing.T) {
 	assert.NotContains(t, footerText.String(), "copy")
 }
 
-func newTestModel(t *testing.T) *model {
-	t.Helper()
-
+func newTestModel(isSnapshot bool) *model {
 	conf := makeTestConfig()
 	conf.Flags.DryRun = true
 
-	scheme := theme.DefaultTheme()
-
-	dims := &viewports.Dimensions{Width: 200, Height: 80}
-
-	tableS := scheme.Table
-
-	mdl := &model{
-		ctx:        context.Background(),
-		conf:       conf,
-		dimensions: dims,
-		theme:      scheme,
-		header:     header.New(false, config.Snapshot{}, scheme),
-		spinners:   spinners.New(scheme.Spinner.FrameBytes, scheme.Spinner.Interval.Duration()),
-		statsTable: statstable.New(conf.Fleet, scheme),
-		phaseFlow:  phaseflow.New(conf.Fleet, scheme, conf.Phases),
-		viewports: viewports.New(dims, 0, tableS.Border.Style,
-			tableS.SelectionHighlightBackground.Style, tableS.SelectionHighlightBorder.Style,
-		),
-	}
-	mdl.footer = footer.New(mdl.keyDefs(), scheme)
+	mdl := newModel(context.Background(), conf, theme.DefaultTheme(), isSnapshot)
+	*mdl.dimensions = viewports.Dimensions{Width: 200, Height: 80}
 
 	return mdl
 }
@@ -370,26 +345,21 @@ func makeTestConfig() *config.Config {
 	}
 	mach.State.Store(&machine.State{})
 
-	machinesMap := atomicorderedmap.New[string, *machine.Machine]()
-	machinesMap.Set("m0", mach)
-
-	inst := &installable.Installable{}
-	inst.Logs = logs.New()
-	inst.Machines = machinesMap
-
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
-	flakeObj := &flake.Flake{URL: "github:test/test"}
-	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]]()
-
-	attrMap := atomicorderedmap.New[string, *installable.Installable]()
-	attrMap.Set("cfg0", inst)
-	flakeObj.Installables.Set("nixosConfigurations", attrMap)
-	flakesMap.Set("flake0", flakeObj)
+	inst := &installable.Installable{
+		Logs:     logs.New(),
+		Machines: tree.Entries[*machine.Machine]{{Key: "m0", Value: mach}},
+	}
+	flakeObj := &flake.Flake{
+		URL:  "github:test/test",
+		Logs: logs.New(),
+		Installables: tree.Entries[tree.Entries[*installable.Installable]]{
+			{Key: "nixosConfigurations", Value: tree.Entries[*installable.Installable]{{Key: "cfg0", Value: inst}}},
+		},
+	}
 
 	return &config.Config{
 		Fleet: &fleet.Fleet{
-			Flakes: flakesMap,
+			Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}},
 			Logs:   logs.New(),
 		},
 		Phases: []phase.Phase{phase.Inspect, phase.Build, phase.Activate},

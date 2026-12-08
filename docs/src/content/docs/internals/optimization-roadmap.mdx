@@ -5,11 +5,11 @@ sidebar:
   order: 2
 ---
 
-What started as an investigation into slow TUI rendering became a four-month rewrite of the rendering stack: CPU usage down 97%, memory allocations down 99.7%.
+This case study records a June 2026 rewrite of the TUI rendering stack. In the historical end-to-end benchmark, sampled CPU time fell by 97.3%, allocations by 99.7%, and elapsed time by 4.3%. These figures describe that workload, not current deployment performance.
 
 ## Final Results
 
-Benchmarks run 5 times per commit, values are mean ± std.
+Five runs per commit; values are mean ± standard deviation. The cross-revision E2E harness was retired. Its results remain in the repository as historical data.
 
 | Metric | Phase 1: Basic Caching (5646a10) | Phase 2: Optimized Bubble Tea (2988f71) | Phase 3: Initial zeroterm (e2b5802) | Phase 4: Final (808a739) | Improvement |
 |---|---|---|---|---|---|
@@ -40,9 +40,9 @@ The four phases were not arbitrary refactors. They were a sequence of attacks on
 
 Because Go's GC is non-generational, there is no shortcut for short-lived objects. Every allocation contributes to heap growth, and when the heap doubles, a GC cycle scans the entire live object graph. At 34.5 million objects, cycles fired back to back. Reducing allocations has a compounding effect: fewer allocations means less heap growth, which means fewer GC cycles, which means less CPU spent scanning and pruning. The drop to 273,916 objects in Phase 4 was a 126x reduction that collapsed GC overhead proportionally, not just linearly.
 
-The custom engine attacks this from multiple angles. `sync.Pool` reuses backing arrays across frames so they never become garbage. A contiguous `[]byte` buffer with `[]int` line offsets replaces `[]string`, turning per-line allocations into zero-copy slices. `buf[:0]` resets the length while retaining capacity, so the same backing array survives across frames. Scratch buffers use fixed-size arrays (`var pfxBuf [1024]byte`) to stay stack-allocated via escape analysis. `unsafe.Slice` in the `stringbyte` package shares string backing memory as `[]byte` without copying, eliminating the standard `[]byte(s)` allocation on every read-only access in the hot path. Double-buffered frame diffing via `bytes.Equal` ensures only changed lines produce terminal output, bounding both rendering work and I/O by the delta, not the frame size. See [Custom TUI Engine](/internals/tui-engine/) for the full architecture.
+The custom engine reduced allocations by reusing backing arrays and replacing per-line strings with a contiguous byte buffer and line offsets. Widgets cache their output, and reset buffers retain capacity between frames. The renderer still compares the composed frame with the previous one; with a stable frame size, it sends only the changed lines to the terminal. See [Custom TUI Engine](/internals/tui-engine/) for the current design.
 
-The trade-off is that eliminating allocations shifts the bottleneck. In the final phase, CPU profiles show `runtime.memmove` as the largest non-syscall node (10-26% of samples depending on the run; copying bytes between buffers to assemble terminal output), with unicode grapheme width calculation via `rivo/uniseg` (since replaced by a custom rune-width implementation), `memeqbody` (the `bytes.Equal` calls for frame diffing), and GC overhead each in the low single digits. None of these are realistically optimizable further in Go: the memory copies are the minimum required to assemble terminal output, unicode width is a fundamental requirement for correct layout, and frame diffing is already O(changed lines).
+Reducing allocations shifted the bottleneck. In the final historical profiles, copying bytes between buffers was the largest non-syscall cost (`runtime.memmove`, 10–26% of samples). Width measurement, line comparisons, and garbage collection accounted for smaller shares.
 
 ### Why a custom engine
 
@@ -105,5 +105,5 @@ These changes brought allocations from 433 MB down to 44 MB and CPU to 1.6%.
 - **Measure before you optimize.** Without building a benchmark, we would have been guessing. Several times, an "optimization" turned out to make things worse, and the benchmarks caught it immediately.
 - **Caching is the biggest lever.** Most TUI components don't change between frames, and detecting that is cheap.
 - **Allocations compound.** No single allocation was the problem. But when every component allocates on every frame, and you're rendering 60 times per second with dozens of log outputs, it adds up to gigabytes. Eliminating allocations one type at a time: pooled buffers, callback iteration, pre-computed values, eventually brought total allocations from 17.6 GB down to 44 MB.
-- **Sometimes you need to build your own.** Bubble Tea is a good framework, but it wasn't designed for the kind of high-frequency, incremental rendering that Panix needed. Building a custom engine was a significant investment, but more than 200x performance improvement justified it.
+- **Separate renderer speed from deploy speed.** The renderer benchmarks measure frame assembly and diffing. An end-to-end deployment also waits on Nix builds, transfers, and remote machines.
 - **Cache invalidation is hard.** One mistake, and cache won't work, or may produce visual artifacts due to being stale or improperly reused.

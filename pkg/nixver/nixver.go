@@ -3,7 +3,9 @@ package nixver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -25,6 +27,8 @@ type Info struct {
 	major  int    `json:"-"`
 	minor  int    `json:"-"`
 	patch  int    `json:"-"`
+
+	executable string `json:"-"` // absolute, symlink-resolved path passed to --version
 }
 
 // GetFlavor returns the detected nix flavor, defaulting to FlavorNix when
@@ -43,15 +47,39 @@ func (i *Info) GetRaw() string {
 
 // Detect runs "nix --version" and returns the parsed implementation info.
 func Detect() (*Info, error) {
+	path, err := exec.LookPath("nix")
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to find nix")
+	}
+
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to resolve nix executable")
+	}
+
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to resolve absolute nix executable")
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "nix", "--version").Output()
+	out, err := exec.CommandContext(ctx, path, "--version").Output() // #nosec G204 -- resolved the original PATH lookup above
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to detect nix version")
 	}
 
-	return ParseNixVersion(string(out)), nil // Parsing errors are not threated as real error, since we can run without Nix flavor detection too
+	info := ParseNixVersion(string(out))
+	info.executable = path
+
+	return info, nil
+}
+
+// Executable returns the absolute path used for detection, or empty if Info
+// was not obtained by Detect.
+func (i *Info) Executable() string {
+	return i.executable
 }
 
 // Version returns the semver string, e.g. "2.94.0".
@@ -61,6 +89,15 @@ func (i *Info) Version() string {
 	}
 
 	return strconv.Itoa(i.major) + "." + strconv.Itoa(i.minor) + "." + strconv.Itoa(i.patch)
+}
+
+// UsesShellSplitSSHOptions reports whether NIX_SSHOPTS uses shell-style
+// quoting. Lix still uses whitespace tokenization; unknown versions of Nix
+// default to modern Nix's behavior.
+func (i *Info) UsesShellSplitSSHOptions() bool {
+	const shellSplitMinor = 26
+
+	return i == nil || (i.flavor != FlavorLix && (!i.hasKnownMajorMinor() || i.atLeastMajorMinor(2, shellSplitMinor)))
 }
 
 // String returns the raw nix --version output.
@@ -90,4 +127,25 @@ func (i *Info) UnmarshalJSON(data []byte) error {
 	*i = *ParseNixVersion(raw)
 
 	return nil
+}
+
+func (i *Info) atLeastMajorMinor(major, minor int) bool {
+	return i.major > major || (i.major == major && i.minor >= minor)
+}
+
+func (i *Info) hasKnownMajorMinor() bool {
+	switch {
+	case i.minor != 0 || i.patch != 0:
+		return true
+	case i.major == 0:
+		return false
+	}
+
+	var major, minor int
+
+	// Distinguish an explicit zero from an unset minor. Scan the raw token,
+	// not the hyphen-truncated token used by parseSemver.
+	parsed, _ := fmt.Sscanf(lastField(i.raw), "%d.%d", &major, &minor)
+
+	return parsed == 2
 }

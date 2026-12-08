@@ -70,11 +70,14 @@ type model struct {
 func New(ctx context.Context, conf *config.Config, isSnapshot bool) error {
 	defer setupSIGINTHandler(ctx)()
 
-	profileStop, err := profile.Start(conf.Flags.Profile)
-	if err != nil {
-		return errors.Wrap(err, "failed to start profiling")
+	// A snapshot's recorded profiling paths are data, not output destinations.
+	if !isSnapshot {
+		profileStop, err := profile.Start(conf.Flags.Profile)
+		if err != nil {
+			return errors.Wrap(err, "failed to start profiling")
+		}
+		defer profileStop()
 	}
-	defer profileStop()
 
 	theme, ok := conf.ResolveTheme()
 	if !ok {
@@ -95,7 +98,7 @@ func New(ctx context.Context, conf *config.Config, isSnapshot bool) error {
 		},
 	))
 
-	err = program.Run()
+	err := program.Run()
 	if err != nil {
 		return errors.Wrap(err, "TUI runtime error")
 	}

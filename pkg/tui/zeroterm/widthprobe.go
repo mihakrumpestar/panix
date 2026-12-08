@@ -334,37 +334,18 @@ func parseCPR(data []byte) (int, []byte, []byte, bool) {
 // parseCPRAt parses a cursor position report starting at the ESC byte at start
 // and returns its column plus the index just past the final R.
 func parseCPRAt(data []byte, start int) (int, int, bool) {
-	pos := start + 2
-
-	pos = skipDigits(data, pos)
-	if pos == start+2 || pos >= len(data) || data[pos] != ';' {
+	fields, count, pos := scanDecimalFields(data, start+2)
+	if count != 2 || len(fields[0]) == 0 || len(fields[1]) == 0 || pos == len(data) || data[pos] != 'R' {
 		return 0, 0, false
 	}
 
-	pos++
-
-	colStart := pos
-
-	pos = skipDigits(data, pos)
-	if pos == colStart || pos >= len(data) || data[pos] != 'R' {
-		return 0, 0, false
-	}
-
-	col, err := strconv.Atoi(string(data[colStart:pos]))
+	// The row is ignored, but an overflowing column invalidates the report.
+	col, err := strconv.Atoi(string(fields[1]))
 	if err != nil {
 		return 0, 0, false
 	}
 
 	return col, pos + 1, true
-}
-
-// skipDigits returns the position after the run of ASCII digits at pos.
-func skipDigits(data []byte, pos int) int {
-	for pos < len(data) && data[pos] >= '0' && data[pos] <= '9' {
-		pos++
-	}
-
-	return pos
 }
 
 // isASCIIGlyph reports whether every byte of glyph is ASCII; those always

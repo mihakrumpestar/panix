@@ -25,16 +25,16 @@ func disko(exc *executioner.Executioner, fleetLeaf *fleet.FleetLeaf, outLink str
 	attrBase := installable.ResolveFlakeAttrBase(fleetLeaf.Installable.Type, fleetLeaf.Installable.Name, fleetLeaf.Installable.Preset)
 	installables := []string{fmt.Sprintf("%s#%s.%s", flake.URL, attrBase, installable.NixOSDiskoScriptPath)}
 
-	diskoScript, err := phaseops.BuildInstallable(exc, fleetLeaf, installables, "disko", outLink)
+	built, err := phaseops.BuildInstallable(exc, fleetLeaf, installables, "disko", outLink)
 	if err != nil {
 		return errors.Wrap(err, "disko build failed")
 	}
 
-	if diskoScript == "" {
+	if built.Closure == "" {
 		return ErrDiskoNoOutputPaths
 	}
 
-	err = phaseops.CopyClosure(exc, fleetLeaf, []string{diskoScript}, false)
+	err = phaseops.CopyClosure(exc, fleetLeaf, built, false)
 	if err != nil {
 		return errors.Wrap(err, "disko transfer failed")
 	}
@@ -51,7 +51,7 @@ func disko(exc *executioner.Executioner, fleetLeaf *fleet.FleetLeaf, outLink str
 		"disko",
 		"partitioning disk",
 		"diskoScript failed",
-		append(machineI.MaybeSudo(), diskoScript),
+		append(machineI.MaybeSudo(), built.Closure),
 		executioner.Trim(),
 	)
 	if err != nil {

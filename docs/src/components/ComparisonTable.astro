@@ -1,12 +1,8 @@
 ---
 import LandingSection from "./LandingSection.astro";
 import IconNote from "./IconNote.astro";
-import type { Capability, ToolColumn } from "../lib/comparison";
-import {
-  DEFAULT_HIDDEN_TOOL_NAMES,
-  cellRank,
-  cellTexts,
-} from "../lib/comparison";
+import type { CellValue, Tone, ToolColumn, ToolIndex } from "../lib/comparison";
+import { DEFAULT_HIDDEN_TOOL_NAMES, indexCell } from "../lib/comparison";
 import { GITHUB_REPOS, type GitHubRepo } from "../lib/github-repos";
 import { fetchRepoStars } from "../lib/fetch-repo-stars";
 
@@ -23,7 +19,7 @@ import { fetchRepoStars } from "../lib/fetch-repo-stars";
 // - Health means service-level checks after activation. Activation failure
 //   and SSH liveness don't count; a rollback trigger is not a health check.
 // - Config changes asks what must change in your flake or configs. Fleet
-//   descriptor files beside your configs (panix.yml, krops.nix, nixops.nix)
+//   descriptor files beside your configs (panix.nix, krops.nix, nixops.nix)
 //   don't count; required dependencies like disko don't either.
 // - TONE_RANK linearizes the 2-axis tone system as good < warn < neutral <
 //   off: neutral below warn is deliberate (matches the legend order), so
@@ -202,62 +198,104 @@ const formatRepositoryAge = (createdAt: string) => {
 const formatRepositoryMeta = (repo: GitHubRepo, stars: number) =>
   `★ ${formatStarCount(stars)} · ${formatRepositoryAge(repo.createdAt)}`;
 
-// Cell model: every cell is either a single value or a list of items
-// (multi-feature cells render each item as its own filterable link).
+function term(tone: Tone, definition: string) {
+  return { tone, definition };
+}
+
+// The glossary owns both the definition and the tone for each term.
+const TERMS = {
+  Yes: term("good", "Supported by the tool itself"),
+  No: term("off", "Not supported by the tool itself"),
+  Cloud: term("warn", "Bootstraps by provisioning cloud instances (EC2, GCE, VirtualBox)"),
+  Fleet: term("good", "Deploys multiple machines from one config in one run"),
+  "Multi-flake": term("good", "A fleet can span multiple flakes and repos in one run"),
+  Single: term("warn", "One machine per invocation"),
+  "Per-host": term("neutral", "Each host fetches and applies its own config from a shared source"),
+  TUI: term("good", "Interactive terminal UI with live per-machine, per-phase progress"),
+  "Web UI": term("good", "Browser dashboard for managing devices"),
+  Progress: term("good", "Live per-node progress display while deploying"),
+  Status: term("warn", "Per-host status table (e.g. bento status)"),
+  Metrics: term("warn", "Prometheus exporter and desktop notifiers"),
+  "CLI output": term("off", "The deployment command's own output; nothing else"),
+  None: term("off", "No built-in support in the tool itself"),
+  "On-target": term("neutral", "You run it on the machine being changed"),
+  "On-demand": term("warn", "A check command exists, but it is not run automatically after deploy"),
+  Auto: term("good", "Rolls back automatically on activation failure"),
+  Magic: term(
+    "good",
+    "Rolls back when the target loses contact with the deployment source after switching",
+  ),
+  Manual: term("warn", "Explicit rollback command only"),
+  Push: term("neutral", "Deploys from your machine to targets over SSH"),
+  Pull: term("neutral", "Targets fetch updates themselves on a schedule"),
+  Controller: term("neutral", "A central server actively orchestrates the devices, which connect to it"),
+  Stateless: term("good", "No state kept between runs; everything is re-derived"),
+  Stateful: term("warn", "Keeps a state database or vars that later deploys depend on"),
+  Unchanged: term("good", "Your existing configs are consumed as-is; nothing is wired in"),
+  Adapter: term("warn", "The tool needs a module, output, or import wired into your flake or configs"),
+  Rewrite: term("warn", "Your configs must be rebuilt around the tool's own format"),
+  Plaintext: term(
+    "neutral",
+    "Secrets are transferred to the machine as-is, outside the Nix store; the tool itself does no decryption",
+  ),
+  "Deployment keys": term(
+    "neutral",
+    "Secrets are pushed as key files through deployment.keys (the default /run/keys is in-memory; destDir can target persistent paths)",
+  ),
+  Activation: term(
+    "neutral",
+    "Encrypted at rest; the machine holds the key and decrypts locally at activation",
+  ),
+  "Pre-transfer": term(
+    "neutral",
+    "Encrypted at rest; the control host decrypts before transfer, so targets never hold a key",
+  ),
+  "Install-phase": term("warn", "Secrets are only handled during the install phase"),
+};
+
+function cite(text: keyof typeof TERMS, href: string, note?: string): CellValue {
+  return { text, tone: TERMS[text].tone, href, note };
+}
+
 // Tool columns: authoring order groups Panix (pinned baseline), then
-// native primitives, then third-party tools; display order is derived
-// below (and by the client sort control), never hand-maintained. Cells
-// with several features carry an item list (each item its own link,
-// filterable on its own); `note` renders as a hover tooltip instead of
-// an asterisk suffix.
+// native primitives, then third-party tools. An item list gives each
+// feature its own filterable link; the optional note adds tool-specific context.
 const tools: ToolColumn[] = [
   {
     name: "Panix",
     href: null,
     highlight: true,
     cells: {
-      bootstrap: { text: "Yes", tone: "good", href: "/guides/bootstrap/" },
-      update: { text: "Yes", tone: "good", href: "/cli/deploy/" },
-      scope: {
-        text: "Multi-flake",
-        tone: "good",
-        href: "/concepts/multi-flake/",
-      },
-      visibility: {
-        text: "TUI",
-        tone: "good",
-        note: "TUI is the default only on a TTY; a non-interactive run falls back to console output",
-        href: "/tui/keybinds/",
-      },
-      health: { text: "No", tone: "off", href: "/concepts/phases/" },
+      bootstrap: cite("Yes", "/guides/bootstrap/"),
+      update: cite("Yes", "/cli/deploy/"),
+      scope: cite("Multi-flake", "/concepts/multi-flake/"),
+      visibility: cite(
+        "TUI",
+        "/tui/keybinds/",
+        "TUI is the default only on a TTY; a non-interactive run falls back to console output",
+      ),
+      health: cite("No", "/concepts/phases/"),
       rollback: {
         items: [
-          { text: "Manual", tone: "warn", href: "/cli/other-commands/" },
-          {
-            text: "Auto",
-            tone: "good",
-            note: "Opt-in via auto_rollback",
-            href: CODE_ROLLBACK_HANDLER,
-          },
+          cite("Manual", "/cli/other-commands/"),
+          cite("Auto", CODE_ROLLBACK_HANDLER, "Opt-in via auto_rollback"),
         ],
       },
-      execution: { text: "Push", tone: "neutral", href: "/concepts/phases/" },
-      state: { text: "Stateless", tone: "good", href: "/concepts/overview/" },
-      flake: {
-        text: "Unchanged",
-        tone: "good",
-        note: "Updates consume unmodified configs; bootstrap targets need a disko module",
-        href: "/concepts/overview/",
-      },
+      execution: cite("Push", "/concepts/phases/"),
+      state: cite("Stateless", "/concepts/overview/"),
+      flake: cite(
+        "Unchanged",
+        "/concepts/overview/",
+        "Updates consume unmodified configs; bootstrap targets need a disko module",
+      ),
       secrets: {
         items: [
-          { text: "Plaintext", tone: "neutral", href: "/guides/secrets/" },
-          {
-            text: "Pre-transfer",
-            tone: "neutral",
-            note: "sops, age, or any command that prints the secret",
-            href: "/guides/secrets/",
-          },
+          cite("Plaintext", "/guides/secrets/"),
+          cite(
+            "Pre-transfer",
+            "/guides/secrets/",
+            "sops, age, or any command that prints the secret",
+          ),
         ],
       },
     },
@@ -266,117 +304,68 @@ const tools: ToolColumn[] = [
     name: "nixos-rebuild",
     href: NIXOS_REBUILD_MANUAL,
     cells: {
-      bootstrap: {
-        text: "No",
-        tone: "off",
-        href: NIXPKGS_NIXOS_REBUILD_SOURCE,
-      },
-      update: { text: "Yes", tone: "good", href: NIXOS_REBUILD_MANUAL },
-      scope: { text: "Single", tone: "warn", href: NIXOS_REBUILD_MANUAL },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        href: NIXPKGS_NIXOS_REBUILD_SOURCE,
-      },
-      health: { text: "No", tone: "off", href: NIXPKGS_NIXOS_REBUILD_SOURCE },
-      rollback: { text: "Manual", tone: "warn", href: NIXOS_REBUILD_ROLLBACK },
-      execution: {
-        text: "On-target",
-        tone: "neutral",
-        note: "Runs on the machine being changed; --target-host pushes over SSH",
-        href: NIXPKGS_NIXOS_REBUILD_SOURCE,
-      },
-      state: { text: "Stateless", tone: "good", href: NIXOS_REBUILD_MANUAL },
-      flake: { text: "Unchanged", tone: "good", href: NIXOS_REBUILD_MANUAL },
-      secrets: {
-        text: "None",
-        tone: "off",
-        href: NIXPKGS_NIXOS_REBUILD_SOURCE,
-      },
+      bootstrap: cite("No", NIXPKGS_NIXOS_REBUILD_SOURCE),
+      update: cite("Yes", NIXOS_REBUILD_MANUAL),
+      scope: cite("Single", NIXOS_REBUILD_MANUAL),
+      visibility: cite("CLI output", NIXPKGS_NIXOS_REBUILD_SOURCE),
+      health: cite("No", NIXPKGS_NIXOS_REBUILD_SOURCE),
+      rollback: cite("Manual", NIXOS_REBUILD_ROLLBACK),
+      execution: cite(
+        "On-target",
+        NIXPKGS_NIXOS_REBUILD_SOURCE,
+        "Runs on the machine being changed; --target-host pushes over SSH",
+      ),
+      state: cite("Stateless", NIXOS_REBUILD_MANUAL),
+      flake: cite("Unchanged", NIXOS_REBUILD_MANUAL),
+      secrets: cite("None", NIXPKGS_NIXOS_REBUILD_SOURCE),
     },
   },
   {
     name: "nixos-install",
     href: NIXOS_INSTALL_MANUAL,
     cells: {
-      bootstrap: { text: "Yes", tone: "good", href: NIXOS_INSTALL_MANUAL },
-      update: { text: "No", tone: "off", href: NIXPKGS_NIXOS_INSTALL_SOURCE },
-      scope: { text: "Single", tone: "warn", href: NIXOS_INSTALL_MANUAL },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        href: NIXPKGS_NIXOS_INSTALL_SOURCE,
-      },
-      health: { text: "No", tone: "off", href: NIXPKGS_NIXOS_INSTALL_SOURCE },
-      rollback: {
-        text: "None",
-        tone: "off",
-        href: NIXPKGS_NIXOS_INSTALL_SOURCE,
-      },
-      execution: {
-        text: "On-target",
-        tone: "neutral",
-        note: "Runs in the installer environment on the target",
-        href: NIXOS_INSTALL_MANUAL,
-      },
-      state: { text: "Stateless", tone: "good", href: NIXOS_INSTALL_MANUAL },
-      flake: { text: "Unchanged", tone: "good", href: NIXOS_INSTALL_MANUAL },
-      secrets: {
-        text: "None",
-        tone: "off",
-        note: "Only an interactive root-password prompt; no secret delivery",
-        href: NIXOS_INSTALL_MANUAL_ROOT,
-      },
+      bootstrap: cite("Yes", NIXOS_INSTALL_MANUAL),
+      update: cite("No", NIXPKGS_NIXOS_INSTALL_SOURCE),
+      scope: cite("Single", NIXOS_INSTALL_MANUAL),
+      visibility: cite("CLI output", NIXPKGS_NIXOS_INSTALL_SOURCE),
+      health: cite("No", NIXPKGS_NIXOS_INSTALL_SOURCE),
+      rollback: cite("None", NIXPKGS_NIXOS_INSTALL_SOURCE),
+      execution: cite(
+        "On-target",
+        NIXOS_INSTALL_MANUAL,
+        "Runs in the installer environment on the target",
+      ),
+      state: cite("Stateless", NIXOS_INSTALL_MANUAL),
+      flake: cite("Unchanged", NIXOS_INSTALL_MANUAL),
+      secrets: cite(
+        "None",
+        NIXOS_INSTALL_MANUAL_ROOT,
+        "Only an interactive root-password prompt; no secret delivery",
+      ),
     },
   },
   {
     name: "system.autoUpgrade",
     href: NIXOS_AUTO_UPGRADE,
     cells: {
-      bootstrap: {
-        text: "No",
-        tone: "off",
-        href: NIXPKGS_AUTO_UPGRADE_SOURCE,
-      },
-      update: { text: "Yes", tone: "good", href: NIXOS_AUTO_UPGRADE },
-      scope: {
-        text: "Single",
-        tone: "warn",
-        note: "A per-machine module; no fleet view across hosts",
-        href: NIXOS_AUTO_UPGRADE,
-      },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        href: NIXOS_AUTO_UPGRADE_MODULE,
-      },
-      health: { text: "No", tone: "off", href: NIXPKGS_AUTO_UPGRADE_SOURCE },
-      rollback: {
-        text: "None",
-        tone: "off",
-        note: "No automatic rollback; the boot menu still lists earlier generations",
-        href: NIXOS_AUTO_UPGRADE_MODULE,
-      },
-      execution: {
-        text: "Pull",
-        tone: "neutral",
-        href: NIXOS_AUTO_UPGRADE_MODULE,
-      },
-      state: {
-        text: "Stateless",
-        tone: "good",
-        href: NIXOS_AUTO_UPGRADE_MODULE,
-      },
-      flake: {
-        text: "Unchanged",
-        tone: "good",
-        href: NIXOS_AUTO_UPGRADE_MODULE,
-      },
-      secrets: {
-        text: "None",
-        tone: "off",
-        href: NIXPKGS_AUTO_UPGRADE_SOURCE,
-      },
+      bootstrap: cite("No", NIXPKGS_AUTO_UPGRADE_SOURCE),
+      update: cite("Yes", NIXOS_AUTO_UPGRADE),
+      scope: cite(
+        "Single",
+        NIXOS_AUTO_UPGRADE,
+        "A per-machine module; no fleet view across hosts",
+      ),
+      visibility: cite("CLI output", NIXOS_AUTO_UPGRADE_MODULE),
+      health: cite("No", NIXPKGS_AUTO_UPGRADE_SOURCE),
+      rollback: cite(
+        "None",
+        NIXOS_AUTO_UPGRADE_MODULE,
+        "No automatic rollback; the boot menu still lists earlier generations",
+      ),
+      execution: cite("Pull", NIXOS_AUTO_UPGRADE_MODULE),
+      state: cite("Stateless", NIXOS_AUTO_UPGRADE_MODULE),
+      flake: cite("Unchanged", NIXOS_AUTO_UPGRADE_MODULE),
+      secrets: cite("None", NIXPKGS_AUTO_UPGRADE_SOURCE),
     },
   },
   {
@@ -385,75 +374,60 @@ const tools: ToolColumn[] = [
     notice:
       "Third-party and deprecated: NIXOS_LUSTRATE removal is scheduled for 26.11, and on 26.05 the script leaves the host unreachable",
     cells: {
-      bootstrap: {
-        text: "Yes",
-        tone: "good",
-        note: "Wipes and converts an existing Linux host via lustration, installing from the NIX_CHANNEL it sets (default nixos-25.11); NIXOS_LUSTRATE removal is scheduled for 26.11 and on 26.05 the script exits 0 but leaves the system unreachable",
-        href: NIXOS_LUSTRATION,
-      },
-      update: { text: "No", tone: "off", href: NIXOS_INFECT_SCRIPT },
-      scope: { text: "Single", tone: "warn", href: NIXOS_INFECT_USAGE },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        href: NIXOS_INFECT_USAGE,
-      },
-      health: { text: "No", tone: "off", href: NIXOS_INFECT_SCRIPT },
-      rollback: { text: "None", tone: "off", href: NIXOS_INFECT_SCRIPT },
-      execution: {
-        text: "On-target",
-        tone: "neutral",
-        note: "Triggered by you via SSH or cloud-init; the script fetches everything itself",
-        href: NIXOS_INFECT_USAGE,
-      },
-      state: { text: "Stateless", tone: "good", href: NIXOS_INFECT_SCRIPT },
-      flake: { text: "Unchanged", tone: "good", href: NIXOS_INFECT_SCRIPT },
-      secrets: {
-        text: "None",
-        tone: "off",
-        note: "No secret delivery; only public SSH keys are picked up and host keys preserved",
-        href: NIXOS_INFECT_USAGE,
-      },
+      bootstrap: cite(
+        "Yes",
+        NIXOS_LUSTRATION,
+        "Wipes and converts an existing Linux host via lustration, installing from the NIX_CHANNEL it sets (default nixos-25.11); NIXOS_LUSTRATE removal is scheduled for 26.11 and on 26.05 the script exits 0 but leaves the system unreachable",
+      ),
+      update: cite("No", NIXOS_INFECT_SCRIPT),
+      scope: cite("Single", NIXOS_INFECT_USAGE),
+      visibility: cite("CLI output", NIXOS_INFECT_USAGE),
+      health: cite("No", NIXOS_INFECT_SCRIPT),
+      rollback: cite("None", NIXOS_INFECT_SCRIPT),
+      execution: cite(
+        "On-target",
+        NIXOS_INFECT_USAGE,
+        "Triggered by you via SSH or cloud-init; the script fetches everything itself",
+      ),
+      state: cite("Stateless", NIXOS_INFECT_SCRIPT),
+      flake: cite("Unchanged", NIXOS_INFECT_SCRIPT),
+      secrets: cite(
+        "None",
+        NIXOS_INFECT_USAGE,
+        "No secret delivery; only public SSH keys are picked up and host keys preserved",
+      ),
     },
   },
   {
     name: "nixos-anywhere",
     href: NIXOS_ANYWHERE_REPO,
     cells: {
-      bootstrap: { text: "Yes", tone: "good", href: NIXOS_ANYWHERE_QUICKSTART },
-      update: { text: "No", tone: "off", href: NIXOS_ANYWHERE_FINISHED },
-      scope: {
-        text: "Single",
-        tone: "warn",
-        note: "One --target-host per invocation",
-        href: `${NIXOS_ANYWHERE_REFERENCE}#command-line-usage`,
-      },
-      visibility: { text: "CLI output", tone: "off", href: NIXOS_ANYWHERE_RUN },
-      health: {
-        text: "No",
-        tone: "off",
-        note: "Only an optional pre-install VM test (--vm-test); no post-deploy checks",
-        href: NIXOS_ANYWHERE_SCRIPT,
-      },
-      rollback: { text: "None", tone: "off", href: NIXOS_ANYWHERE_SCRIPT },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        href: `${NIXOS_ANYWHERE_REPO}#overview`,
-      },
-      state: { text: "Stateless", tone: "good", href: NIXOS_ANYWHERE_SCRIPT },
-      flake: {
-        text: "Unchanged",
-        tone: "good",
-        note: "Never imported itself; the standard flow needs the disko module in the target's config",
-        href: NIXOS_ANYWHERE_FLAKE,
-      },
-      secrets: {
-        text: "Install-phase",
-        tone: "warn",
-        note: "Covers the bootstrap phase only",
-        href: NIXOS_ANYWHERE_SECRETS,
-      },
+      bootstrap: cite("Yes", NIXOS_ANYWHERE_QUICKSTART),
+      update: cite("No", NIXOS_ANYWHERE_FINISHED),
+      scope: cite(
+        "Single",
+        `${NIXOS_ANYWHERE_REFERENCE}#command-line-usage`,
+        "One --target-host per invocation",
+      ),
+      visibility: cite("CLI output", NIXOS_ANYWHERE_RUN),
+      health: cite(
+        "No",
+        NIXOS_ANYWHERE_SCRIPT,
+        "Only an optional pre-install VM test (--vm-test); no post-deploy checks",
+      ),
+      rollback: cite("None", NIXOS_ANYWHERE_SCRIPT),
+      execution: cite("Push", `${NIXOS_ANYWHERE_REPO}#overview`),
+      state: cite("Stateless", NIXOS_ANYWHERE_SCRIPT),
+      flake: cite(
+        "Unchanged",
+        NIXOS_ANYWHERE_FLAKE,
+        "Never imported itself; the standard flow needs the disko module in the target's config",
+      ),
+      secrets: cite(
+        "Install-phase",
+        NIXOS_ANYWHERE_SECRETS,
+        "Covers the bootstrap phase only",
+      ),
     },
   },
   {
@@ -462,45 +436,36 @@ const tools: ToolColumn[] = [
     notice:
       "NixOps 2 is in low-maintenance mode upstream; an experimental rewrite exists as nixops4",
     cells: {
-      bootstrap: {
-        text: "Cloud",
-        tone: "warn",
-        note: "Cloud provisioning needs a backend plugin; the core ships only the none backend",
-        href: NIXOPS_DEPLOY_COMMAND,
-      },
-      update: { text: "Yes", tone: "good", href: NIXOPS_DEPLOY_COMMAND },
-      scope: { text: "Fleet", tone: "good", href: NIXOPS_DEPLOY_COMMAND },
-      visibility: {
-        text: "Status",
-        tone: "warn",
-        note: "nixops info and nixops check give a per-host status table beyond the deploy output",
-        href: `${NIXOPS_OVERVIEW}#checking-machine-status`,
-      },
-      health: {
-        text: "On-demand",
-        tone: "warn",
-        note: "nixops check: failed units, SSH, disks; not run automatically after deploy",
-        href: `${NIXOPS_OVERVIEW}#checking-machine-status`,
-      },
-      rollback: {
-        text: "Manual",
-        tone: "warn",
-        note: "nixops rollback; requires network.enableRollback = true (default false)",
-        href: `${NIXOPS_OVERVIEW}#network-special-attributes`,
-      },
-      execution: { text: "Push", tone: "neutral", href: NIXOPS_DEPLOY_COMMAND },
-      state: { text: "Stateful", tone: "warn", href: NIXOPS_COMMON_OPTIONS },
-      flake: {
-        text: "Unchanged",
-        tone: "good",
-        note: "nixops.nix network expression consumes unmodified configs; the optional flake path needs a nixopsConfigurations.default output",
-        href: NIXOPS_MIGRATION,
-      },
-      secrets: {
-        text: "Deployment keys",
-        tone: "neutral",
-        href: `${NIXOPS_OVERVIEW}#managing-keys`,
-      },
+      bootstrap: cite(
+        "Cloud",
+        NIXOPS_DEPLOY_COMMAND,
+        "Cloud provisioning needs a backend plugin; the core ships only the none backend",
+      ),
+      update: cite("Yes", NIXOPS_DEPLOY_COMMAND),
+      scope: cite("Fleet", NIXOPS_DEPLOY_COMMAND),
+      visibility: cite(
+        "Status",
+        `${NIXOPS_OVERVIEW}#checking-machine-status`,
+        "nixops info and nixops check give a per-host status table beyond the deploy output",
+      ),
+      health: cite(
+        "On-demand",
+        `${NIXOPS_OVERVIEW}#checking-machine-status`,
+        "nixops check: failed units, SSH, disks; not run automatically after deploy",
+      ),
+      rollback: cite(
+        "Manual",
+        `${NIXOPS_OVERVIEW}#network-special-attributes`,
+        "nixops rollback; requires network.enableRollback = true (default false)",
+      ),
+      execution: cite("Push", NIXOPS_DEPLOY_COMMAND),
+      state: cite("Stateful", NIXOPS_COMMON_OPTIONS),
+      flake: cite(
+        "Unchanged",
+        NIXOPS_MIGRATION,
+        "nixops.nix network expression consumes unmodified configs; the optional flake path needs a nixopsConfigurations.default output",
+      ),
+      secrets: cite("Deployment keys", `${NIXOPS_OVERVIEW}#managing-keys`),
     },
   },
   {
@@ -509,110 +474,72 @@ const tools: ToolColumn[] = [
     notice:
       "Links point at the 0.5 (unstable) docs; the latest release is 0.4, whose flake interface differs",
     cells: {
-      bootstrap: { text: "No", tone: "off", href: COLMENA_MIGRATION },
-      update: {
-        text: "Yes",
-        tone: "good",
-        href: `${COLMENA_DOCS}/tutorial/index.html`,
-      },
-      scope: {
-        text: "Fleet",
-        tone: "good",
-        href: `${COLMENA_DOCS}/tutorial/index.html`,
-      },
-      visibility: {
-        text: "Progress",
-        tone: "good",
-        note: "Live per-node progress by default; -v for plain output",
-        href: `${COLMENA_DOCS}/reference/cli.html#colmena-apply`,
-      },
-      health: {
-        text: "No",
-        tone: "off",
-        href: COLMENA_CLI_SOURCE,
-      },
-      rollback: {
-        text: "None",
-        tone: "off",
-        href: COLMENA_CLI_SOURCE,
-      },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        href: `${COLMENA_DOCS}/introduction.html`,
-      },
-      state: {
-        text: "Stateless",
-        tone: "good",
-        href: `${COLMENA_DOCS}/introduction.html`,
-      },
-      flake: {
-        text: "Adapter",
-        tone: "warn",
-        note: "0.4 uses outputs.colmena; upstream main (0.5) instead requires a colmenaHive output built with colmena.lib.makeHive",
-        href: `${COLMENA_DOCS}/tutorial/flakes.html`,
-      },
-      secrets: {
-        text: "Deployment keys",
-        tone: "neutral",
-        href: `${COLMENA_DOCS}/features/keys.html`,
-      },
+      bootstrap: cite("No", COLMENA_MIGRATION),
+      update: cite("Yes", `${COLMENA_DOCS}/tutorial/index.html`),
+      scope: cite("Fleet", `${COLMENA_DOCS}/tutorial/index.html`),
+      visibility: cite(
+        "Progress",
+        `${COLMENA_DOCS}/reference/cli.html#colmena-apply`,
+        "Live per-node progress by default; -v for plain output",
+      ),
+      health: cite("No", COLMENA_CLI_SOURCE),
+      rollback: cite("None", COLMENA_CLI_SOURCE),
+      execution: cite("Push", `${COLMENA_DOCS}/introduction.html`),
+      state: cite("Stateless", `${COLMENA_DOCS}/introduction.html`),
+      flake: cite(
+        "Adapter",
+        `${COLMENA_DOCS}/tutorial/flakes.html`,
+        "0.4 uses outputs.colmena; upstream main (0.5) instead requires a colmenaHive output built with colmena.lib.makeHive",
+      ),
+      secrets: cite("Deployment keys", `${COLMENA_DOCS}/features/keys.html`),
     },
   },
   {
     name: "wire",
     href: WIRE_REPO,
     cells: {
-      bootstrap: { text: "No", tone: "off", href: WIRE_CLI_SOURCE },
-      update: { text: "Yes", tone: "good", href: WIRE_APPLY_DOC },
-      scope: {
-        text: "Fleet",
-        tone: "good",
-        note: "--on node lists and @tag targeting; nodes deploy in parallel (default 10)",
-        href: WIRE_TARGETING_DOC,
-      },
-      visibility: {
-        text: "Progress",
-        tone: "good",
-        note: "Live per-node status bar with step counts and the last log line; --no-progress to disable",
-        href: WIRE_STATUS_SOURCE,
-      },
-      health: {
-        text: "No",
-        tone: "off",
-        note: "The step pipeline ends at switch-to-configuration; nothing checks services after activation",
-        href: WIRE_STEPS_SOURCE,
-      },
-      rollback: {
-        text: "None",
-        tone: "off",
-        note: "On activation failure it only logs, re-pings SSH and errors out; no rollback command exists",
-        href: WIRE_ACTIVATE_SOURCE,
-      },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        note: "Nodes deploy over SSH; a node whose name matches the local host may apply locally (allowLocalDeployment)",
-        href: WIRE_APPLY_DOC,
-      },
-      state: {
-        text: "Stateless",
-        tone: "good",
-        note: "A SQLite cache skips re-evaluation between runs; it is invalidated on GC, not deployment state",
-        href: WIRE_CACHE_SOURCE,
-      },
-      flake: {
-        text: "Adapter",
-        tone: "warn",
-        note: "Requires a wire = wire.makeHive output (or a hive.nix for npins); Colmena hives migrate with a one-line diff",
-        href: WIRE_FLAKE_DOC,
-      },
-      secrets: {
-        text: "Deployment keys",
-        tone: "neutral",
-        note: "Unopinionated about encryption; a command source runs on the deploying host, so decryption happens before transfer",
-        href: WIRE_KEYS_DOC,
-      },
+      bootstrap: cite("No", WIRE_CLI_SOURCE),
+      update: cite("Yes", WIRE_APPLY_DOC),
+      scope: cite(
+        "Fleet",
+        WIRE_TARGETING_DOC,
+        "--on node lists and @tag targeting; nodes deploy in parallel (default 10)",
+      ),
+      visibility: cite(
+        "Progress",
+        WIRE_STATUS_SOURCE,
+        "Live per-node status bar with step counts and the last log line; --no-progress to disable",
+      ),
+      health: cite(
+        "No",
+        WIRE_STEPS_SOURCE,
+        "The step pipeline ends at switch-to-configuration; nothing checks services after activation",
+      ),
+      rollback: cite(
+        "None",
+        WIRE_ACTIVATE_SOURCE,
+        "On activation failure it only logs, re-pings SSH and errors out; no rollback command exists",
+      ),
+      execution: cite(
+        "Push",
+        WIRE_APPLY_DOC,
+        "Nodes deploy over SSH; a node whose name matches the local host may apply locally (allowLocalDeployment)",
+      ),
+      state: cite(
+        "Stateless",
+        WIRE_CACHE_SOURCE,
+        "A SQLite cache skips re-evaluation between runs; it is invalidated on GC, not deployment state",
+      ),
+      flake: cite(
+        "Adapter",
+        WIRE_FLAKE_DOC,
+        "Requires a wire = wire.makeHive output (or a hive.nix for npins); Colmena hives migrate with a one-line diff",
+      ),
+      secrets: cite(
+        "Deployment keys",
+        WIRE_KEYS_DOC,
+        "Unopinionated about encryption; a command source runs on the deploying host, so decryption happens before transfer",
+      ),
     },
   },
   {
@@ -621,522 +548,342 @@ const tools: ToolColumn[] = [
     notice:
       "No releases or tags exist; every claim here is audited against master",
     cells: {
-      bootstrap: { text: "No", tone: "off", href: DEPLOY_RS_CLI_SOURCE },
-      update: { text: "Yes", tone: "good", href: `${DEPLOY_RS_REPO}#usage` },
-      scope: { text: "Fleet", tone: "good", href: `${DEPLOY_RS_REPO}#usage` },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        note: "Built-in progress spinners exist but require a remote build, more than one remote host, a TTY and no --no-progress; a default run prints info lines only",
-        href: DEPLOY_RS_CLI_SOURCE,
-      },
-      health: {
-        text: "No",
-        tone: "off",
-        note: "Magic rollback only confirms SSH liveness, no service checks",
-        href: `${DEPLOY_RS_REPO}#magic-rollback`,
-      },
+      bootstrap: cite("No", DEPLOY_RS_CLI_SOURCE),
+      update: cite("Yes", `${DEPLOY_RS_REPO}#usage`),
+      scope: cite("Fleet", `${DEPLOY_RS_REPO}#usage`),
+      visibility: cite(
+        "CLI output",
+        DEPLOY_RS_CLI_SOURCE,
+        "Built-in progress spinners exist but require a remote build, more than one remote host, a TTY and no --no-progress; a default run prints info lines only",
+      ),
+      health: cite(
+        "No",
+        `${DEPLOY_RS_REPO}#magic-rollback`,
+        "Magic rollback only confirms SSH liveness, no service checks",
+      ),
       rollback: {
         items: [
-          {
-            text: "Auto",
-            tone: "good",
-            note: "autoRollback, on by default",
-            href: `${DEPLOY_RS_REPO}#generic-options`,
-          },
-          {
-            text: "Magic",
-            tone: "good",
-            note: "Confirms SSH liveness after activation",
-            href: `${DEPLOY_RS_REPO}#magic-rollback`,
-          },
+          cite(
+            "Auto",
+            `${DEPLOY_RS_REPO}#generic-options`,
+            "autoRollback, on by default",
+          ),
+          cite(
+            "Magic",
+            `${DEPLOY_RS_REPO}#magic-rollback`,
+            "Confirms SSH liveness after activation",
+          ),
         ],
       },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        href: `${DEPLOY_RS_REPO}#usage`,
-      },
-      state: { text: "Stateless", tone: "good", href: DEPLOY_RS_CLI_SOURCE },
-      flake: {
-        text: "Adapter",
-        tone: "warn",
-        note: "Requires a deploy.nodes output and deploy-rs.lib activation wiring",
-        href: `${DEPLOY_RS_REPO}#overall-usage`,
-      },
-      secrets: { text: "None", tone: "off", href: DEPLOY_RS_CLI_SOURCE },
+      execution: cite("Push", `${DEPLOY_RS_REPO}#usage`),
+      state: cite("Stateless", DEPLOY_RS_CLI_SOURCE),
+      flake: cite(
+        "Adapter",
+        `${DEPLOY_RS_REPO}#overall-usage`,
+        "Requires a deploy.nodes output and deploy-rs.lib activation wiring",
+      ),
+      secrets: cite("None", DEPLOY_RS_CLI_SOURCE),
     },
   },
   {
     name: "morph",
     href: MORPH_REPO,
     cells: {
-      bootstrap: { text: "No", tone: "off", href: MORPH_REPO },
-      update: { text: "Yes", tone: "good", href: `${MORPH_REPO}#using-morph` },
-      scope: {
-        text: "Fleet",
-        tone: "good",
-        href: `${MORPH_REPO}#notable-features`,
-      },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        href: `${MORPH_REPO}#using-morph`,
-      },
-      health: {
-        text: "Yes",
-        tone: "good",
-        href: `${MORPH_REPO}#health-checks`,
-      },
-      rollback: { text: "None", tone: "off", href: MORPH_SOURCE },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        href: `${MORPH_REPO}#using-morph`,
-      },
-      state: {
-        text: "Stateless",
-        tone: "good",
-        href: `${MORPH_REPO}#notable-features`,
-      },
-      flake: {
-        text: "Unchanged",
-        tone: "good",
-        note: "Deployment file is passed on the command line; configs are consumed as-is",
-        href: `${MORPH_REPO}#using-morph`,
-      },
-      secrets: {
-        text: "Plaintext",
-        tone: "neutral",
-        href: `${MORPH_REPO}#secrets`,
-      },
+      bootstrap: cite("No", MORPH_REPO),
+      update: cite("Yes", `${MORPH_REPO}#using-morph`),
+      scope: cite("Fleet", `${MORPH_REPO}#notable-features`),
+      visibility: cite("CLI output", `${MORPH_REPO}#using-morph`),
+      health: cite("Yes", `${MORPH_REPO}#health-checks`),
+      rollback: cite("None", MORPH_SOURCE),
+      execution: cite("Push", `${MORPH_REPO}#using-morph`),
+      state: cite("Stateless", `${MORPH_REPO}#notable-features`),
+      flake: cite(
+        "Unchanged",
+        `${MORPH_REPO}#using-morph`,
+        "Deployment file is passed on the command line; configs are consumed as-is",
+      ),
+      secrets: cite("Plaintext", `${MORPH_REPO}#secrets`),
     },
   },
   {
     name: "Nixus",
     href: NIXUS_REPO,
     cells: {
-      bootstrap: { text: "No", tone: "off", href: NIXUS_NOTES },
-      update: {
-        text: "Yes",
-        tone: "good",
-        href: `${NIXUS_REPO}#how-to-use-it`,
-      },
-      scope: {
-        text: "Fleet",
-        tone: "good",
-        href: `${NIXUS_REPO}#multi-host-modules`,
-      },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        href: `${NIXUS_REPO}#how-to-use-it`,
-      },
-      health: {
-        text: "No",
-        tone: "off",
-        note: "Rollback triggers on SSH-unreachability too, not on service health",
-        href: NIXUS_NOTES,
-      },
+      bootstrap: cite("No", NIXUS_NOTES),
+      update: cite("Yes", `${NIXUS_REPO}#how-to-use-it`),
+      scope: cite("Fleet", `${NIXUS_REPO}#multi-host-modules`),
+      visibility: cite("CLI output", `${NIXUS_REPO}#how-to-use-it`),
+      health: cite(
+        "No",
+        NIXUS_NOTES,
+        "Rollback triggers on SSH-unreachability too, not on service health",
+      ),
       rollback: {
         items: [
-          { text: "Auto", tone: "good", href: `${NIXUS_REPO}#auto-rollback` },
-          {
-            text: "Magic",
-            tone: "good",
-            note: "The target self-rolls-back if no confirmation arrives in time",
-            href: `${NIXUS_REPO}#auto-rollback`,
-          },
+          cite("Auto", `${NIXUS_REPO}#auto-rollback`),
+          cite(
+            "Magic",
+            `${NIXUS_REPO}#auto-rollback`,
+            "The target self-rolls-back if no confirmation arrives in time",
+          ),
         ],
       },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        href: `${NIXUS_REPO}#how-to-use-it`,
-      },
-      state: {
-        text: "Stateful",
-        tone: "warn",
-        note: "scripts/switch keeps /var/lib/system-switcher (next, current, system-N); a later run reads next and refuses while current exists",
-        href: NIXUS_SWITCH_SCRIPT,
-      },
-      flake: {
-        text: "Unchanged",
-        tone: "good",
-        note: "Deployment expression passes your config as a plain module path",
-        href: NIXUS_DEPLOY_EXAMPLE,
-      },
-      secrets: {
-        text: "Plaintext",
-        tone: "neutral",
-        href: `${NIXUS_REPO}#secret-management`,
-      },
+      execution: cite("Push", `${NIXUS_REPO}#how-to-use-it`),
+      state: cite(
+        "Stateful",
+        NIXUS_SWITCH_SCRIPT,
+        "scripts/switch keeps /var/lib/system-switcher (next, current, system-N); a later run reads next and refuses while current exists",
+      ),
+      flake: cite(
+        "Unchanged",
+        NIXUS_DEPLOY_EXAMPLE,
+        "Deployment expression passes your config as a plain module path",
+      ),
+      secrets: cite("Plaintext", `${NIXUS_REPO}#secret-management`),
     },
   },
   {
     name: "krops",
     href: KROPS_REPO,
     cells: {
-      bootstrap: {
-        text: "No",
-        tone: "off",
-        href: `${KROPS_REPO}#writedeploy`,
-      },
-      update: { text: "Yes", tone: "good", href: `${KROPS_REPO}#writedeploy` },
-      scope: { text: "Single", tone: "warn", href: `${KROPS_REPO}#target` },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        href: `${KROPS_REPO}#usenixoutputmonitor-optional-defaults-to-opportunistic`,
-      },
-      health: {
-        text: "No",
-        tone: "off",
-        note: "writeTest only builds on the target; never activates or checks the running system",
-        href: `${KROPS_REPO}#writetest`,
-      },
-      rollback: {
-        text: "None",
-        tone: "off",
-        href: `${KROPS_REPO}#operation-optional-defaults-to-switch`,
-      },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        href: `${KROPS_REPO}#target`,
-      },
-      state: {
-        text: "Stateful",
-        tone: "warn",
-        note: "A .populate sentinel on the target gates deploys and .pass_info caches the password hash; both persist between runs",
-        href: KROPS_POPULATE_SOURCE,
-      },
-      flake: {
-        text: "Unchanged",
-        tone: "good",
-        note: "krops.nix consumes your unmodified NixOS config; nothing is imported",
-        href: `${KROPS_REPO}#minimal-example`,
-      },
-      secrets: {
-        text: "Plaintext",
-        tone: "neutral",
-        href: `${KROPS_REPO}#source-types`,
-      },
+      bootstrap: cite("No", `${KROPS_REPO}#writedeploy`),
+      update: cite("Yes", `${KROPS_REPO}#writedeploy`),
+      scope: cite("Single", `${KROPS_REPO}#target`),
+      visibility: cite(
+        "CLI output",
+        `${KROPS_REPO}#usenixoutputmonitor-optional-defaults-to-opportunistic`,
+      ),
+      health: cite(
+        "No",
+        `${KROPS_REPO}#writetest`,
+        "writeTest only builds on the target; never activates or checks the running system",
+      ),
+      rollback: cite(
+        "None",
+        `${KROPS_REPO}#operation-optional-defaults-to-switch`,
+      ),
+      execution: cite("Push", `${KROPS_REPO}#target`),
+      state: cite(
+        "Stateful",
+        KROPS_POPULATE_SOURCE,
+        "A .populate sentinel on the target gates deploys and .pass_info caches the password hash; both persist between runs",
+      ),
+      flake: cite(
+        "Unchanged",
+        `${KROPS_REPO}#minimal-example`,
+        "krops.nix consumes your unmodified NixOS config; nothing is imported",
+      ),
+      secrets: cite("Plaintext", `${KROPS_REPO}#source-types`),
     },
   },
   {
     name: "lollypops",
     href: LOLLYPOPS_REPO,
     cells: {
-      bootstrap: { text: "No", tone: "off", href: LOLLYPOPS_TASKFILE },
-      update: { text: "Yes", tone: "good", href: `${LOLLYPOPS_REPO}#usage` },
-      scope: { text: "Fleet", tone: "good", href: `${LOLLYPOPS_REPO}#groups` },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        href: `${LOLLYPOPS_REPO}#debugging`,
-      },
-      health: { text: "No", tone: "off", href: LOLLYPOPS_TASKFILE },
-      rollback: { text: "None", tone: "off", href: LOLLYPOPS_TASKFILE },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        href: `${LOLLYPOPS_REPO}#deployment`,
-      },
-      state: {
-        text: "Stateless",
-        tone: "good",
-        href: `${LOLLYPOPS_REPO}#features`,
-      },
-      flake: {
-        text: "Adapter",
-        tone: "warn",
-        note: "Imports the lollypops module in every host plus flake output wiring",
-        href: `${LOLLYPOPS_REPO}#configuration`,
-      },
-      secrets: {
-        text: "Plaintext",
-        tone: "neutral",
-        href: `${LOLLYPOPS_REPO}#secrets`,
-      },
+      bootstrap: cite("No", LOLLYPOPS_TASKFILE),
+      update: cite("Yes", `${LOLLYPOPS_REPO}#usage`),
+      scope: cite("Fleet", `${LOLLYPOPS_REPO}#groups`),
+      visibility: cite("CLI output", `${LOLLYPOPS_REPO}#debugging`),
+      health: cite("No", LOLLYPOPS_TASKFILE),
+      rollback: cite("None", LOLLYPOPS_TASKFILE),
+      execution: cite("Push", `${LOLLYPOPS_REPO}#deployment`),
+      state: cite("Stateless", `${LOLLYPOPS_REPO}#features`),
+      flake: cite(
+        "Adapter",
+        `${LOLLYPOPS_REPO}#configuration`,
+        "Imports the lollypops module in every host plus flake output wiring",
+      ),
+      secrets: cite("Plaintext", `${LOLLYPOPS_REPO}#secrets`),
     },
   },
   {
     name: "nixinate",
     href: NIXINATE_REPO,
     cells: {
-      bootstrap: { text: "No", tone: "off", href: NIXINATE_SCRIPT },
-      update: { text: "Yes", tone: "good", href: `${NIXINATE_REPO}#usage` },
-      scope: {
-        text: "Single",
-        tone: "warn",
-        note: "One generated script per nixosConfiguration",
-        href: `${NIXINATE_REPO}#usage`,
-      },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        href: `${NIXINATE_REPO}#example-run`,
-      },
-      health: { text: "No", tone: "off", href: NIXINATE_SCRIPT },
-      rollback: { text: "None", tone: "off", href: NIXINATE_SCRIPT },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        href: `${NIXINATE_REPO}#available-arguments-via-_moduleargsnixinate`,
-      },
-      state: { text: "Stateless", tone: "good", href: NIXINATE_SCRIPT },
-      flake: {
-        text: "Adapter",
-        tone: "warn",
-        note: "Requires the apps output plus _module.args.nixinate in every deployed host config",
-        href: `${NIXINATE_REPO}#usage`,
-      },
-      secrets: { text: "None", tone: "off", href: NIXINATE_SCRIPT },
+      bootstrap: cite("No", NIXINATE_SCRIPT),
+      update: cite("Yes", `${NIXINATE_REPO}#usage`),
+      scope: cite(
+        "Single",
+        `${NIXINATE_REPO}#usage`,
+        "One generated script per nixosConfiguration",
+      ),
+      visibility: cite("CLI output", `${NIXINATE_REPO}#example-run`),
+      health: cite("No", NIXINATE_SCRIPT),
+      rollback: cite("None", NIXINATE_SCRIPT),
+      execution: cite(
+        "Push",
+        `${NIXINATE_REPO}#available-arguments-via-_moduleargsnixinate`,
+      ),
+      state: cite("Stateless", NIXINATE_SCRIPT),
+      flake: cite(
+        "Adapter",
+        `${NIXINATE_REPO}#usage`,
+        "Requires the apps output plus _module.args.nixinate in every deployed host config",
+      ),
+      secrets: cite("None", NIXINATE_SCRIPT),
     },
   },
   {
     name: "bento",
     href: BENTO_REPO,
     cells: {
-      bootstrap: {
-        text: "No",
-        tone: "off",
-        href: `${BENTO_HOWTO_DOC}#adding-a-new-host`,
-      },
-      update: {
-        text: "Yes",
-        tone: "good",
-        href: `${BENTO_HOWTO_DOC}#deploying-changes`,
-      },
-      scope: {
-        text: "Per-host",
-        tone: "neutral",
-        note: "Each host fetches and applies its own config; the controller tracks the fleet",
-        href: `${BENTO_REPO}#explanation`,
-      },
-      visibility: {
-        text: "Status",
-        tone: "warn",
-        href: `${BENTO_HOWTO_DOC}#track-each-host-state`,
-      },
-      health: {
-        text: "No",
-        tone: "off",
-        note: "No service check; a failed switch is only surfaced in the log and status table",
-        href: `${BENTO_REFERENCE_DOC}#status-report-of-the-fleet`,
-      },
-      rollback: {
-        text: "Magic",
-        tone: "good",
-        note: "Triggers when the host can't reach the config server after an update; a failed switch alone only logs",
-        href: BENTO_SCRIPT,
-      },
-      execution: {
-        text: "Pull",
-        tone: "neutral",
-        href: `${BENTO_REPO}#how-it-works`,
-      },
-      state: {
-        text: "Stateful",
-        tone: "warn",
-        note: "states.txt and last_change_date on the server plus /var/bento/.state on each host; a later update reads them to decide whether to rebuild",
-        href: BENTO_SCRIPT,
-      },
-      flake: {
-        text: "Adapter",
-        tone: "warn",
-        note: "Each host must import utils/bento.nix",
-        href: `${BENTO_HOWTO_DOC}#adding-a-new-host`,
-      },
-      secrets: {
-        text: "None",
-        tone: "off",
-        note: "Planned per README ('soon')",
-        href: `${BENTO_REPO}#explanation`,
-      },
+      bootstrap: cite("No", `${BENTO_HOWTO_DOC}#adding-a-new-host`),
+      update: cite("Yes", `${BENTO_HOWTO_DOC}#deploying-changes`),
+      scope: cite(
+        "Per-host",
+        `${BENTO_REPO}#explanation`,
+        "Each host fetches and applies its own config; the controller tracks the fleet",
+      ),
+      visibility: cite("Status", `${BENTO_HOWTO_DOC}#track-each-host-state`),
+      health: cite(
+        "No",
+        `${BENTO_REFERENCE_DOC}#status-report-of-the-fleet`,
+        "No service check; a failed switch is only surfaced in the log and status table",
+      ),
+      rollback: cite(
+        "Magic",
+        BENTO_SCRIPT,
+        "Triggers when the host can't reach the config server after an update; a failed switch alone only logs",
+      ),
+      execution: cite("Pull", `${BENTO_REPO}#how-it-works`),
+      state: cite(
+        "Stateful",
+        BENTO_SCRIPT,
+        "states.txt and last_change_date on the server plus /var/bento/.state on each host; a later update reads them to decide whether to rebuild",
+      ),
+      flake: cite(
+        "Adapter",
+        `${BENTO_HOWTO_DOC}#adding-a-new-host`,
+        "Each host must import utils/bento.nix",
+      ),
+      secrets: cite(
+        "None",
+        `${BENTO_REPO}#explanation`,
+        "Planned per README ('soon')",
+      ),
     },
   },
   {
     name: "comin",
     href: COMIN_REPO,
     cells: {
-      bootstrap: { text: "No", tone: "off", href: COMIN_MAIN_SOURCE },
-      update: { text: "Yes", tone: "good", href: `${COMIN_REPO}#quick-start` },
-      scope: {
-        text: "Per-host",
-        tone: "neutral",
-        note: "Each host fetches and applies its own config; the repo is the shared source",
-        href: COMIN_REPO,
-      },
+      bootstrap: cite("No", COMIN_MAIN_SOURCE),
+      update: cite("Yes", `${COMIN_REPO}#quick-start`),
+      scope: cite(
+        "Per-host",
+        COMIN_REPO,
+        "Each host fetches and applies its own config; the repo is the shared source",
+      ),
       visibility: {
         items: [
-          {
-            text: "TUI",
-            tone: "good",
-            note: "comin watch: interactive TUI over the local agent's gRPC socket; needs comin >= v0.13.0, a TTY and a running agent (--test runs a demo scenario without one)",
-            href: `${COMIN_REPO}/blob/main/cmd/watch.go`,
-          },
-          {
-            text: "Status",
-            tone: "warn",
-            note: "comin status reads the local agent over /var/lib/comin/grpc.sock; needs a running agent and reports that host only",
-            href: `${COMIN_REPO}/blob/main/cmd/status.go`,
-          },
-          {
-            text: "Metrics",
-            tone: "warn",
-            href: `${COMIN_REPO}/blob/main/docs/generated-module-options.md#servicescominexporter`,
-          },
+          cite(
+            "TUI",
+            `${COMIN_REPO}/blob/main/cmd/watch.go`,
+            "comin watch: interactive TUI over the local agent's gRPC socket; needs comin >= v0.13.0, a TTY and a running agent (--test runs a demo scenario without one)",
+          ),
+          cite(
+            "Status",
+            `${COMIN_REPO}/blob/main/cmd/status.go`,
+            "comin status reads the local agent over /var/lib/comin/grpc.sock; needs a running agent and reports that host only",
+          ),
+          cite(
+            "Metrics",
+            `${COMIN_REPO}/blob/main/docs/generated-module-options.md#servicescominexporter`,
+          ),
         ],
       },
-      health: {
-        text: "No",
-        tone: "off",
-        note: "postDeploymentCommand hook exists; its exit status is only logged",
-        href: `${COMIN_REPO}/blob/main/internal/deployer/deployer.go`,
-      },
-      rollback: {
-        text: "None",
-        tone: "off",
-        href: `${COMIN_HOWTO_DOC}#deployments-and-profiles-retention-policy`,
-      },
-      execution: {
-        text: "Pull",
-        tone: "neutral",
-        href: `${COMIN_REPO}#main-features`,
-      },
-      state: {
-        text: "Stateful",
-        tone: "warn",
-        href: `${COMIN_REPO}/blob/main/docs/design.md#the-store`,
-      },
-      flake: {
-        text: "Adapter",
-        tone: "warn",
-        note: "Each machine imports comin.nixosModules.comin; flake optional",
-        href: `${COMIN_REPO}#quick-start`,
-      },
-      secrets: { text: "None", tone: "off", href: COMIN_MAIN_SOURCE },
+      health: cite(
+        "No",
+        `${COMIN_REPO}/blob/main/internal/deployer/deployer.go`,
+        "postDeploymentCommand hook exists; its exit status is only logged",
+      ),
+      rollback: cite(
+        "None",
+        `${COMIN_HOWTO_DOC}#deployments-and-profiles-retention-policy`,
+      ),
+      execution: cite("Pull", `${COMIN_REPO}#main-features`),
+      state: cite(
+        "Stateful",
+        `${COMIN_REPO}/blob/main/docs/design.md#the-store`,
+      ),
+      flake: cite(
+        "Adapter",
+        `${COMIN_REPO}#quick-start`,
+        "Each machine imports comin.nixosModules.comin; flake optional",
+      ),
+      secrets: cite("None", COMIN_MAIN_SOURCE),
     },
   },
   {
     name: "Thymis",
     href: "https://github.com/Thymis-io/thymis",
     cells: {
-      bootstrap: {
-        text: "Yes",
-        tone: "good",
-        href: `${THYMIS_DOCS}/device-lifecycle/getting-started`,
-      },
-      update: {
-        text: "Yes",
-        tone: "good",
-        href: `${THYMIS_DOCS}/device-lifecycle/update`,
-      },
-      scope: {
-        text: "Fleet",
-        tone: "good",
-        href: `${THYMIS_DOCS}/reference/ui/deploy#selecting-targets`,
-      },
-      visibility: {
-        text: "Web UI",
-        tone: "good",
-        href: `${THYMIS_DOCS}/reference/ui`,
-      },
-      health: {
-        text: "No",
-        tone: "off",
-        note: "Only switch-to-configuration's result is read; no service-level verification",
-        href: `${THYMIS_DOCS}/reference/ui/deploy#current-limitations`,
-      },
-      rollback: {
-        text: "Magic",
-        tone: "good",
-        note: "Rolls back when the device can't reconnect to the controller after a switch",
-        href: `${THYMIS_DOCS}/reference/ui/deploy#reliability-and-recovery`,
-      },
-      execution: {
-        text: "Controller",
-        tone: "neutral",
-        href: `${THYMIS_DOCS}/reference/ui/deploy`,
-      },
-      state: {
-        text: "Stateful",
-        tone: "warn",
-        href: `${THYMIS_DOCS}/reference/concepts/project-repository`,
-      },
-      flake: {
-        text: "Rewrite",
-        tone: "warn",
-        note: "Thymis generates its own flake; device configs must be authored as Thymis modules in the controller's project repository",
-        href: `${THYMIS_DOCS}/reference/concepts/project-repository#structure-of-the-project-repository`,
-      },
-      secrets: {
-        text: "Activation",
-        tone: "neutral",
-        note: "age-encrypted at rest in the controller's database; the agent decrypts to a caller-configured path (docs suggest /run)",
-        href: `${THYMIS_DOCS}/reference/concepts/secrets`,
-      },
+      bootstrap: cite("Yes", `${THYMIS_DOCS}/device-lifecycle/getting-started`),
+      update: cite("Yes", `${THYMIS_DOCS}/device-lifecycle/update`),
+      scope: cite(
+        "Fleet",
+        `${THYMIS_DOCS}/reference/ui/deploy#selecting-targets`,
+      ),
+      visibility: cite("Web UI", `${THYMIS_DOCS}/reference/ui`),
+      health: cite(
+        "No",
+        `${THYMIS_DOCS}/reference/ui/deploy#current-limitations`,
+        "Only switch-to-configuration's result is read; no service-level verification",
+      ),
+      rollback: cite(
+        "Magic",
+        `${THYMIS_DOCS}/reference/ui/deploy#reliability-and-recovery`,
+        "Rolls back when the device can't reconnect to the controller after a switch",
+      ),
+      execution: cite("Controller", `${THYMIS_DOCS}/reference/ui/deploy`),
+      state: cite(
+        "Stateful",
+        `${THYMIS_DOCS}/reference/concepts/project-repository`,
+      ),
+      flake: cite(
+        "Rewrite",
+        `${THYMIS_DOCS}/reference/concepts/project-repository#structure-of-the-project-repository`,
+        "Thymis generates its own flake; device configs must be authored as Thymis modules in the controller's project repository",
+      ),
+      secrets: cite(
+        "Activation",
+        `${THYMIS_DOCS}/reference/concepts/secrets`,
+        "age-encrypted at rest in the controller's database; the agent decrypts to a caller-configured path (docs suggest /run)",
+      ),
     },
   },
   {
     name: "Clan",
     href: CLAN_REPO,
     cells: {
-      bootstrap: {
-        text: "Yes",
-        tone: "good",
-        href: `${CLAN_DOCS}/reference/cli/machines#machines-install`,
-      },
-      update: {
-        text: "Yes",
-        tone: "good",
-        href: `${CLAN_DOCS}/reference/cli/machines#machines-update`,
-      },
-      scope: {
-        text: "Fleet",
-        tone: "good",
-        href: `${CLAN_MACHINES_CLI}#machines`,
-      },
-      visibility: {
-        text: "CLI output",
-        tone: "off",
-        href: CLAN_CLI_SOURCE,
-      },
-      health: {
-        text: "No",
-        tone: "off",
-        note: "Pre-switch safety checks plus closure and activation validation; no service-level checks after activation",
-        href: CLAN_CLI_SOURCE,
-      },
-      rollback: {
-        text: "None",
-        tone: "off",
-        href: CLAN_CLI_SOURCE,
-      },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        href: `${CLAN_MACHINES_CLI}#machines-update`,
-      },
-      state: {
-        text: "Stateful",
-        tone: "warn",
-        href: `${CLAN_DOCS}/guides/vars/intro-to-vars`,
-      },
-      flake: {
-        text: "Adapter",
-        tone: "warn",
-        note: "Flake must wire clan-core as an input plus a clan/clanInternals output; fleet and services live in clan.nix inventory",
-        href: CLAN_FLAKE_TEMPLATE,
-      },
-      secrets: {
-        text: "Activation",
-        tone: "neutral",
-        note: "Encrypted in the store and decrypted at activation by sops-nix; activation-scoped vars and the machine age key are additionally uploaded to a persistent path outside the store",
-        href: `${CLAN_DOCS}/guides/vars/sops/secrets`,
-      },
+      bootstrap: cite(
+        "Yes",
+        `${CLAN_DOCS}/reference/cli/machines#machines-install`,
+      ),
+      update: cite(
+        "Yes",
+        `${CLAN_DOCS}/reference/cli/machines#machines-update`,
+      ),
+      scope: cite("Fleet", `${CLAN_MACHINES_CLI}#machines`),
+      visibility: cite("CLI output", CLAN_CLI_SOURCE),
+      health: cite(
+        "No",
+        CLAN_CLI_SOURCE,
+        "Pre-switch safety checks plus closure and activation validation; no service-level checks after activation",
+      ),
+      rollback: cite("None", CLAN_CLI_SOURCE),
+      execution: cite("Push", `${CLAN_MACHINES_CLI}#machines-update`),
+      state: cite("Stateful", `${CLAN_DOCS}/guides/vars/intro-to-vars`),
+      flake: cite(
+        "Adapter",
+        CLAN_FLAKE_TEMPLATE,
+        "Flake must wire clan-core as an input plus a clan/clanInternals output; fleet and services live in clan.nix inventory",
+      ),
+      secrets: cite(
+        "Activation",
+        `${CLAN_DOCS}/guides/vars/sops/secrets`,
+        "Encrypted in the store and decrypted at activation by sops-nix; activation-scoped vars and the machine age key are additionally uploaded to a persistent path outside the store",
+      ),
     },
   },
   {
@@ -1145,76 +892,65 @@ const tools: ToolColumn[] = [
     notice:
       "Only the machines feature is compared here: it is experimental, new in devenv 2.4, and its interface may change before it is declared stable",
     cells: {
-      bootstrap: {
-        text: "Yes",
-        tone: "good",
-        note: "kexec installer plus disko over root SSH; the host need not run NixOS; wipes disks without a confirmation prompt and has no dry run",
-        href: DEVENV_FRESH_HOST,
-      },
-      update: {
-        text: "Yes",
-        tone: "good",
-        note: "Builds, shows a plan and asks for confirmation; --yes skips it",
-        href: DEVENV_UPDATE,
-      },
-      scope: {
-        text: "Fleet",
-        tone: "good",
-        note: "No tags or group selectors; activates in name order with --max-concurrent batches, and a failed batch stops later batches",
-        href: DEVENV_SEVERAL,
-      },
-      visibility: {
-        text: "Status",
-        tone: "warn",
-        note: "Deploy prints a per-machine plan review and a confirmation prompt, then concurrent per-machine start and completion lines; no live per-stage progress and deploy never uses the TUI; status reports the latest operation per machine as JSON",
-        href: DEVENV_UPDATE,
-      },
-      health: {
-        text: "Yes",
-        tone: "good",
-        note: "A configurable check command runs as root after activation (NixOS only); the default only verifies system paths",
-        href: DEVENV_ROLLBACK_HEALTH,
-      },
+      bootstrap: cite(
+        "Yes",
+        DEVENV_FRESH_HOST,
+        "kexec installer plus disko over root SSH; the host need not run NixOS; wipes disks without a confirmation prompt and has no dry run",
+      ),
+      update: cite(
+        "Yes",
+        DEVENV_UPDATE,
+        "Builds, shows a plan and asks for confirmation; --yes skips it",
+      ),
+      scope: cite(
+        "Fleet",
+        DEVENV_SEVERAL,
+        "No tags or group selectors; activates in name order with --max-concurrent batches, and a failed batch stops later batches",
+      ),
+      visibility: cite(
+        "Status",
+        DEVENV_UPDATE,
+        "Deploy prints a per-machine plan review and a confirmation prompt, then concurrent per-machine start and completion lines; no live per-stage progress and deploy never uses the TUI; status reports the latest operation per machine as JSON",
+      ),
+      health: cite(
+        "Yes",
+        DEVENV_ROLLBACK_HEALTH,
+        "A configurable check command runs as root after activation (NixOS only); the default only verifies system paths",
+      ),
       rollback: {
         items: [
-          {
-            text: "Manual",
-            tone: "warn",
-            note: "devenv machines rollback switches to the recorded previous system",
-            href: DEVENV_ROLLBACK_HEALTH,
-          },
-          {
-            text: "Auto",
-            tone: "good",
-            note: "A target-side watchdog restores the previous system if activation or the health check fails, or confirmation misses the deadline; NixOS only, and also recovers after reboot",
-            href: DEVENV_ROLLBACK_HEALTH,
-          },
+          cite(
+            "Manual",
+            DEVENV_ROLLBACK_HEALTH,
+            "devenv machines rollback switches to the recorded previous system",
+          ),
+          cite(
+            "Auto",
+            DEVENV_ROLLBACK_HEALTH,
+            "A target-side watchdog restores the previous system if activation or the health check fails, or confirmation misses the deadline; NixOS only, and also recovers after reboot",
+          ),
         ],
       },
-      execution: {
-        text: "Push",
-        tone: "neutral",
-        note: "No agent: the closure is copied over SSH and activation runs in a systemd service on the target; --use-machines-as-builders can use targets as remote builders",
-        href: DEVENV_SEVERAL,
-      },
-      state: {
-        text: "Stateful",
-        tone: "warn",
-        note: "The target keeps /var/lib/devenv-machines and GC roots, and a new deployment is blocked while the previous outcome is unknown; saved plans live under .devenv/machine-plans",
-        href: DEVENV_ROLLBACK_HEALTH,
-      },
-      flake: {
-        text: "Rewrite",
-        tone: "warn",
-        note: "Machine definitions are authored in devenv.nix around devenv's format rather than a flake: nixosConfigurations outputs are not consumed, and in plain devenv projects devenv.yaml pins the inputs; existing NixOS module files import unchanged, but the disko input is required for every NixOS machine",
-        href: DEVENV_DEFINE,
-      },
-      secrets: {
-        text: "Install-phase",
-        tone: "warn",
-        note: "Bootstrap credentials via SecretSpec during install only; ongoing delivery is BYO with sops-nix or agenix in your modules",
-        href: DEVENV_SECRETS,
-      },
+      execution: cite(
+        "Push",
+        DEVENV_SEVERAL,
+        "No agent: the closure is copied over SSH and activation runs in a systemd service on the target; --use-machines-as-builders can use targets as remote builders",
+      ),
+      state: cite(
+        "Stateful",
+        DEVENV_ROLLBACK_HEALTH,
+        "The target keeps /var/lib/devenv-machines and GC roots, and a new deployment is blocked while the previous outcome is unknown; saved plans live under .devenv/machine-plans",
+      ),
+      flake: cite(
+        "Rewrite",
+        DEVENV_DEFINE,
+        "Machine definitions are authored in devenv.nix around devenv's format rather than a flake: nixosConfigurations outputs are not consumed, and in plain devenv projects devenv.yaml pins the inputs; existing NixOS module files import unchanged, but the disko input is required for every NixOS machine",
+      ),
+      secrets: cite(
+        "Install-phase",
+        DEVENV_SECRETS,
+        "Bootstrap credentials via SecretSpec during install only; ongoing delivery is BYO with sops-nix or agenix in your modules",
+      ),
     },
   },
 ];
@@ -1234,145 +970,71 @@ tools.sort((a, b) => {
   return bMs - aMs;
 });
 
-// Capability rows, with the distinct filterable values per row. Cells with
-// item lists contribute every item, so each is filterable on its own.
-const capabilityKeys = [
-  { key: "bootstrap", label: "Bootstrap" },
-  { key: "update", label: "Ongoing updates" },
-  { key: "scope", label: "Scope" },
-  { key: "visibility", label: "Visibility" },
-  { key: "health", label: "Health checks" },
-  { key: "rollback", label: "Rollback" },
-  { key: "execution", label: "Execution" },
-  { key: "state", label: "State" },
-  { key: "flake", label: "Config changes" },
-  { key: "secrets", label: "Secrets" },
-];
-const capabilities: Capability[] = capabilityKeys.map(({ key, label }) => {
+// Links and notes are already rendered. Ship only what's needed for controls.
+const toolIndex: ToolIndex[] = tools.map(({ name, cells }) => ({
+  name,
+  stars: repoStars[name] ?? null,
+  cells: Object.fromEntries(
+    Object.entries(cells).map(([key, cell]) => [key, indexCell(cell)]),
+  ),
+}));
+
+// Each capability's label and what it measures, in display order.
+const CAPABILITIES = {
+  bootstrap: ["Bootstrap", "Can it install NixOS onto a fresh or non-NixOS machine?"],
+  update: ["Ongoing updates", "Does it support repeated, ongoing deployments?"],
+  scope: ["Scope", "What does one deployment action cover?"],
+  visibility: [
+    "Visibility",
+    "Beyond the command's own output, how do you watch deployment progress?",
+  ],
+  health: [
+    "Health checks",
+    "Are services verified after activation? Activation failure and SSH liveness don't count.",
+  ],
+  rollback: [
+    "Rollback",
+    "How can the tool itself revert a failed deploy? (NixOS-native rollback, e.g. the boot menu, still exists where a NixOS system does.)",
+  ],
+  execution: ["Execution", "Who drives the deployment: your machine, the targets, or a server?"],
+  state: ["State", "What does the tool remember between runs?"],
+  flake: [
+    "Config changes",
+    "Must the tool itself be wired into your flake or config (module, output, import)? Fleet descriptor files beside your configs (panix.nix, krops.nix, nixops.nix) don't count; required dependencies like disko don't either",
+  ],
+  secrets: ["Secrets", "How are secrets delivered to machines and where are they decrypted?"],
+} as const;
+
+const capabilities = Object.entries(CAPABILITIES).map(([key, [label, note]]) => {
   const bestRankByValue = new Map<string, number>();
-  for (const tool of tools) {
-    const cell = tool.cells[key];
+  for (const { cells } of toolIndex) {
+    const cell = cells[key];
     if (!cell) continue;
-    const rank = cellRank(cell);
-    for (const text of cellTexts(cell)) {
+    for (const text of cell.texts) {
       bestRankByValue.set(
         text,
-        Math.min(bestRankByValue.get(text) ?? rank, rank),
+        Math.min(bestRankByValue.get(text) ?? cell.rank, cell.rank),
       );
     }
   }
   const filterableValues = [...bestRankByValue.entries()]
     .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
     .map(([value]) => value);
-  return { key, label, values: filterableValues };
+  return { key, label, note, values: filterableValues };
 });
 
-const toolsDataJson = JSON.stringify(
-  tools.map((tool) => ({
-    name: tool.name,
-    href: tool.href,
-    highlight: !!tool.highlight,
-    stars: repoStars[tool.name] ?? null,
-    cells: tool.cells,
-  })),
+const startsHidden = (name: string) => DEFAULT_HIDDEN_TOOL_NAMES.includes(name);
+const defaultVisibleCount = tools.filter(({ name }) => !startsHidden(name)).length;
+const TERM_NOTES = Object.fromEntries(
+  Object.entries(TERMS).map(([text, { definition }]) => [text, definition]),
 );
-const toolNamesJson = JSON.stringify(tools.map((tool) => tool.name));
 
-// Header count: the compared column total is derived from the tools
-// array at build time, never hardcoded; the visible subset (default
-// view minus the hidden primitives, then minus active row filters)
-// is corrected live by the client script.
-const toolTotal = tools.length;
-const defaultVisibleCount =
-  toolTotal -
-  new Set(
-    DEFAULT_HIDDEN_TOOL_NAMES.filter((hidden) =>
-      tools.some((tool) => tool.name === hidden),
-    ),
-  ).size;
-
-// Plain-language definitions for every table term: shown as the cell-link
-// hover tooltip and repeated in the glossary below the table.
-const TERM_NOTES: Record<string, string> = {
-  Yes: "Supported by the tool itself",
-  No: "Not supported by the tool itself",
-  Cloud: "Bootstraps by provisioning cloud instances (EC2, GCE, VirtualBox)",
-  Fleet: "Deploys multiple machines from one config in one run",
-  "Multi-flake": "A fleet can span multiple flakes and repos in one run",
-  Single: "One machine per invocation",
-  "Per-host":
-    "Each host fetches and applies its own config from a shared source",
-  TUI: "Interactive terminal UI with live per-machine, per-phase progress",
-  "Web UI": "Browser dashboard for managing devices",
-  Progress: "Live per-node progress display while deploying",
-  Status: "Per-host status table (e.g. bento status)",
-  Metrics: "Prometheus exporter and desktop notifiers",
-  "CLI output": "The deployment command's own output; nothing else",
-  None: "No built-in support in the tool itself",
-  "On-target": "You run it on the machine being changed",
-  "On-demand":
-    "A check command exists, but it is not run automatically after deploy",
-  Auto: "Rolls back automatically on activation failure",
-  Magic:
-    "Rolls back when the target loses contact with the deployment source after switching",
-  Manual: "Explicit rollback command only",
-  Push: "Deploys from your machine to targets over SSH",
-  Pull: "Targets fetch updates themselves on a schedule",
-  Controller:
-    "A central server actively orchestrates the devices, which connect to it",
-  Stateless: "No state kept between runs; everything is re-derived",
-  Stateful: "Keeps a state database or vars that later deploys depend on",
-  Unchanged: "Your existing configs are consumed as-is; nothing is wired in",
-  Adapter:
-    "The tool needs a module, output, or import wired into your flake or configs",
-  Rewrite: "Your configs must be rebuilt around the tool's own format",
-  Plaintext:
-    "Secrets are transferred to the machine as-is, outside the Nix store; the tool itself does no decryption",
-  "Deployment keys":
-    "Secrets are pushed as key files through deployment.keys (the default /run/keys is in-memory; destDir can target persistent paths)",
-  Activation:
-    "Encrypted at rest; the machine holds the key and decrypts locally at activation",
-  "Pre-transfer":
-    "Encrypted at rest; the control host decrypts before transfer, so targets never hold a key",
-  "Install-phase": "Secrets are only handled during the install phase",
-};
-
-// What each capability row measures.
-const CAP_NOTES: Record<string, string> = {
-  bootstrap: "Can it install NixOS onto a fresh or non-NixOS machine?",
-  update: "Does it support repeated, ongoing deployments?",
-  scope: "What does one deployment action cover?",
-  visibility:
-    "Beyond the command's own output, how do you watch deployment progress?",
-  health:
-    "Are services verified after activation? Activation failure and SSH liveness don't count.",
-  rollback:
-    "How can the tool itself revert a failed deploy? (NixOS-native rollback, e.g. the boot menu, still exists where a NixOS system does.)",
-  execution:
-    "Who drives the deployment: your machine, the targets, or a server?",
-  state: "What does the tool remember between runs?",
-  flake:
-    "Must the tool itself be wired into your flake or config (module, output, import)? Fleet descriptor files beside your configs (panix.yml, krops.nix, nixops.nix) don't count; required dependencies like disko don't either",
-  secrets:
-    "How are secrets delivered to machines and where are they decrypted?",
-};
-
-// Build-time guard: every cell text must have a TERM_NOTES definition and
-// every TERM_NOTES entry must be used by some cell. Keeps the tooltips,
-// glossary, and filter dropdowns from drifting apart; a throw here fails
-// the docs build instead of shipping a termless cell.
+// Fail the build if the rendered glossary and the index disagree.
 {
   const termKeys = new Set(Object.keys(TERM_NOTES));
-  const used = new Set<string>();
-  for (const tool of tools) {
-    for (const cell of Object.values(tool.cells)) {
-      if ("items" in cell) {
-        for (const item of cell.items) used.add(item.text);
-      } else if (cell.text) {
-        used.add(cell.text);
-      }
-    }
-  }
+  const used = new Set(
+    toolIndex.flatMap(({ cells }) => Object.values(cells).flatMap(({ texts }) => texts)),
+  );
   const missing = [...used].filter((term) => !termKeys.has(term));
   const orphan = [...termKeys].filter((term) => !used.has(term));
   if (missing.length || orphan.length) {
@@ -1386,15 +1048,10 @@ const CAP_NOTES: Record<string, string> = {
 <LandingSection kicker="comparison" title="How Panix compares" id="comparison">
   <p slot="lead" class="lead-count">
     A comparison between <span data-count-visible>{defaultVisibleCount}</span> out
-    of <span data-count-total>{toolTotal}</span> NixOS deployment tools.
+    of <span data-count-total>{tools.length}</span> NixOS deployment tools.
   </p>
 
-  <div
-    class="filters"
-    data-compare-filters
-    data-tools={toolsDataJson}
-    data-tool-names={toolNamesJson}
-  >
+  <div class="filters" data-compare-filters data-tools={JSON.stringify(toolIndex)}>
     <div class="sort-tools">
       <label for="sort-tools">Sort tools by</label>
       <select id="sort-tools" class="pill-select" data-order-select>
@@ -1415,7 +1072,7 @@ const CAP_NOTES: Record<string, string> = {
               class="chip"
               data-tool-btn={tool.name}
               aria-pressed={
-                DEFAULT_HIDDEN_TOOL_NAMES.includes(tool.name) ? "false" : "true"
+                startsHidden(tool.name) ? "false" : "true"
               }
             >
               {tool.name}
@@ -1437,7 +1094,7 @@ const CAP_NOTES: Record<string, string> = {
                 scope="col"
                 class:list={[{ hl: tool.highlight }]}
                 data-tool={tool.name}
-                hidden={DEFAULT_HIDDEN_TOOL_NAMES.includes(tool.name)}
+                hidden={startsHidden(tool.name)}
               >
                 <span class="head-with-note">
                   {tool.href ? (
@@ -1482,9 +1139,7 @@ const CAP_NOTES: Record<string, string> = {
               >
                 <span class="row-head-inner">
                   <span class="row-label">{capability.label}</span>
-                  <IconNote
-                    title={CAP_NOTES[capability.key] ?? capability.label}
-                  />
+                  <IconNote title={capability.note} />
                   <select
                     class="pill-select"
                     data-row-filter={capability.key}
@@ -1514,7 +1169,7 @@ const CAP_NOTES: Record<string, string> = {
                   <td
                     data-tool={tool.name}
                     class={cellClassName}
-                    hidden={DEFAULT_HIDDEN_TOOL_NAMES.includes(tool.name)}
+                    hidden={startsHidden(tool.name)}
                   >
                     {"items" in cell ? (
                       <span class="items">
@@ -1533,7 +1188,7 @@ const CAP_NOTES: Record<string, string> = {
                           </span>
                         ))}
                       </span>
-                    ) : cell.href ? (
+                    ) : (
                       <span class="cell-with-note">
                         <a
                           class="cell-link"
@@ -1546,8 +1201,6 @@ const CAP_NOTES: Record<string, string> = {
                         </a>
                         {cell.note && <IconNote title={cell.note} />}
                       </span>
-                    ) : (
-                      cell.text
                     )}
                   </td>
                 );
@@ -1593,21 +1246,8 @@ const CAP_NOTES: Record<string, string> = {
 </LandingSection>
 
 <script>
-  import {
-    constructTable,
-    tableFeatures,
-    createCoreRowModel,
-    columnVisibilityFeature,
-    columnOrderingFeature,
-  } from "@tanstack/table-core";
-  import { storeReactivityBindings } from "@tanstack/table-core/store-reactivity-bindings";
-  import type { ToolColumn } from "../lib/comparison";
-  import {
-    DEFAULT_HIDDEN_TOOL_NAMES,
-    cellRank,
-    cellTexts,
-    parseJson,
-  } from "../lib/comparison";
+  import type { ToolIndex } from "../lib/comparison";
+  import { DEFAULT_HIDDEN_TOOL_NAMES, TONE_RANK, parseJson } from "../lib/comparison";
 
   const filtersRoot = document.querySelector<HTMLElement>(
     "[data-compare-filters]",
@@ -1615,122 +1255,65 @@ const CAP_NOTES: Record<string, string> = {
   const tableElement = document.querySelector<HTMLTableElement>(
     "[data-compare-table]",
   );
-  // The lead sentence's live visible-tool count, corrected by render().
   const visibleCountElement = document.querySelector("[data-count-visible]");
 
   if (filtersRoot && tableElement) {
-    // Cell model parsed from the server-rendered data: a single value or
-    // a list of items (each its own filterable link).
-    const tools = parseJson<ToolColumn[]>(filtersRoot.dataset.tools, "tools");
-    const toolNames = parseJson<string[]>(
-      filtersRoot.dataset.toolNames,
-      "tool names",
-    );
-    const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
-
-    // The URL is the only state store: shared links are exact and nothing
-    // is persisted elsewhere.
-    function readInitialFilterState(): {
-      hiddenToolNames: string[];
-      filters: Record<string, string>;
-      orderMode: "age" | "stars";
-    } {
-      const urlParams = new URLSearchParams(location.search);
-      return {
-        hiddenToolNames: urlParams.has("hide")
-          ? (urlParams.get("hide") ?? "").split(",").filter(Boolean)
-          : [...DEFAULT_HIDDEN_TOOL_NAMES],
-        filters: urlParams.has("f")
-          ? Object.fromEntries(
-              (urlParams.get("f") ?? "")
-                .split(",")
-                .filter(Boolean)
-                .map((pair) => pair.split("=", 2) as [string, string]),
-            )
-          : {},
-        orderMode: urlParams.get("o") === "stars" ? "stars" : "age",
-      };
-    }
-    const initialFilterState = readInitialFilterState();
-
-    const features = tableFeatures({
-      coreReactivityFeature: storeReactivityBindings(),
-      columnVisibilityFeature,
-      columnOrderingFeature,
-      coreRowModel: createCoreRowModel(),
-    });
-
-    // One column per tool; TanStack owns visibility (chips) and order
-    // (sorting). Row filters are composed below and applied in render().
-    const table = constructTable({
-      features,
-      data: tools,
-      columns: toolNames.map((toolName) => ({
-        id: toolName,
-        header: toolName,
-        accessorFn: () => toolName,
-      })),
-      getRowId: (row) => row.name,
-      initialState: {
-        columnVisibility: Object.fromEntries(
-          initialFilterState.hiddenToolNames.map((toolName) => [
-            toolName,
-            false,
-          ]),
+    // The payload is in default age order, with Panix already pinned first.
+    const tools = parseJson<ToolIndex[]>(filtersRoot.dataset.tools, "tools");
+    const [panix, ...otherTools] = tools;
+    const toolNames = tools.map((tool) => tool.name);
+    const toolCells = new Map(
+      tools.map((tool) => [
+        tool,
+        tableElement.querySelectorAll<HTMLTableCellElement>(
+          `[data-tool="${CSS.escape(tool.name)}"]`,
         ),
-      },
-    });
+      ]),
+    );
+    const toolButtons =
+      filtersRoot.querySelectorAll<HTMLButtonElement>("[data-tool-btn]");
+    const orderSelect = filtersRoot.querySelector<HTMLSelectElement>(
+      "[data-order-select]",
+    );
+    const rowFilterSelects =
+      tableElement.querySelectorAll<HTMLSelectElement>("[data-row-filter]");
 
-    // Active per-capability value filters: { capabilityKey: value }.
-    let rowFilters: Record<string, string> = initialFilterState.filters;
+    const initialParams = new URLSearchParams(location.search);
+    const defaultHidden = new Set(DEFAULT_HIDDEN_TOOL_NAMES);
+    let hiddenToolNames = new Set(
+      initialParams.has("hide")
+        ? (initialParams.get("hide") ?? "").split(",").filter(Boolean)
+        : defaultHidden,
+    );
+    let rowFilters: Record<string, string> = Object.fromEntries(
+      (initialParams.get("f") ?? "")
+        .split(",")
+        .filter(Boolean)
+        .map((pair) => pair.split("=", 2) as [string, string]),
+    );
+    let orderMode: "age" | "stars" =
+      initialParams.get("o") === "stars" ? "stars" : "age";
+    let orderedTools = tools;
 
-    // Column order mode: "age" is the static tools order (youngest repo
-    // first, Panix pinned first, nixpkgs-native tools last); "stars" sorts
-    // by GitHub star count resolved at docs build time, falling back to
-    // the age order where stars are absent.
-    let orderMode: "age" | "stars" = initialFilterState.orderMode;
-
-    const starCountOf = (toolName: string) =>
-      toolsByName.get(toolName)?.stars ?? null;
-
-    function passesFilters(tool: ToolColumn) {
-      for (const [capabilityKey, value] of Object.entries(rowFilters)) {
-        if (!value) continue;
-        const cell = tool.cells[capabilityKey];
-        if (!cell || !cellTexts(cell).includes(value)) return false;
-      }
-      return true;
-    }
-
-    function visibleTools(): string[] {
-      const columnVisibility = table.atoms.columnVisibility.get();
-      const columnOrder = table.atoms.columnOrder.get();
-      const orderedToolNames = columnOrder.length ? columnOrder : toolNames;
-      return orderedToolNames.filter(
-        (toolName) =>
-          toolName === "Panix" ||
-          (columnVisibility[toolName] !== false &&
-            passesFilters(toolsByName.get(toolName)!)),
+    function passesFilters(tool: ToolIndex) {
+      return Object.entries(rowFilters).every(
+        ([key, value]) => !value || tool.cells[key]?.texts.includes(value),
       );
     }
 
     function persistFilterState() {
-      const columnVisibility = table.atoms.columnVisibility.get();
-      const hiddenToolNames = toolNames.filter(
-        (toolName) => columnVisibility[toolName] === false,
-      );
+      const hiddenNames = toolNames.filter((name) => hiddenToolNames.has(name));
       const filterEntries = Object.entries(rowFilters).filter(
         ([, value]) => value,
       );
       const urlParams = new URLSearchParams();
       // The default hidden set is the absence of state: keep the URL clean
       // (notably after Reset) instead of re-encoding it.
-      const defaultHidden = new Set(DEFAULT_HIDDEN_TOOL_NAMES);
       const hidesDefaultSet =
-        hiddenToolNames.length === defaultHidden.size &&
-        hiddenToolNames.every((toolName) => defaultHidden.has(toolName));
-      if (hiddenToolNames.length && !hidesDefaultSet)
-        urlParams.set("hide", hiddenToolNames.join(","));
+        hiddenNames.length === defaultHidden.size &&
+        hiddenNames.every((name) => defaultHidden.has(name));
+      if (hiddenNames.length && !hidesDefaultSet)
+        urlParams.set("hide", hiddenNames.join(","));
       if (filterEntries.length)
         urlParams.set(
           "f",
@@ -1748,150 +1331,78 @@ const CAP_NOTES: Record<string, string> = {
       );
     }
 
-    const tableHeadRow = tableElement.tHead!.rows[0];
-    const tableBodyRows = [...tableElement.tBodies[0].rows];
-
     function render() {
-      const visibleToolNames = visibleTools();
-      const visibleToolNameSet = new Set(visibleToolNames);
-      if (visibleCountElement)
-        visibleCountElement.textContent = String(visibleToolNames.length);
-
-      // Physically reorder and hide tool columns, header first.
-      for (const toolName of visibleToolNames) {
-        const headerCell = tableHeadRow.querySelector<HTMLElement>(
-          `th[data-tool="${CSS.escape(toolName)}"]`,
-        );
-        if (headerCell) tableHeadRow.appendChild(headerCell);
-      }
-      tableHeadRow
-        .querySelectorAll<HTMLElement>("th[data-tool]")
-        .forEach((headerCell) => {
-          if (headerCell.dataset.tool !== "Panix")
-            headerCell.hidden = !visibleToolNameSet.has(
-              headerCell.dataset.tool!,
-            );
-        });
-
-      for (const tableRow of tableBodyRows) {
-        for (const toolName of visibleToolNames) {
-          const bodyCell = tableRow.querySelector<HTMLElement>(
-            `td[data-tool="${CSS.escape(toolName)}"]`,
-          );
-          if (bodyCell) tableRow.appendChild(bodyCell);
+      let visibleCount = 0;
+      // Move only visible cells in their sorted order, keeping hidden cells
+      // in place relative to one another in every row.
+      for (const tool of orderedTools) {
+        const pinned = tool === panix;
+        const visible =
+          pinned || (!hiddenToolNames.has(tool.name) && passesFilters(tool));
+        if (visible) visibleCount++;
+        for (const cell of toolCells.get(tool)!) {
+          if (!pinned) cell.hidden = !visible;
+          if (visible) cell.parentElement!.appendChild(cell);
         }
-        tableRow
-          .querySelectorAll<HTMLElement>("td[data-tool]")
-          .forEach((bodyCell) => {
-            if (bodyCell.dataset.tool !== "Panix")
-              bodyCell.hidden = !visibleToolNameSet.has(bodyCell.dataset.tool!);
-          });
       }
+      if (visibleCountElement)
+        visibleCountElement.textContent = String(visibleCount);
 
-      filtersRoot
-        .querySelectorAll<HTMLButtonElement>("[data-tool-btn]")
-        .forEach((toolButton) => {
-          toolButton.setAttribute(
-            "aria-pressed",
-            String(
-              table.atoms.columnVisibility.get()[
-                toolButton.dataset.toolBtn!
-              ] !== false,
-            ),
-          );
-        });
+      for (const button of toolButtons) {
+        button.setAttribute(
+          "aria-pressed",
+          String(!hiddenToolNames.has(button.dataset.toolBtn!)),
+        );
+      }
     }
 
-    function onStateChange() {
+    function renderAndPersist() {
       render();
       persistFilterState();
     }
 
-    table.atoms.columnVisibility.subscribe(onStateChange);
-    table.atoms.columnOrder.subscribe(onStateChange);
+    function updateOrderSelect() {
+      if (orderSelect) orderSelect.value = orderMode;
+    }
+
+    function starsOrderedTools() {
+      // With the age-ordered input, equal star counts keep their age order.
+      const byStars = [...otherTools].sort((a, b) => {
+        if (a.stars == null) return b.stars == null ? 0 : 1;
+        if (b.stars == null) return -1;
+        return b.stars - a.stars;
+      });
+      return [panix, ...byStars];
+    }
+
+    function applyOrderMode(mode: "age" | "stars") {
+      orderMode = mode;
+      orderedTools = mode === "stars" ? starsOrderedTools() : tools;
+      updateOrderSelect();
+      renderAndPersist();
+    }
 
     // Tool chips toggle columns.
     filtersRoot.addEventListener("click", (event) => {
       const target = event.target as HTMLElement;
       if (target.hasAttribute("data-reset")) {
         rowFilters = {};
-        tableElement
-          .querySelectorAll<HTMLSelectElement>("[data-row-filter]")
-          .forEach((rowFilterSelect) => {
-            rowFilterSelect.value = "";
-          });
-        // Reset restores the default view (primitives hidden) and the
-        // default age order.
-        orderMode = "age";
-        table.setColumnVisibility(
-          Object.fromEntries(
-            toolNames
-              .filter((toolName) =>
-                DEFAULT_HIDDEN_TOOL_NAMES.includes(toolName),
-              )
-              .map((toolName) => [toolName, false]),
-          ),
-        );
-        table.setColumnOrder(toolNames);
-        updateOrderSelect();
-        // Atoms may already hold these defaults, in which case no
-        // subscription fires: repaint directly.
-        render();
-        persistFilterState();
+        hiddenToolNames = new Set(defaultHidden);
+        for (const select of rowFilterSelects) select.value = "";
+        applyOrderMode("age");
         return;
       }
-      const toolButton = target.closest<HTMLElement>("[data-tool-btn]");
-      if (toolButton) {
-        table.getColumn(toolButton.dataset.toolBtn!)!.toggleVisibility();
-      }
+      const toolName =
+        target.closest<HTMLElement>("[data-tool-btn]")?.dataset.toolBtn;
+      if (!toolName) return;
+      if (hiddenToolNames.has(toolName)) hiddenToolNames.delete(toolName);
+      else hiddenToolNames.add(toolName);
+      renderAndPersist();
     });
-
-    // Sort control: age (static array order) or GitHub stars, its own
-    // row above the chips so it cannot read as a column toggle.
-    const orderSelect = filtersRoot.querySelector<HTMLSelectElement>(
-      "[data-order-select]",
-    );
-    function updateOrderSelect() {
-      if (orderSelect) orderSelect.value = orderMode;
-    }
-
-    // Stars mode: repo tools by star count resolved at build time
-    // (descending, age order breaks ties and stands in where stars are
-    // absent), tools without stars stay last, Panix stays first.
-    function starsOrderedToolNames(): string[] {
-      const byStars = (a: string, b: string) =>
-        (starCountOf(b) ?? -1) - (starCountOf(a) ?? -1) ||
-        toolNames.indexOf(a) - toolNames.indexOf(b);
-      return [
-        "Panix",
-        ...toolNames
-          .filter(
-            (toolName) =>
-              toolName !== "Panix" && starCountOf(toolName) !== null,
-          )
-          .sort(byStars),
-        ...toolNames.filter(
-          (toolName) => toolName !== "Panix" && starCountOf(toolName) === null,
-        ),
-      ];
-    }
-
-    function applyOrderMode() {
-      table.setColumnOrder(
-        orderMode === "stars" ? starsOrderedToolNames() : toolNames,
-      );
-      updateOrderSelect();
-      // Atoms may already hold this order, in which case no subscription
-      // fires: repaint directly.
-      render();
-      persistFilterState();
-    }
 
     orderSelect?.addEventListener("change", () => {
       const nextMode = orderSelect.value;
-      if (nextMode !== "age" && nextMode !== "stars") return;
-      orderMode = nextMode;
-      applyOrderMode();
+      if (nextMode === "age" || nextMode === "stars") applyOrderMode(nextMode);
     });
 
     // Row filter dropdowns (AND-composed across rows). The selects live
@@ -1903,62 +1414,51 @@ const CAP_NOTES: Record<string, string> = {
         if (rowFilterSelect.value)
           rowFilters[capabilityKey] = rowFilterSelect.value;
         else delete rowFilters[capabilityKey];
-        render();
-        persistFilterState();
+        renderAndPersist();
       }
     });
 
     // Click a capability row header to sort tools by that row's values.
     tableElement.tBodies[0].addEventListener("click", (event) => {
-      if ((event.target as HTMLElement).closest("select, a")) return;
-      const rowHead = (event.target as HTMLElement).closest<HTMLElement>(
-        "th.rowhead",
-      );
-      if (!rowHead) return;
-      const tableRow = rowHead.closest<HTMLElement>("tr[data-cap]");
+      const target = event.target as HTMLElement;
+      if (target.closest("select, a")) return;
+      const tableRow = target
+        .closest("th.rowhead")
+        ?.closest<HTMLElement>("tr[data-cap]");
       if (!tableRow) return;
       const capabilityKey = tableRow.dataset.cap!;
-      const rankedToolNames = toolNames
-        .filter((toolName) => toolName !== "Panix")
-        .map((toolName) => {
-          const cell = toolsByName.get(toolName)?.cells[capabilityKey];
+      const rankedTools = otherTools
+        .map((tool) => {
+          const cell = tool.cells[capabilityKey];
           return {
-            toolName,
-            rank: cellRank(cell),
-            text: cell
-              ? "items" in cell
-                ? (cell.items[0]?.text ?? "")
-                : cell.text
-              : "",
+            tool,
+            rank: cell?.rank ?? TONE_RANK.off,
+            text: cell?.texts[0] ?? "",
           };
         })
         .sort(
           (a, b) =>
             a.rank - b.rank ||
             a.text.localeCompare(b.text) ||
-            a.toolName.localeCompare(b.toolName),
-        )
-        .map((rankedTool) => rankedTool.toolName);
+            a.tool.name.localeCompare(b.tool.name),
+        );
       // The capability order is transient and not a URL mode: drop the
       // mode label so the select and shared links stay truthful.
+      orderedTools = [panix, ...rankedTools.map(({ tool }) => tool)];
       orderMode = "age";
       updateOrderSelect();
-      table.setColumnOrder(["Panix", ...rankedToolNames]);
+      renderAndPersist();
     });
 
     // Reflect loaded row filters in the dropdowns.
-    tableElement
-      .querySelectorAll<HTMLSelectElement>("[data-row-filter]")
-      .forEach((rowFilterSelect) => {
-        rowFilterSelect.value =
-          rowFilters[rowFilterSelect.dataset.rowFilter!] ?? "";
-      });
+    for (const select of rowFilterSelects)
+      select.value = rowFilters[select.dataset.rowFilter!] ?? "";
 
-    updateOrderSelect();
-    // A shared link may open in stars mode: the build-time star counts
-    // are available immediately, so the order applies at startup.
-    if (orderMode === "stars") applyOrderMode();
-    else render();
+    if (orderMode === "stars") applyOrderMode("stars");
+    else {
+      updateOrderSelect();
+      render();
+    }
   }
 </script>
 

@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,8 +66,7 @@ func TestCreatePrivateStagingDir_Argv(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newKexecMachine(t, tt.isRoot)
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
+			mach, exc, phaseLog := dryBootstrap(t, tt.isRoot)
 
 			stagingDir, err := newStagingDirPath(installerStagingPrefix)
 			require.NoError(t, err)
@@ -84,8 +82,7 @@ func TestCreatePrivateStagingDir_Argv(t *testing.T) {
 func TestRemoveStagingDir_Argv(t *testing.T) {
 	t.Parallel()
 
-	mach := newKexecMachine(t, true)
-	exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Bootstrap)
+	mach, exc, phaseLog := dryBootstrap(t, true)
 
 	const stagingDir = "/tmp/panix-installer-0123456789abcdef0123456789abcdef"
 

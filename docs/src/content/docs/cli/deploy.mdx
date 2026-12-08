@@ -5,9 +5,11 @@ sidebar:
   order: 2
 ---
 
-`panix deploy` runs the full workflow: inspect, bootstrap, build, transfer, secrets, and activate.
+`panix deploy` runs the [deployment phases](/concepts/phases/) for the selected targets. On an existing NixOS system with no bootstrap or secrets configured, the main steps are Inspect, Build, Transfer, and Activate.
 
-All flags can also be set via environment variables (shown in parentheses) or in the `flags` section of `panix.yml`, except per-invocation flags like `--config` (and the standalone commands' `-o`), which cannot be set in `panix.yml` (the universal `--help` and `--version` flags are excluded).
+`--config` (`-c`) or `PANIX_CONFIG` selects a project file (default: `panix.nix`). Save workflow options under `flags` in that file. Explicit CLI values override explicitly set `PANIX_*` environment variables, which override saved values. See [Saved Workflow Flags](/configuration/reference/#saved-workflow-flags).
+
+## Flags
 
 {/* DEPLOY_FLAGS_START */}
 ```sh
@@ -21,7 +23,7 @@ Flags:
   -h, --help                       Show context-sensitive help.
       --version                    Show version ($PANIX_VERSION)
 
-  -c, --config="panix.yml"         Config file ($PANIX_CONFIG)
+  -c, --config="panix.nix"         Config file ($PANIX_CONFIG)
       --validate.flakes            Validate flake URLs and configuration keys
                                    ($PANIX_VALIDATE_FLAKES)
       --validate.bootstrap-secrets
@@ -32,32 +34,35 @@ Flags:
                                    (output type and attribute name) and machine
                                    names are already registered as tags)
                                    ($PANIX_TAGS)
+      --timeout=2h                 Timeout per command (eg. '1h', '1m15s')
+                                   ($PANIX_TIMEOUT)
   -s, --skip-phases=SKIP-PHASES,...
                                    Declare phases to skip (not all phases can be
                                    skipped) ($PANIX_SKIP_PHASES)
-      --timeout=2h                 Timeout per command (eg. '1h', '1m15s')
-                                   ($PANIX_TIMEOUT)
       --activation-mode=ACTIVATION-MODE
-                                   Activation mode override. Bare value (e.g.
-                                   'test') applies to all types. Per-type:
-                                   'nixosConfigurations=test;homeConfigurations=switch'
-                                   ($PANIX_ACTIVATION_MODE)
-      --output-mode=OUTPUT-MODE    Output mode: tui, console, json
+                                   Activation mode override.
+                                   Use a single value (e.g. 'test') or
+                                   semicolon-separated TYPE=MODE pairs (e.g.
+                                   'nixosConfigurations=test'). Only presets
+                                   with supported modes pass it to the
+                                   activation command ($PANIX_ACTIVATION_MODE).
+      --local-machine-hostname=STRING
+                                   Hostname of the machine that is local
+                                   (won't use ssh to connect to it) (default:
+                                   your deployment machine hostname)
+                                   ($PANIX_LOCAL_MACHINE_HOSTNAME)
+      --output-mode=OUTPUT-MODE    Output mode: tui, console, json (default: tui
+                                   when stdout is a terminal, console otherwise)
                                    ($PANIX_OUTPUT_MODE)
       --require-all-success        Abort if any task fails, primarily for CI/CD
                                    ('retry' and 'restart' keybinds are disabled
                                    in this mode) ($PANIX_REQUIRE_ALL_SUCCESS)
       --exit-on-complete           Exit TUI on completion
                                    ($PANIX_EXIT_ON_COMPLETE)
-      --local-machine-hostname=STRING
-                                   Hostname of the machine that is local
-                                   (won't use ssh to connect to it) (default:
-                                   your deployment machine hostname)
-                                   ($PANIX_LOCAL_MACHINE_HOSTNAME)
-      --dry-run                    Show what would be done without executing
-                                   ($PANIX_DRY_RUN)
-      --dry-run-with-inspect       Show what would be done without
-                                   executing, but with real inspect query
+      --dry-run                    Preview deployment commands without running
+                                   them ($PANIX_DRY_RUN)
+      --dry-run-with-inspect       Run Inspect, which can write hardware
+                                   config, and preview the remaining phases
                                    ($PANIX_DRY_RUN_WITH_INSPECT)
       --out-links                  Create GC root outlinks for built
                                    installables (like 'nix build --out-link')
@@ -100,8 +105,8 @@ Flags:
                                    trimmed from the front in batches)
                                    ($PANIX_TUI_COMMAND_OUTPUT_MAX_LINES)
       --tui.theme="panix"          TUI color theme name ($PANIX_TUI_THEME)
-      --tui.themes-file=STRING     Path to the themes file (default:
-                                   ./panix-themes.yml) ($PANIX_TUI_THEMES_FILE)
+      --tui.themes-file=STRING     Path to the Nix themes file (default:
+                                   ./panix-themes.nix) ($PANIX_TUI_THEMES_FILE)
       --profile.cpu=STRING         Path for CPU profile output (enables CPU
                                    profiling) ($PANIX_PROFILE_CPU)
       --profile.mem=STRING         Path for memory profile output (enables
@@ -119,12 +124,12 @@ Flags:
                                    the worker pool (0 = unlimited)
                                    ($PANIX_RUNTIME_MAX_CONCURRENCY)
       --runtime.disconnect-timeout=5m
-                                   Timeout for waiting for a host to
-                                   disconnect during reboot (e.g. '5s', '10m')
+                                   Timeout for waiting for SSH to go offline
+                                   during reboot or in waitForOffline hooks
                                    ($PANIX_RUNTIME_DISCONNECT_TIMEOUT)
       --runtime.reconnect-timeout=10m
-                                   Timeout for waiting for a host to
-                                   reconnect after reboot (e.g. '10s', '20m')
+                                   Timeout for waiting for SSH to come online
+                                   after reboot or in waitForOnline hooks
                                    ($PANIX_RUNTIME_RECONNECT_TIMEOUT)
       --runtime.ssh-reachability-timeout=2s
                                    TCP dial timeout for SSH reachability probe
@@ -136,35 +141,34 @@ Flags:
 ```
 {/* DEPLOY_FLAGS_END */}
 
+## Skipping Phases
+
+`--skip-phases` removes named phases from the selected command's plan. Unknown names and an empty resulting plan are errors. Only Build can run without Inspect; Transfer and Activate both require Build. A valid phase name absent from the command's plan has no effect. To build without deploying, use [`panix build`](/cli/other-commands/#build).
+
 ## Runtime Tunables
 
-The `--runtime.*` flags configure operational timeouts and concurrency. They can be set via CLI flag, environment variable, or the `runtime:` block under `flags` in `panix.yml`.
-
-| Flag | Env var | Default | Description |
-|------|---------|---------|-------------|
-| `--runtime.max-concurrency` | `PANIX_RUNTIME_MAX_CONCURRENCY` | `0` | Max parallel workers in the worker pool (0 = unlimited) |
-| `--runtime.disconnect-timeout` | `PANIX_RUNTIME_DISCONNECT_TIMEOUT` | `5m` | Wait for host to disconnect during reboot |
-| `--runtime.reconnect-timeout` | `PANIX_RUNTIME_RECONNECT_TIMEOUT` | `10m` | Wait for host to reconnect after reboot |
-| `--runtime.ssh-reachability-timeout` | `PANIX_RUNTIME_SSH_REACHABILITY_TIMEOUT` | `2s` | TCP dial timeout for SSH reachability probe |
-| `--runtime.flake-validation-timeout` | `PANIX_RUNTIME_FLAKE_VALIDATION_TIMEOUT` | `60s` | Timeout for nix flake metadata/eval during validation |
+Use `--runtime.*`, the matching environment variables, or `flags.runtime` in `panix.nix` to set concurrency and timeouts for reboot, SSH reachability, and flake validation. The reboot timeouts also apply to the [`waitForOffline` and `waitForOnline` hooks](/guides/bootstrap/hooks/#wait-timeouts). The [flag reference](#flags) lists each option, its default, and its environment variable. Write durations in Nix as quoted strings, e.g. `"10m"`.
 
 ## Dry Run
 
-Preview what a deploy would do without executing it:
+Use plain `--dry-run` when you want to see the plan without contacting deployment targets:
 
 ```sh
-panix deploy --dry-run                # Config-only preview
-panix deploy --dry-run-with-inspect   # Preview with real Inspect queries
+panix deploy --dry-run
 ```
 
 | Flag | Description |
 |------|-------------|
-| `--dry-run` | Shows what Panix would do based on the configuration alone, without connecting to any machines. Useful for verifying configuration structure, tag filtering, and inheritance. |
-| `--dry-run-with-inspect` | Same as dry run, but executes the Inspect phase to query real machine states (reachability, OS, architecture, generations). The preview is more accurate because it knows which machines are NixOS and which need bootstrapping. |
+| `--dry-run` | Simulates all phase commands. It still evaluates the project, runs any enabled preflight checks, and can write logs if enabled. |
+| `--dry-run-with-inspect` | Runs Inspect against the actual machines, then simulates later phases. Inspect can write or replace a local hardware config and mark it for Git addition if configured. When plain dry run is also enabled, Inspect is simulated as well. |
+
+Plain `--dry-run` uses simulated target state. A NixOS preview can stop at Activate with a `requires kexec` error even for an installed host. That does not indicate the real host needs kexec. Use [`panix config eval`](/cli/other-commands/#config-eval) to check target selection and flake outputs, or [`panix build --dry-run`](/cli/other-commands/#build) to preview just the builds.
+
+`--activation-mode=test` and `--activation-mode=dry-activate` are not deploy previews. They affect eligible activation commands, not earlier phases or a first-time `nixos-install`. The `test` mode can change the running system.
 
 ## Related
 
 - [Build Modes](/configuration/build-modes/): local vs remote builds, remote builder selection
 - [Output Types](/configuration/output-types/): `--activation-mode` values and per-type activation overrides
-- [Tag Filtering](/configuration/tag-filtering/): `-t, --tags` filtering and tag inheritance
+- [Tag Filtering](/configuration/tag-filtering/): implicit selectors and custom machine tags
 - [Output Modes](/cli/output-modes/): `--output-mode`, file logging, and CI flags

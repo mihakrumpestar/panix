@@ -48,7 +48,6 @@ type item struct {
 	model          tuiviewport.Viewport
 	contentBuf     *buffer.LinesBuf
 	contentVersion uint64
-	lastWidth      int
 	lastHeight     int
 	shrinkSince    time.Time // last content update while holding a larger height
 	zoneID         zeroterm.ZoneID
@@ -155,16 +154,12 @@ func (v *Viewports) GetActiveInnerViewportContent() ([][]byte, bool) {
 		return nil, false
 	}
 
-	itm, ok := v.items.Get(v.activeXpath)
-	if !ok {
+	content := v.GetViewportContent(v.activeXpath)
+	if content == nil {
 		return nil, false
 	}
 
-	if itm.contentBuf == nil {
-		return nil, false
-	}
-
-	return itm.contentBuf.Lines(), true
+	return content.Lines(), true
 }
 
 func (v *Viewports) GetActiveInnerViewportXpath() xpath.Xpath {
@@ -242,30 +237,20 @@ func (v *Viewports) Update(msg zeroterm.Msg) zeroterm.Cmd {
 		// the timer fired a hair early, so the next post-render can rearm it.
 		v.shrinkTickAt = time.Time{}
 		v.releaseDueShrinks(v.now())
-		v.checkDirty()
-
-		return nil
 	case zeroterm.PostRenderMsg:
 		return v.scheduleShrinkTick()
-	}
-
-	click, ok := msg.(zeroterm.MouseClickMsg)
-	if ok {
-		clicked := v.clickTarget(click)
+	case zeroterm.MouseClickMsg:
+		clicked := v.clickTarget(msg)
 		if clicked.Depth() > 0 {
 			v.activeXpath = clicked
 		} else {
 			v.activeXpath = v.mainXpath
 		}
 
-		v.checkDirty()
-
-		return nil
-	}
-
-	itm := v.activeItem()
-	if itm != nil {
-		itm.model.Update(msg)
+	default:
+		if itm := v.activeItem(); itm != nil {
+			itm.model.Update(msg)
+		}
 	}
 
 	v.checkDirty()
@@ -300,15 +285,15 @@ func (v *Viewports) ConsumeDirty() bool {
 // Render methods
 
 func (v *Viewports) RenderViewportVersioned(xp xpath.Xpath, content *buffer.LinesBuf, version uint64, indent int) *buffer.LinesBuf {
-	return v.render(xp, content, indent, 0, true, true, false, version)
+	return v.render(xp, content, indent, 0, true, true, version)
 }
 
 func (v *Viewports) RenderLabelViewport(xp xpath.Xpath, content *buffer.LinesBuf, version uint64, indent int) *buffer.LinesBuf {
-	return v.render(xp, content, indent, 0, false, false, true, version)
+	return v.render(xp, content, indent, 0, false, false, version)
 }
 
 func (v *Viewports) RenderMainViewport(content *buffer.LinesBuf, version uint64, explicitHeight int) *buffer.LinesBuf {
-	return v.render(v.mainXpath, content, 0, explicitHeight, false, true, false, version)
+	return v.render(v.mainXpath, content, 0, explicitHeight, false, true, version)
 }
 
 func (v *Viewports) RenderFullscreenViewport(
@@ -317,7 +302,7 @@ func (v *Viewports) RenderFullscreenViewport(
 ) *buffer.LinesBuf {
 	height := max(1, v.dimensions.Height-footerHeaderHeight)
 
-	return v.render(xpath, content, 0, height, true, true, false, version)
+	return v.render(xpath, content, 0, height, true, true, version)
 }
 
 // Debug
@@ -438,11 +423,11 @@ func (v *Viewports) render(
 	xpath xpath.Xpath,
 	contentBuf *buffer.LinesBuf,
 	indent, explicitHeight int,
-	bordered, scrollbar, highlightActive bool,
+	bordered, scrollbar bool,
 	version uint64,
 ) *buffer.LinesBuf {
 	active := xpath == v.activeXpath
-	itm := v.getOrCreateItem(xpath, indent, explicitHeight, bordered, scrollbar)
+	itm := v.getOrCreateItem(xpath, explicitHeight, bordered, scrollbar)
 
 	activity := itm.contentVersion != version
 	contentChanged := activity || itm.contentBuf != contentBuf
@@ -452,30 +437,16 @@ func (v *Viewports) render(
 		itm.model.SetBorderStyle(v.borderColor(active))
 	}
 
-	width := v.viewWidth(indent, 0)
-	dimsChanged := width != itm.lastWidth || explicitHeight != itm.lastHeight
+	width := v.viewWidth(indent)
+	widthChanged := width != itm.model.Width()
 
-	if contentChanged || dimsChanged {
-		releaseAutoHold(itm, width, explicitHeight, xpath == v.mainXpath)
-
-		itm.lastWidth = width
-		itm.lastHeight = explicitHeight
-
-		err := itm.model.SyncBuf(itm.contentBuf, width, explicitHeight)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "viewport: %v\n", err)
-		}
-
-		v.trackShrink(itm, activity)
-
-		if xpath == v.mainXpath {
-			itm.contentBuf = nil
-		}
+	if contentChanged || widthChanged || explicitHeight != itm.lastHeight {
+		v.syncItem(itm, width, explicitHeight, widthChanged, activity)
 	}
 
 	rendered := itm.model.Render()
 
-	if highlightActive && active {
+	if !scrollbar && active {
 		v.highlightBuf.Reset()
 		v.selectionHighlightBackground.RenderIntoBuf(v.highlightBuf, rendered)
 		rendered = v.highlightBuf
@@ -487,18 +458,24 @@ func (v *Viewports) render(
 	return itm.zonedOutput
 }
 
-// releaseAutoHold drops an auto-height hold after a width change reflowed the
-// content, so the height adapts immediately instead of on the shrink tick. The
-// main viewport is auto-sized for the one-shot final render (and when the
-// terminal is shorter than the header and footer) and has no grace-release
-// cycle, so it must follow content immediately.
-func releaseAutoHold(itm *item, width, explicitHeight int, isMain bool) {
-	if explicitHeight > 0 {
-		return
+func (v *Viewports) syncItem(itm *item, width, height int, widthChanged, activity bool) {
+	// Reflow and the main viewport's one-shot auto render have no grace period.
+	isMain := itm.model.IsMain()
+	if height <= 0 && (widthChanged || isMain) {
+		itm.releaseHeight()
 	}
 
-	if isMain || width != itm.lastWidth {
-		itm.releaseHeight()
+	itm.lastHeight = height
+
+	err := itm.model.SyncBuf(itm.contentBuf, width, height)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "viewport: %v\n", err)
+	}
+
+	v.trackShrink(itm, activity)
+
+	if isMain {
+		itm.contentBuf = nil
 	}
 }
 
@@ -521,11 +498,7 @@ func (v *Viewports) trackShrink(itm *item, active bool) {
 	}
 }
 
-func (v *Viewports) viewWidth(indent, explicitWidth int) int {
-	if explicitWidth > 0 {
-		return explicitWidth
-	}
-
+func (v *Viewports) viewWidth(indent int) int {
 	width := v.dimensions.Width - indent
 	if indent > 0 {
 		width -= tuiviewport.ScrollbarColWidth()
@@ -545,49 +518,33 @@ func (v *Viewports) resolveContent(itm *item, version uint64, contentBuf *buffer
 
 func (v *Viewports) getOrCreateItem(
 	xpath xpath.Xpath,
-	indent, explicitHeight int,
+	explicitHeight int,
 	bordered, scrollbar bool,
 ) *item {
 	itm, exists := v.items.Get(xpath)
+	if exists && itm.model.IsBordered() == bordered && itm.model.HasScrollbar() == scrollbar {
+		return itm
+	}
+
+	var (
+		savedContent *buffer.LinesBuf
+		savedVersion uint64
+	)
+
 	if exists {
-		hasBorder := itm.model.IsBordered()
-		hasScrollbar := itm.model.HasScrollbar()
-
-		if hasBorder != bordered || hasScrollbar != scrollbar {
-			savedContent := itm.contentBuf
-			savedVersion := itm.contentVersion
-			itm.contentBuf = nil
-			itm.release()
-			v.items.Del(xpath)
-
-			itm = &item{
-				model:          tuiviewport.New(v.buildViewportOpts(xpath, indent, explicitHeight, 0, bordered, scrollbar)...),
-				contentBuf:     savedContent,
-				contentVersion: savedVersion,
-				zoneID:         zeroterm.NewZoneID(),
-				zonedOutput:    buffer.NewLinesBuf(),
-			}
-
-			if xpath != v.mainXpath {
-				itm.model.GotoBottom()
-			}
-
-			v.items.Set(xpath, itm)
-
-			return itm
-		} else {
-			return itm
-		}
+		// Transfer the content buffer to the replacement without releasing it.
+		savedContent, savedVersion = itm.contentBuf, itm.contentVersion
+		itm.contentBuf = nil
+		itm.release()
+		v.items.Del(xpath)
 	}
 
 	itm = &item{
-		model:       tuiviewport.New(v.buildViewportOpts(xpath, indent, explicitHeight, 0, bordered, scrollbar)...),
-		zoneID:      zeroterm.NewZoneID(),
-		zonedOutput: buffer.NewLinesBuf(),
-	}
-
-	if xpath != v.mainXpath {
-		itm.model.GotoBottom()
+		model:          tuiviewport.New(v.buildViewportOpts(xpath, explicitHeight, bordered, scrollbar)...),
+		contentBuf:     savedContent,
+		contentVersion: savedVersion,
+		zoneID:         zeroterm.NewZoneID(),
+		zonedOutput:    buffer.NewLinesBuf(),
 	}
 
 	v.items.Set(xpath, itm)
@@ -597,11 +554,10 @@ func (v *Viewports) getOrCreateItem(
 
 func (v *Viewports) buildViewportOpts(
 	xpath xpath.Xpath,
-	indent, explicitHeight, explicitWidth int,
+	explicitHeight int,
 	bordered, scrollbar bool,
 ) []tuiviewport.Option {
 	opts := []tuiviewport.Option{
-		tuiviewport.WithWidth(v.viewWidth(indent, explicitWidth)),
 		tuiviewport.WithHeight(max(1, explicitHeight)),
 		tuiviewport.WithBorderGlyphs(v.borderGlyphs),
 	}
@@ -615,11 +571,8 @@ func (v *Viewports) buildViewportOpts(
 		opts = append(opts, tuiviewport.WithBorder(v.borderColor(false)))
 	}
 
-	if bordered && scrollbar {
-		maxH := v.commandOutputMaxHeight
-		if maxH > 0 {
-			opts = append(opts, tuiviewport.WithMaxHeight(maxH))
-		}
+	if bordered && scrollbar && v.commandOutputMaxHeight > 0 {
+		opts = append(opts, tuiviewport.WithMaxHeight(v.commandOutputMaxHeight))
 	}
 
 	if xpath == v.mainXpath {
@@ -643,20 +596,13 @@ func (v *Viewports) activeItem() *item {
 		xp = v.mainXpath
 	}
 
-	it, ok := v.items.Get(xp)
-	if ok {
-		return it
-	}
+	itm, _ := v.items.Get(xp)
 
-	return nil
+	return itm
 }
 
 func (v *Viewports) clickTarget(click zeroterm.MouseClickMsg) xpath.Xpath {
-	if click.Lines == nil || click.Y < 0 || click.Y >= click.Lines.Len() {
-		return xpath.Xpath{}
-	}
-
-	clickedID, ok := zeroterm.ZoneIDAtCol(click.Lines.Line(click.Y), click.X)
+	clickedID, ok := click.ZoneID()
 	if !ok {
 		return xpath.Xpath{}
 	}

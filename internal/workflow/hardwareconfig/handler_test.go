@@ -35,7 +35,7 @@ func newPhaseLeaf(t *testing.T, hardwarePath string, bootstrapsNixOS bool, meta 
 	}
 
 	client := &ssh.SSHClient{Hostname: "local-test"}
-	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
+	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}, ""))
 
 	mach.SSH = *client
 	mach.MetaInspect.Update(func(mi *machine.MetaInspect) { mi.IsRoot = true })
@@ -255,7 +255,7 @@ func TestPrepare(t *testing.T) {
 
 			fake := testutil.NewFaker()
 			conf := &config.Config{
-				Flags: flags.Flags{WorkflowFlags: flags.WorkflowFlags{
+				Flags: flags.Flags{WorkflowOptions: flags.WorkflowOptions{
 					EvalFlags: flags.EvalFlags{SkipPhases: tt.skipPhases},
 				}},
 				Fleet: fake.Fleet(fake.Flake(inst)),

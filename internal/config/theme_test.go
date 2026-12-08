@@ -1,7 +1,9 @@
 package config
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -15,10 +17,11 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
 )
 
-// isolateThemesFile points the theme lookup (working directory and
-// os.UserConfigDir) at fresh temp dirs and optionally installs a user themes
-// file, returning its path ("" when none was created). Not parallel-safe.
-func isolateThemesFile(t *testing.T, content string, unreadable bool) string {
+const legacyThemesFileName = "panix-themes.yml"
+
+// isolateThemeLookup points the invocation and user config directories at fresh
+// locations. It returns the invocation dir and creates its global panix dir.
+func isolateThemeLookup(t *testing.T) (string, string) {
 	t.Helper()
 
 	workDir := t.TempDir()
@@ -26,364 +29,299 @@ func isolateThemesFile(t *testing.T, content string, unreadable bool) string {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir()) // os.UserConfigDir falls back to HOME on darwin
 
-	if content == "" && !unreadable {
-		return ""
-	}
+	configDir, err := os.UserConfigDir()
+	require.NoError(t, err)
 
-	path := filepath.Join(workDir, theme.ThemesFileName)
+	globalDir := filepath.Join(configDir, "panix")
+	require.NoError(t, os.MkdirAll(globalDir, 0o750))
 
-	mode := os.FileMode(0o600)
-	if unreadable {
-		mode = 0
-	}
+	return workDir, globalDir
+}
 
-	require.NoError(t, os.WriteFile(path, []byte(content), mode))
+func writeThemeFixture(t *testing.T, dir, name, content string) string {
+	t.Helper()
+
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 
 	return path
 }
 
-// TestResolveTheme is the resolution table for resolveTheme: theme problems
-// (unreadable or invalid themes files, invalid values, unknown names) are hard
-// config errors that fail at eval. Not parallel: it drives the lookup through the
-// working directory and os.UserConfigDir.
-//
-//nolint:funlen,paralleltest // t.Chdir/t.Setenv are not parallel-safe
-func TestResolveTheme(t *testing.T) {
-	tests := []struct {
-		name           string
-		requested      string
-		themesFile     string
-		unreadable     bool
-		wantName       string
-		wantUserSource bool
-		wantDefault    bool
-		wantErrSubstrs []string
-		wantFileErr    bool
-	}{
-		{
-			name:           "empty name is an error",
-			wantErrSubstrs: []string{"theme name must not be empty"},
-		},
-		{
-			name:      "valid built-in name resolves",
-			requested: "rose-pine",
-			wantName:  "rose-pine",
-		},
-		{
-			name:           "valid partial theme passes",
-			requested:      "custom",
-			themesFile:     "themes:\n  custom:\n    chars:\n      phase_arrow: \"=>\"\n",
-			wantName:       "custom",
-			wantUserSource: true,
-		},
-		{
-			name:           "user theme becomes active",
-			requested:      "custom",
-			themesFile:     "themes:\n  custom:\n    status:\n      ok:\n        fg: \"#31748f\"\n",
-			wantName:       "custom",
-			wantUserSource: true,
-		},
-		{
-			name:           "user theme shadows built-in without error",
-			requested:      "panix",
-			themesFile:     "themes:\n  panix:\n    status:\n      ok:\n        fg: \"#31748f\"\n",
-			wantName:       "panix",
-			wantUserSource: true,
-		},
-		{
-			name:           "unknown name fails naming the theme and the available names",
-			requested:      "does-not-exist",
-			wantErrSubstrs: []string{`unknown theme "does-not-exist"`, "rose-pine", "panix"},
-		},
-		{
-			name:           "unknown name error lists user themes too",
-			requested:      "does-not-exist",
-			themesFile:     "themes:\n  custom: {}\n",
-			wantErrSubstrs: []string{`unknown theme "does-not-exist"`, "custom"},
-		},
-		{
-			name:           "invalid YAML in themes file fails",
-			themesFile:     "themes: [broken\n",
-			wantErrSubstrs: []string{"themes file"},
-			wantFileErr:    true,
-		},
-		{
-			name:           "unreadable themes file fails",
-			unreadable:     true,
-			wantErrSubstrs: []string{"themes file"},
-			wantFileErr:    true,
-		},
-		{
-			name:           "unknown YAML key fails like the config file does",
-			themesFile:     "themes:\n  custom:\n    nope: 1\n",
-			wantErrSubstrs: []string{"themes file", "nope"},
-			wantFileErr:    true,
-		},
-		{
-			name:           "bad color fails",
-			themesFile:     "themes:\n  custom:\n    status:\n      ok:\n        fg: \"#zzzzzz\"\n",
-			wantErrSubstrs: []string{`theme "custom"`, "status.ok.fg", `"#zzzzzz"`},
-			wantFileErr:    true,
-		},
-		{
-			name:           "bad gradient pair side fails",
-			themesFile:     "themes:\n  custom:\n    phase_status:\n      running: [\"#zzzzzz\", \"#007da7\"]\n",
-			wantErrSubstrs: []string{`theme "custom"`, "phase_status.running[0]", `"#zzzzzz"`},
-			wantFileErr:    true,
-		},
-		{
-			name:           "bad duration fails",
-			themesFile:     "themes:\n  custom:\n    spinner:\n      interval: banana\n",
-			wantErrSubstrs: []string{"banana"},
-			wantFileErr:    true,
-		},
-		{
-			name:           "unknown border preset fails",
-			themesFile:     "themes:\n  custom:\n    border:\n      table: squiggly\n",
-			wantErrSubstrs: []string{`theme "custom"`, "border.table", "squiggly"},
-			wantFileErr:    true,
-		},
-		{
-			name:           "empty spinner frame fails",
-			themesFile:     "themes:\n  custom:\n    spinner:\n      frames: [\"|\", \"\"]\n",
-			wantErrSubstrs: []string{`theme "custom"`, "spinner.frames[1]", "must not be empty"},
-			wantFileErr:    true,
-		},
-		{
-			name:           "mixed-width spinner frames fail",
-			themesFile:     "themes:\n  custom:\n    spinner:\n      frames: [\"--\", \"|\"]\n",
-			wantErrSubstrs: []string{`theme "custom"`, "spinner.frames[1]", "width"},
-			wantFileErr:    true,
-		},
+func requireNix(t *testing.T) {
+	t.Helper()
+
+	_, err := exec.LookPath("nix")
+	if err != nil {
+		t.Skip("requires nix on PATH")
 	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.unreadable && os.Geteuid() == 0 {
-				t.Skip("root can read mode-000 files")
-			}
+// themeConfigArgs references the themes file by its configured path. The
+// deployment config is always outside the invocation and themes directories.
+func themeConfigArgs(t *testing.T, themesPath string) flags.Args {
+	t.Helper()
 
-			themesPath := isolateThemesFile(t, tt.themesFile, tt.unreadable)
+	content := fmt.Sprintf(`{
+  fleet.test.nixosConfigurations.test.machines.test.ssh.hostname = "127.0.0.1";
+  flags.tui = { theme = "custom"; themes_file = %q; };
+}`, themesPath)
+	path := writeThemeFixture(t, t.TempDir(), "panix.nix", content)
 
-			conf := &Config{}
-			conf.Flags.Tui.Theme = tt.requested
+	return flags.Args{Config: path}
+}
 
-			err := conf.resolveTheme()
+//nolint:paralleltest // isolateThemeLookup uses t.Chdir/t.Setenv.
+func TestLoadConfigUsesConfiguredThemesFile(t *testing.T) {
+	requireNix(t)
+	workDir, _ := isolateThemeLookup(t)
 
-			assertion := assert.New(t)
+	const themesFile = "custom-themes.nix"
 
-			if len(tt.wantErrSubstrs) > 0 {
-				require.Error(t, err)
+	writeThemeFixture(t, workDir, theme.ThemesFileName, "{ malformed implicit Nix ignored")
+	writeThemeFixture(t, workDir, "theme-base.nix", `{ status.ok.fg = "#31748f"; }`)
+	writeThemeFixture(t, workDir, themesFile, `
+{ lib }: {
+  themes.custom = lib.recursiveUpdate (import ./theme-base.nix) {
+    phase_status = {
+      pill = {
+        bold = false;
+        pad_x = 0;
+      };
+      running = [ "#c4a7e7" "#9ccfd8" ];
+    };
+    spinner.interval = "120ms";
+  };
+}
+`)
 
-				for _, substr := range tt.wantErrSubstrs {
-					assertion.Contains(err.Error(), substr)
-				}
+	conf, err := LoadConfig(themeConfigArgs(t, themesFile), false)
+	require.NoError(t, err)
 
-				if tt.wantFileErr {
-					assertion.Contains(err.Error(), strconv.Quote(themesPath), "the error must name the themes file path")
-				}
+	assert.Equal(t, "custom", conf.Theme.Name)
+	require.NotNil(t, conf.Theme.Registry)
+	assert.Equal(t, themesFile, conf.Theme.Registry.Source("custom"))
 
-				_, ok := conf.ResolveTheme()
-				assertion.False(ok, "a failed resolution must not fill the runtime state")
+	resolved, ok := conf.ResolveTheme()
+	require.True(t, ok)
+	assert.Equal(t, style.Color("#31748f"), resolved.Status.OK.Style.GetForeground())
+	assert.Equal(t, new(false), resolved.PhaseStatus.Pill.Bold)
+	assert.Equal(t, new(0), resolved.PhaseStatus.Pill.PadX)
+	assert.Equal(t, theme.ThemePair{"#c4a7e7", "#9ccfd8"}, resolved.PhaseStatus.Running)
+	assert.Equal(t, 120*time.Millisecond, resolved.Spinner.Interval.Duration())
+}
 
-				return
-			}
+//nolint:paralleltest // isolateThemeLookup uses t.Chdir/t.Setenv.
+func TestLoadConfigMergesGlobalAndLocalThemes(t *testing.T) {
+	requireNix(t)
 
+	for _, explicit := range []string{"", "custom.nix"} {
+		localName := theme.ThemesFileName
+		if explicit != "" {
+			localName = explicit
+		}
+
+		t.Run(localName, func(t *testing.T) {
+			workDir, globalDir := isolateThemeLookup(t)
+			// Nix wins when both formats exist. Explicit Nix also disables
+			// migration errors from the otherwise active implicit local slot.
+			writeThemeFixture(t, workDir, legacyThemesFileName, "not read")
+			writeThemeFixture(t, globalDir, legacyThemesFileName, "not read")
+			globalPath := writeThemeFixture(t, globalDir, theme.ThemesFileName, `
+{
+  themes.global-only = {};
+  themes.custom = {
+    status.ok = { fg = "#98c379"; bold = true; pad_x = 4; };
+    status.warning.fg = "#c4a7e7";
+    chars.phase_arrow = "=>";
+    spinner.interval = 130000000;
+  };
+}
+`)
+			localPath := writeThemeFixture(t, workDir, localName, `
+{ themes.custom.status.ok = { fg = "#31748f"; bold = false; pad_x = 0; }; }
+`)
+
+			conf, err := LoadConfig(themeConfigArgs(t, explicit), false)
 			require.NoError(t, err)
-			assertion.Equal(tt.wantName, conf.Theme.Name, "resolved theme name")
-			assertion.NotNil(conf.Theme.Registry, "theme registry must be exposed")
-
-			wantSource := theme.SourceBuiltin
-			if tt.wantUserSource {
-				wantSource = themesPath
-			}
-
-			assertion.Equal(wantSource, conf.Theme.Registry.Source(tt.wantName), "theme provenance")
 
 			resolved, ok := conf.ResolveTheme()
 			require.True(t, ok)
+			assert.Equal(t, style.Color("#31748f"), resolved.Status.OK.Style.GetForeground())
+			assert.Equal(t, new(false), resolved.Status.OK.Bold)
+			assert.Equal(t, new(0), resolved.Status.OK.PadX)
+			assert.Equal(t, style.Color("#c4a7e7"), resolved.Status.Warning.Style.GetForeground())
+			assert.Equal(t, []byte("=>"), resolved.Chars.PhaseArrowBytes)
+			assert.Equal(t, 130*time.Millisecond, resolved.Spinner.Interval.Duration())
+			assert.Equal(t, globalPath, conf.Theme.Registry.Source("global-only"))
 
-			if tt.wantDefault {
-				assertion.Equal(theme.DefaultTheme(), resolved,
-					"default inputs must reproduce the default scheme")
-			} else {
-				assertion.NotEqual(theme.DefaultTheme(), resolved,
-					"requested theme must be active")
+			wantSource := localPath
+			if explicit != "" {
+				wantSource = explicit
 			}
 
-			expected, ok := conf.Theme.Registry.Build(tt.wantName)
-			require.True(t, ok)
-			assertion.Equal(expected, resolved, "config wiring must delegate to the registry unchanged")
+			assert.Equal(t, wantSource, conf.Theme.Registry.Source("custom"))
 		})
 	}
 }
 
-// TestThemeResolutionIsUnified pins the DRY contract: applyConfigDefaults
-// (initial load) and PostUnmarshalInit (snapshot rehydration) must produce the
-// same scheme and name for the same merged flags. Not parallel:
-// applyConfigDefaults initializes the global logger.
-//
-//nolint:paralleltest // applyConfigDefaults initializes the global logger and isolateThemesFile is not parallel-safe
-func TestThemeResolutionIsUnified(t *testing.T) {
+//nolint:paralleltest // isolateThemeLookup uses t.Chdir/t.Setenv.
+func TestLoadConfigRejectsInvalidGlobalThemeEvenIfOverridden(t *testing.T) {
+	requireNix(t)
+	workDir, globalDir := isolateThemeLookup(t)
+	globalPath := writeThemeFixture(t, globalDir, theme.ThemesFileName, `{ themes.custom.status.ok.fg = "#zzzzzz"; }`)
+	localPath := writeThemeFixture(t, workDir, theme.ThemesFileName, `{ themes.custom.status.ok.fg = "#31748f"; }`)
+
+	_, err := LoadConfig(themeConfigArgs(t, ""), false)
+	require.ErrorContains(t, err, strconv.Quote(globalPath))
+	require.ErrorContains(t, err, `theme "custom"`)
+	require.ErrorContains(t, err, "status.ok.fg")
+	assert.NotContains(t, err.Error(), strconv.Quote(localPath))
+}
+
+//nolint:paralleltest // isolateThemeLookup uses t.Chdir/t.Setenv.
+func TestLoadConfigRejectsInvalidNixThemes(t *testing.T) {
+	requireNix(t)
+	workDir, _ := isolateThemeLookup(t)
+	args := themeConfigArgs(t, "")
+
 	tests := []struct {
-		name        string
-		configTheme string
-		cliTheme    string
-		wantName    string
+		name string
+		nix  string
+		want string
 	}{
-		{"explicit cli theme beats config theme", "rose-pine-dawn", "rose-pine", "rose-pine"},
-		{"explicit cli theme fills empty config", "", "rose-pine", "rose-pine"},
+		{"Nix syntax error", "{ themes = [", "syntax error"},
+		{"missing themes", "{}", "no themes"},
+		{"unexpected top-level key", `{
+  themes = {};
+  typo = true;
+}`, `unknown field "typo"`},
+		{"themes must be an attrset", "{ themes = []; }", "cannot unmarshal array"},
+		{"theme must be an attrset", "{ themes.custom = 123; }", "cannot unmarshal number"},
+		{"null is not a theme", "{ themes.custom = null; }", `theme "custom": expected a theme attrset, not null`},
+		{"unknown field", "{ themes.custom.status.ok.typo = true; }", `unknown field "typo"`},
+		{"quoted bool", `{ themes.custom.status.ok.bold = "false"; }`, "cannot unmarshal string"},
+		{"empty pair", "{ themes.custom.phase_status.running = []; }", "exactly two color strings"},
+		{"short pair", `{ themes.custom.phase_status.running = [ "#c4a7e7" ]; }`, "exactly two color strings"},
+		{"long pair", `{ themes.custom.phase_status.running = [ "#c4a7e7" "#9ccfd8" "#121212" ]; }`, "exactly two color strings"},
+		{"invalid duration", `{ themes.custom.spinner.interval = "banana"; }`, `invalid duration "banana"`},
+		{"fractional duration", "{ themes.custom.spinner.interval = 10000000.5; }", "integer of nanoseconds"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			isolateThemesFile(t, "", false)
+			path := writeThemeFixture(t, workDir, theme.ThemesFileName, tt.nix)
 
-			conf := &Config{}
-			conf.Flags.Tui.Theme = tt.configTheme
-
-			parsed := flags.Flags{}
-			parsed.Tui.Theme = tt.cliTheme
-			parsed.Output = flags.OutputModeTui // keep logging side effects minimal
-
-			explicit := map[string]bool{}
-			if tt.cliTheme != "" {
-				explicit["tui.theme"] = true
-			}
-
-			require.NoError(t, applyConfigDefaults(conf, parsed, explicit))
-			assert.Equal(t, tt.wantName, conf.Theme.Name)
-
-			reh := &Config{Flags: conf.Flags}
-			require.NoError(t, reh.PostUnmarshalInit())
-
-			confTheme, ok := conf.ResolveTheme()
-			require.True(t, ok)
-
-			rehTheme, ok := reh.ResolveTheme()
-			require.True(t, ok)
-
-			assertion := assert.New(t)
-			assertion.Equal(confTheme, rehTheme, "both entry points must derive the same scheme")
-			assertion.Equal(conf.Theme.Name, reh.Theme.Name, "both entry points must resolve the same name")
+			_, err := LoadConfig(args, false)
+			require.ErrorContains(t, err, strconv.Quote(path))
+			require.ErrorContains(t, err, tt.want)
 		})
 	}
 }
 
-// TestThemeResolutionErrorsAreUnified proves both entry points fail with the same
-// error for the same broken themes file: theme problems are hard config errors
-// everywhere. Not parallel: t.Chdir/t.Setenv are not parallel-safe.
-//
-//nolint:paralleltest // t.Chdir/t.Setenv are not parallel-safe
-func TestThemeResolutionErrorsAreUnified(t *testing.T) {
-	isolateThemesFile(t, "themes:\n  custom:\n    status:\n      ok:\n        fg: \"#zzzzzz\"\n", false)
+//nolint:paralleltest // isolateThemeLookup uses t.Chdir/t.Setenv.
+func TestLoadConfigThemesConfineImportsToResolvedFileDirectory(t *testing.T) {
+	requireNix(t)
+	workDir, globalDir := isolateThemeLookup(t)
+	targetDir := t.TempDir()
+	targetPath := writeThemeFixture(t, targetDir, "colors.nix", `{ themes.custom.status.ok.fg = import ./accent.nix; }`)
+	writeThemeFixture(t, targetDir, "accent.nix", `"#31748f"`)
 
-	conf := &Config{}
-	conf.Flags.Tui.Theme = "custom"
+	localPath := filepath.Join(workDir, theme.ThemesFileName)
+	require.NoError(t, os.Symlink(targetPath, localPath))
 
-	parsed := flags.Flags{}
-	parsed.Output = flags.OutputModeTui
-
-	loadErr := applyConfigDefaults(conf, parsed, map[string]bool{})
-	require.Error(t, loadErr, "initial load must fail at eval")
-	assert.Contains(t, loadErr.Error(), "status.ok.fg")
-
-	reh := &Config{Flags: conf.Flags}
-	rehydrateErr := reh.PostUnmarshalInit()
-	require.Error(t, rehydrateErr, "snapshot rehydration must fail at eval")
-	assert.Equal(t, loadErr.Error(), rehydrateErr.Error(), "both entry points must report the same error")
-}
-
-// TestResolveThemeMergesGlobalAndLocal proves the layered themes file behavior
-// through the config wiring: both files load and merge, local wins field by field,
-// unset local fields inherit from global and merged provenance is the local file.
-// Not parallel: t.Chdir/t.Setenv are not parallel-safe.
-//
-//nolint:paralleltest // t.Chdir/t.Setenv are not parallel-safe
-func TestResolveThemeMergesGlobalAndLocal(t *testing.T) {
-	localPath := isolateThemesFile(t, `
-themes:
-  custom:
-    status:
-      ok:
-        fg: "#31748f"
-`, false)
-
-	configDir, err := os.UserConfigDir()
+	args := themeConfigArgs(t, "")
+	conf, err := LoadConfig(args, false)
 	require.NoError(t, err)
 
-	globalPath := filepath.Join(configDir, "panix", theme.ThemesFileName)
-	require.NoError(t, os.MkdirAll(filepath.Dir(globalPath), 0o750))
-	require.NoError(t, os.WriteFile(globalPath, []byte(`
-themes:
-  custom:
-    status:
-      warning:
-        fg: "#c4a7e7"
-    chars:
-      phase_arrow: "=>"
-`), 0o600))
-
-	conf := &Config{}
-	conf.Flags.Tui.Theme = "custom"
-
-	require.NoError(t, conf.resolveTheme())
-
-	assert.Equal(t, "custom", conf.Theme.Name)
-
-	theme, ok := conf.ResolveTheme()
+	resolved, ok := conf.ResolveTheme()
 	require.True(t, ok)
+	assert.Equal(t, style.Color("#31748f"), resolved.Status.OK.Style.GetForeground())
+	assert.Equal(t, localPath, conf.Theme.Registry.Source("custom"))
 
-	assert.Equal(t, style.Color("#31748f"), theme.Status.OK.Style.GetForeground(), "local-set field must win")
-	assert.Equal(t, style.Color("#c4a7e7"), theme.Status.Warning.Style.GetForeground(), "local-unset field must inherit from the global theme")
-	assert.Equal(t, "=>", theme.Chars.PhaseArrow, "local-unset field must inherit from the global theme")
-	assert.Equal(t, localPath, conf.Theme.Registry.Source("custom"), "merged theme provenance is the highest precedence contributor")
+	writeThemeFixture(t, globalDir, theme.ThemesFileName, "{ themes.global-only = {}; }")
+
+	// Even after evaluating a project and a global themes file, the local
+	// themes evaluation must not inherit either root or the symlink location.
+	for _, forbiddenDir := range []string{workDir, filepath.Dir(args.Config), globalDir} {
+		accentPath := writeThemeFixture(t, forbiddenDir, "accent.nix", `"#c4a7e7"`)
+		expr := fmt.Sprintf(`{ themes.custom.status.ok.fg = import (/. + %q); }`, accentPath)
+		writeThemeFixture(t, targetDir, "colors.nix", expr)
+
+		_, err = LoadConfig(args, false)
+		require.ErrorContains(t, err, strconv.Quote(localPath))
+		require.ErrorContains(t, err, "forbidden in restricted mode", "read from %s", forbiddenDir)
+	}
 }
 
-// TestResolveThemeBrokenGlobalEvenWhenOverriddenFails proves garbage anywhere is
-// an error even when the local file overrides the field: every parsed theme is
-// validated before the merge. Not parallel: t.Chdir/t.Setenv are not parallel-safe.
-//
-//nolint:paralleltest // t.Chdir/t.Setenv are not parallel-safe
-func TestResolveThemeBrokenGlobalEvenWhenOverriddenFails(t *testing.T) {
-	localPath := isolateThemesFile(t, `
-themes:
-  custom:
-    status:
-      ok:
-        fg: "#31748f"
-`, false)
+//nolint:paralleltest // isolateThemeLookup uses t.Chdir/t.Setenv.
+func TestLoadConfigRejectsLegacyThemes(t *testing.T) {
+	requireNix(t)
 
-	configDir, err := os.UserConfigDir()
-	require.NoError(t, err)
+	for _, slot := range []string{"implicit local", "implicit global", "implicit yaml", "explicit yaml", "explicit yml"} {
+		t.Run(slot, func(t *testing.T) {
+			workDir, globalDir := isolateThemeLookup(t)
 
-	globalPath := filepath.Join(configDir, "panix", theme.ThemesFileName)
-	require.NoError(t, os.MkdirAll(filepath.Dir(globalPath), 0o750))
-	require.NoError(t, os.WriteFile(globalPath, []byte(`
-themes:
-  custom:
-    status:
-      ok:
-        fg: "#zzzzzz"
-`), 0o600))
+			var explicit, path string
+
+			switch slot {
+			case "implicit local":
+				path = writeThemeFixture(t, workDir, legacyThemesFileName, "themes: {}")
+			case "implicit global":
+				path = writeThemeFixture(t, globalDir, legacyThemesFileName, "themes: {}")
+				explicit = writeThemeFixture(t, workDir, "custom.nix", "{ themes.custom = {}; }")
+			case "implicit yaml":
+				path = writeThemeFixture(t, workDir, "panix-themes.yaml", "themes: {}")
+			case "explicit yaml":
+				explicit = "custom.yaml"
+				path = explicit
+			case "explicit yml":
+				explicit = writeThemeFixture(t, workDir, "custom.yml", "themes: {}")
+				path = explicit
+			}
+
+			_, err := LoadConfig(themeConfigArgs(t, explicit), false)
+			require.ErrorContains(t, err, strconv.Quote(path))
+			require.ErrorContains(t, err, "use a Nix themes file such as "+theme.ThemesFileName)
+			require.ErrorContains(t, err, "see the Panix release notes")
+		})
+	}
+}
+
+//nolint:paralleltest // isolateThemeLookup uses t.Chdir/t.Setenv.
+func TestLoadConfigFailsForMissingConfiguredThemesFile(t *testing.T) {
+	requireNix(t)
+	workDir, _ := isolateThemeLookup(t)
+	writeThemeFixture(t, workDir, theme.ThemesFileName, "{ themes.custom = {}; }")
+	missingPath := filepath.Join(workDir, "missing-themes.nix")
+
+	_, err := LoadConfig(themeConfigArgs(t, missingPath), false)
+	require.ErrorContains(t, err, "failed to load user themes")
+	require.ErrorContains(t, err, strconv.Quote(missingPath))
+}
+
+//nolint:paralleltest // isolateThemeLookup uses t.Chdir/t.Setenv.
+func TestResolveThemeRejectsInvalidName(t *testing.T) {
+	isolateThemeLookup(t)
 
 	conf := &Config{}
-	conf.Flags.Tui.Theme = "custom"
+	require.ErrorContains(t, conf.resolveTheme(), "theme name must not be empty")
 
-	resolveErr := conf.resolveTheme()
-	require.Error(t, resolveErr, "a broken theme in the global file must fail even when the local file overrides the field")
-	assert.Contains(t, resolveErr.Error(), strconv.Quote(globalPath))
-	assert.Contains(t, resolveErr.Error(), "status.ok.fg")
-	assert.NotContains(t, resolveErr.Error(), strconv.Quote(localPath))
+	conf.Flags.Tui.Theme = "does-not-exist"
+	err := conf.resolveTheme()
+	require.ErrorContains(t, err, `unknown theme "does-not-exist"`)
+	require.ErrorContains(t, err, "rose-pine")
+	require.ErrorContains(t, err, "panix")
+
+	_, ok := conf.ResolveTheme()
+	assert.False(t, ok)
 }
 
-// TestConfigHoldsOnlyRegistryAndName pins the Config shape: only the theme
-// registry and the chosen name are stored, and ResolveTheme derives the resolved
-// theme from them on use. Not parallel: isolateThemesFile is not parallel-safe.
+// TestConfigHoldsOnlyRegistryAndName pins that ResolveTheme derives the
+// resolved theme on use, so it is never cached under the old name.
 //
-//nolint:paralleltest // isolateThemesFile uses t.Chdir/t.Setenv
+//nolint:paralleltest // isolateThemeLookup uses t.Chdir/t.Setenv.
 func TestConfigHoldsOnlyRegistryAndName(t *testing.T) {
-	isolateThemesFile(t, "", false)
+	isolateThemeLookup(t)
 
 	conf := &Config{}
 	conf.Flags.Tui.Theme = "rose-pine"
@@ -391,6 +329,7 @@ func TestConfigHoldsOnlyRegistryAndName(t *testing.T) {
 
 	assert.Equal(t, "rose-pine", conf.Theme.Name)
 	require.NotNil(t, conf.Theme.Registry)
+	assert.Equal(t, theme.SourceBuiltin, conf.Theme.Registry.Source("rose-pine"))
 
 	expected, ok := conf.Theme.Registry.Build(conf.Theme.Name)
 	require.True(t, ok)
@@ -399,8 +338,6 @@ func TestConfigHoldsOnlyRegistryAndName(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, expected, resolved, "ResolveTheme must build from the registry and name")
 
-	// The resolved theme is derived on use, never cached: changing the name
-	// changes what ResolveTheme returns.
 	conf.Theme.Name = "panix"
 
 	panix, ok := conf.ResolveTheme()
@@ -409,8 +346,6 @@ func TestConfigHoldsOnlyRegistryAndName(t *testing.T) {
 	assert.NotEqual(t, resolved, panix)
 }
 
-// TestResolveThemeWithoutRegistry asserts ResolveTheme reports ok=false for a
-// hand-built Config with no resolved registry.
 func TestResolveThemeWithoutRegistry(t *testing.T) {
 	t.Parallel()
 
@@ -419,97 +354,4 @@ func TestResolveThemeWithoutRegistry(t *testing.T) {
 	theme, ok := conf.ResolveTheme()
 	assert.False(t, ok)
 	assert.Nil(t, theme)
-}
-
-// configuredThemesFileConfig is a minimal loadable panix config whose flag
-// section points at themesPath.
-func configuredThemesFileConfig(themesPath string) string {
-	return "fleet:\n" +
-		"  flakes:\n" +
-		"    my-flake:\n" +
-		"      url: path:./my-flake\n" +
-		"      installables:\n" +
-		"        nixosConfigurations:\n" +
-		"          my-config:\n" +
-		"            machines:\n" +
-		"              my-machine:\n" +
-		"flags:\n" +
-		"  tui:\n" +
-		"    theme: custom\n" +
-		"    themes_file: " + strconv.Quote(themesPath) + "\n"
-}
-
-// loadConfigWithThemesFile calls LoadConfig with the kong defaults a real CLI
-// parse would supply, so tests can focus on the themes file wiring.
-func loadConfigWithThemesFile(t *testing.T, configPath string) (*Config, error) {
-	t.Helper()
-
-	return LoadConfig(flags.Flags{
-		WorkflowFlags: flags.WorkflowFlags{
-			ConfigFlags: flags.ConfigFlags{Config: configPath},
-			Runtime: flags.Runtime{
-				DisconnectTimeout:      5 * time.Minute,
-				ReconnectTimeout:       10 * time.Minute,
-				SSHReachabilityTimeout: 2 * time.Second,
-				FlakeValidationTimeout: 60 * time.Second,
-			},
-		},
-	}, map[string]bool{})
-}
-
-// TestLoadConfigUsesConfiguredThemesFile proves the tui.themes_file key reaches
-// theme resolution end to end: a theme defined only in the configured file
-// resolves through LoadConfig. Not parallel: t.Chdir/t.Setenv and the global
-// logger are not parallel-safe.
-//
-//nolint:paralleltest // t.Chdir/t.Setenv are not parallel-safe
-func TestLoadConfigUsesConfiguredThemesFile(t *testing.T) {
-	workDir := t.TempDir()
-	t.Chdir(workDir)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-
-	themesPath := filepath.Join(workDir, "custom-themes.yml")
-	require.NoError(t, os.WriteFile(themesPath, []byte(`
-themes:
-  custom:
-    status:
-      ok:
-        fg: "#31748f"
-`), 0o600))
-
-	configPath := filepath.Join(workDir, "panix.yml")
-	require.NoError(t, os.WriteFile(configPath, []byte(configuredThemesFileConfig(themesPath)), 0o600))
-
-	conf, err := loadConfigWithThemesFile(t, configPath)
-	require.NoError(t, err)
-
-	assert.Equal(t, "custom", conf.Theme.Name)
-	require.NotNil(t, conf.Theme.Registry)
-	assert.Equal(t, themesPath, conf.Theme.Registry.Source("custom"))
-
-	resolved, ok := conf.ResolveTheme()
-	require.True(t, ok)
-	assert.Equal(t, style.Color("#31748f"), resolved.Status.OK.Style.GetForeground())
-}
-
-// TestLoadConfigFailsForMissingConfiguredThemesFile proves a configured themes
-// file that does not exist is a hard config error naming the path. Not parallel:
-// t.Chdir/t.Setenv are not parallel-safe.
-//
-//nolint:paralleltest // t.Chdir/t.Setenv are not parallel-safe
-func TestLoadConfigFailsForMissingConfiguredThemesFile(t *testing.T) {
-	workDir := t.TempDir()
-	t.Chdir(workDir)
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-
-	missingPath := filepath.Join(workDir, "missing-themes.yml")
-	configPath := filepath.Join(workDir, "panix.yml")
-	require.NoError(t, os.WriteFile(configPath, []byte(configuredThemesFileConfig(missingPath)), 0o600))
-
-	_, err := loadConfigWithThemesFile(t, configPath)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), strconv.Quote(missingPath), "the error must name the missing path")
-	assert.Contains(t, err.Error(), "failed to load user themes")
 }

@@ -24,10 +24,7 @@ type composeCase struct {
 
 func testFrame(rows ...string) *buffer.LinesBufDiff {
 	frame := buffer.NewLinesBufDiff()
-
-	for _, row := range rows {
-		frame.WriteString(row)
-	}
+	frame.WriteLines(toBytes(rows))
 
 	return frame
 }
@@ -36,11 +33,24 @@ func testBox(lines ...string) *Box {
 	return NewBox(toBytes(lines), WithStyle(style.NewStyle()))
 }
 
-func frameStrings(frame Frame) []string {
-	out := make([]string, frame.Len())
+// withReplacedRows keeps every background row except the explicit expected rows.
+func withReplacedRows(rows []string, start int, replacements ...string) []string {
+	want := append([]string(nil), rows...)
+	copy(want[start:start+len(replacements)], replacements)
 
-	for i := range frame.Len() {
-		out[i] = string(frame.Line(i))
+	return want
+}
+
+type rowReader interface {
+	Len() int
+	Line(i int) []byte
+}
+
+func rowStrings(rows rowReader) []string {
+	out := make([]string, rows.Len())
+
+	for i := range out {
+		out[i] = string(rows.Line(i))
 	}
 
 	return out
@@ -65,7 +75,7 @@ func runComposeCases(t *testing.T, cases []composeCase) {
 			}
 
 			assert.Equal(t, tt.wantPlace, place, "placement")
-			assert.Equal(t, tt.want, frameStrings(frame), "frame rows")
+			assert.Equal(t, tt.want, rowStrings(frame), "frame rows")
 		})
 	}
 }
@@ -73,61 +83,37 @@ func runComposeCases(t *testing.T, cases []composeCase) {
 func TestCompose(t *testing.T) {
 	t.Parallel()
 
+	evenFrame := slices.Repeat([]string{"ffffffffff"}, 8)
+	oddFrame := slices.Repeat([]string{"fffffffff"}, 7)
+
 	runComposeCases(t, []composeCase{
 		{
 			name:      "centering even frame even box",
-			frameRows: slices.Repeat([]string{"ffffffffff"}, 8),
+			frameRows: evenFrame,
 			boxLines:  []string{"bbbbbb", "bbbbbb", "bbbbbb", "bbbbbb"},
-			want: []string{
-				"ffffffffff", "ffffffffff",
-				"ffbbbbbbff", "ffbbbbbbff", "ffbbbbbbff", "ffbbbbbbff",
-				"ffffffffff", "ffffffffff",
-			},
+			want:      withReplacedRows(evenFrame, 2, "ffbbbbbbff", "ffbbbbbbff", "ffbbbbbbff", "ffbbbbbbff"),
 			wantPlace: Placement{Row: 2, Col: 2, Height: 4, Width: 6},
 		},
 		{
 			name:      "centering odd frame odd box",
-			frameRows: slices.Repeat([]string{"fffffffff"}, 7),
+			frameRows: oddFrame,
 			boxLines:  []string{"bbbbb", "bbbbb", "bbbbb"},
-			want: []string{
-				"fffffffff", "fffffffff",
-				"ffbbbbbff", "ffbbbbbff", "ffbbbbbff",
-				"fffffffff", "fffffffff",
-			},
+			want:      withReplacedRows(oddFrame, 2, "ffbbbbbff", "ffbbbbbff", "ffbbbbbff"),
 			wantPlace: Placement{Row: 2, Col: 2, Height: 3, Width: 5},
 		},
 		{
 			name:      "centering even frame odd box floor bias",
-			frameRows: slices.Repeat([]string{"ffffffffff"}, 8),
+			frameRows: evenFrame,
 			boxLines:  []string{"bbbbb", "bbbbb", "bbbbb"},
-			want: []string{
-				"ffffffffff", "ffffffffff",
-				"ffbbbbbfff", "ffbbbbbfff", "ffbbbbbfff",
-				"ffffffffff", "ffffffffff", "ffffffffff",
-			},
+			want:      withReplacedRows(evenFrame, 2, "ffbbbbbfff", "ffbbbbbfff", "ffbbbbbfff"),
 			wantPlace: Placement{Row: 2, Col: 2, Height: 3, Width: 5},
 		},
 		{
 			name:      "centering odd frame even box floor bias",
-			frameRows: slices.Repeat([]string{"fffffffff"}, 7),
+			frameRows: oddFrame,
 			boxLines:  []string{"bbbb", "bbbb"},
-			want: []string{
-				"fffffffff", "fffffffff",
-				"ffbbbbfff", "ffbbbbfff",
-				"fffffffff", "fffffffff", "fffffffff",
-			},
+			want:      withReplacedRows(oddFrame, 2, "ffbbbbfff", "ffbbbbfff"),
 			wantPlace: Placement{Row: 2, Col: 2, Height: 2, Width: 4},
-		},
-		{
-			name:      "styled frame keeps its style around the box",
-			frameRows: slices.Repeat([]string{"\x1b[31mffffffff\x1b[m"}, 3),
-			boxLines:  []string{"bb"},
-			want: []string{
-				"\x1b[31mffffffff\x1b[m",
-				"\x1b[31mfff\x1b[m" + "bb" + "\x1b[m\x1b[31mfff\x1b[m",
-				"\x1b[31mffffffff\x1b[m",
-			},
-			wantPlace: Placement{Row: 1, Col: 3, Height: 1, Width: 2},
 		},
 	})
 }
@@ -135,10 +121,11 @@ func TestCompose(t *testing.T) {
 func TestComposeClamping(t *testing.T) {
 	t.Parallel()
 
+	twoRows := []string{"ffff", "ffff"}
 	runComposeCases(t, []composeCase{
 		{
 			name:      "box taller than frame is clipped",
-			frameRows: []string{"ffff", "ffff"},
+			frameRows: twoRows,
 			boxLines:  []string{"bbbb", "cccc", "dddd"},
 			want:      []string{"bbbb", "cccc"},
 			wantPlace: Placement{Row: 0, Col: 0, Height: 2, Width: 4},
@@ -152,7 +139,7 @@ func TestComposeClamping(t *testing.T) {
 		},
 		{
 			name:      "box filling the frame exactly",
-			frameRows: []string{"ffff", "ffff"},
+			frameRows: twoRows,
 			boxLines:  []string{"bbbb", "bbbb"},
 			want:      []string{"bbbb", "bbbb"},
 			wantPlace: Placement{Row: 0, Col: 0, Height: 2, Width: 4},
@@ -160,120 +147,100 @@ func TestComposeClamping(t *testing.T) {
 	})
 }
 
-func TestComposeNoBleedOutsideBoxRows(t *testing.T) {
+func TestComposeKeepsSurroundingFrame(t *testing.T) {
 	t.Parallel()
 
-	frame := testFrame("row0", "row1", "row2", "row3", "row4", "row5")
-
-	place := Compose(frame, testBox("bb", "cc"))
-
-	assert.Equal(t, Placement{Row: 2, Col: 1, Height: 2, Width: 2}, place)
-	assert.Equal(t, "row0", string(frame.Line(0)), "row above the box must be untouched")
-	assert.Equal(t, "row1", string(frame.Line(1)), "row above the box must be untouched")
-	assert.Equal(t, "rbb2", string(frame.Line(2)), "first box row spliced, row sides preserved")
-	assert.Equal(t, "rcc3", string(frame.Line(3)), "second box row spliced, row sides preserved")
-	assert.Equal(t, "row4", string(frame.Line(4)), "row below the box must be untouched")
-	assert.Equal(t, "row5", string(frame.Line(5)), "row below the box must be untouched")
-}
-
-func TestComposePreservesContentAroundBox(t *testing.T) {
-	t.Parallel()
-
-	frame := testFrame("0123456789abcdef")
-
-	place := Compose(frame, testBox("xyz"))
-
-	assert.Equal(t, Placement{Row: 0, Col: 6, Height: 1, Width: 3}, place)
-	assert.Equal(t, "012345xyz9abcdef", string(frame.Line(0)),
-		"content left and right of the box must survive composition")
+	redRows := slices.Repeat([]string{"\x1b[31mffffffff\x1b[m"}, 3)
+	runComposeCases(t, []composeCase{
+		{
+			name:      "no bleed into rows above or below the box",
+			frameRows: []string{"row0", "row1", "row2", "row3", "row4", "row5"},
+			boxLines:  []string{"bb", "cc"},
+			want:      []string{"row0", "row1", "rbb2", "rcc3", "row4", "row5"},
+			wantPlace: Placement{Row: 2, Col: 1, Height: 2, Width: 2},
+		},
+		{
+			name:      "preserves content on both sides of the box",
+			frameRows: []string{"0123456789abcdef"},
+			boxLines:  []string{"xyz"},
+			want:      []string{"012345xyz9abcdef"},
+			wantPlace: Placement{Row: 0, Col: 6, Height: 1, Width: 3},
+		},
+		{
+			name:      "styled frame keeps its style around the box",
+			frameRows: redRows,
+			boxLines:  []string{"bb"},
+			want:      withReplacedRows(redRows, 1, "\x1b[31mfff\x1b[m"+"bb"+"\x1b[m\x1b[31mfff\x1b[m"),
+			wantPlace: Placement{Row: 1, Col: 3, Height: 1, Width: 2},
+		},
+	})
 }
 
 func TestComposeTwoBoxes(t *testing.T) {
 	t.Parallel()
 
-	frame := testFrame(slices.Repeat([]string{"ffffffff"}, 8)...)
-
+	rows := slices.Repeat([]string{"ffffffff"}, 8)
+	frame := testFrame(rows...)
 	placeA := Compose(frame, testBox("aaaaaa", "aaaaaa", "aaaaaa", "aaaaaa"))
 	placeB := Compose(frame, testBox("bbbb", "bbbb"))
 
 	assert.Equal(t, Placement{Row: 2, Col: 1, Height: 4, Width: 6}, placeA)
 	assert.Equal(t, Placement{Row: 3, Col: 2, Height: 2, Width: 4}, placeB)
-	assert.Equal(t, []string{
-		"ffffffff", "ffffffff",
-		"faaaaaaf",
-		"fabbbbaf", "fabbbbaf",
-		"faaaaaaf",
-		"ffffffff", "ffffffff",
-	}, frameStrings(frame), "second box splices over the first within its own rows")
+
+	want := withReplacedRows(rows, 2, "faaaaaaf", "fabbbbaf", "fabbbbaf", "faaaaaaf")
+	assert.Equal(t, want, rowStrings(frame), "second box splices over the first within its own rows")
 }
 
 func TestComposeIdempotent(t *testing.T) {
 	t.Parallel()
 
-	frame := testFrame(slices.Repeat([]string{"ffff"}, 6)...)
+	rows := slices.Repeat([]string{"ffff"}, 6)
+	frame := testFrame(rows...)
 	box := testBox("bb", "cc")
 
 	first := Compose(frame, box)
-	afterFirst := frameStrings(frame)
+	afterFirst := rowStrings(frame)
 
 	second := Compose(frame, box)
 
 	assert.Equal(t, first, second, "placement must be stable")
-	assert.Equal(t, afterFirst, frameStrings(frame), "composing the same box twice must not change the frame")
+	assert.Equal(t, afterFirst, rowStrings(frame), "composing the same box twice must not change the frame")
 
-	fresh := testFrame(slices.Repeat([]string{"ffff"}, 6)...)
+	fresh := testFrame(rows...)
 	Compose(fresh, box)
 
-	assert.Equal(t, afterFirst, frameStrings(fresh), "composition must be deterministic")
+	assert.Equal(t, afterFirst, rowStrings(fresh), "composition must be deterministic")
 }
 
 func TestComposeRegion(t *testing.T) {
 	t.Parallel()
 
+	rows := slices.Repeat([]string{"ffffffffffff"}, 6)
 	runComposeCases(t, []composeCase{
 		{
 			name:      "centered within region",
-			frameRows: slices.Repeat([]string{"ffffffffffff"}, 6),
+			frameRows: rows,
 			region:    &Rect{Row: 1, Col: 2, Height: 4, Width: 8},
 			boxLines:  []string{"bbbb", "bbbb", "bbbb"},
-			want: []string{
-				"ffffffffffff",
-				"ffffbbbbffff", "ffffbbbbffff", "ffffbbbbffff",
-				"ffffffffffff", "ffffffffffff",
-			},
+			want:      withReplacedRows(rows, 1, "ffffbbbbffff", "ffffbbbbffff", "ffffbbbbffff"),
 			wantPlace: Placement{Row: 1, Col: 4, Height: 3, Width: 4},
 		},
 		{
 			name:      "region clamped to frame bottom",
-			frameRows: slices.Repeat([]string{"ffffffffffff"}, 6),
+			frameRows: rows,
 			region:    &Rect{Row: 5, Col: 0, Height: 4, Width: 12},
 			boxLines:  []string{"bbbb"},
-			want: []string{
-				"ffffffffffff", "ffffffffffff", "ffffffffffff",
-				"ffffffffffff", "ffffffffffff",
-				"ffffbbbbffff",
-			},
+			want:      withReplacedRows(rows, 5, "ffffbbbbffff"),
 			wantPlace: Placement{Row: 5, Col: 4, Height: 1, Width: 4},
 		},
 		{
 			name:      "negative region origin is clamped",
-			frameRows: slices.Repeat([]string{"ffffffffffff"}, 6),
+			frameRows: rows,
 			region:    &Rect{Row: -3, Col: -2, Height: 5, Width: 10},
 			boxLines:  []string{"bb"},
-			want: []string{
-				"ffffffffffff", "ffffffffffff",
-				"ffffbbffffff",
-				"ffffffffffff", "ffffffffffff", "ffffffffffff",
-			},
+			want:      withReplacedRows(rows, 2, "ffffbbffffff"),
 			wantPlace: Placement{Row: 2, Col: 4, Height: 1, Width: 2},
 		},
-	})
-}
-
-func TestComposeRegionClamping(t *testing.T) {
-	t.Parallel()
-
-	runComposeCases(t, []composeCase{
 		{
 			name:      "box larger than region is clipped",
 			frameRows: slices.Repeat([]string{"ffffff"}, 4),
@@ -296,60 +263,40 @@ func TestComposeRegionClamping(t *testing.T) {
 func TestRectCenter(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name    string
-		rect    Rect
-		boxW    int
-		boxH    int
-		wantRow int
-		wantCol int
+	type (
+		size  struct{ width, height int }
+		point struct{ row, col int }
+	)
+
+	for _, tt := range []struct {
+		name string
+		rect Rect
+		box  size
+		want point
 	}{
-		{
-			name: "even gaps",
-			rect: Rect{Height: 8, Width: 10},
-			boxW: 6, boxH: 4,
-			wantRow: 2, wantCol: 2,
-		},
-		{
-			name: "odd gaps floor bias",
-			rect: Rect{Height: 7, Width: 7},
-			boxW: 2, boxH: 2,
-			wantRow: 2, wantCol: 2,
-		},
-		{
-			name: "offset region",
-			rect: Rect{Row: 2, Col: 3, Height: 5, Width: 5},
-			boxW: 2, boxH: 2,
-			wantRow: 3, wantCol: 4,
-		},
+		{"even gaps", Rect{Height: 8, Width: 10}, size{width: 6, height: 4}, point{row: 2, col: 2}},
+		{"odd gaps floor bias", Rect{Height: 7, Width: 7}, size{width: 2, height: 2}, point{row: 2, col: 2}},
+		{"offset region", Rect{Row: 2, Col: 3, Height: 5, Width: 5}, size{width: 2, height: 2}, point{row: 3, col: 4}},
 		{
 			name: "box larger than region anchors top left",
 			rect: Rect{Row: 1, Col: 1, Height: 3, Width: 3},
-			boxW: 4, boxH: 4,
-			wantRow: 1, wantCol: 1,
+			box:  size{width: 4, height: 4},
+			want: point{row: 1, col: 1},
 		},
 		{
 			name: "negative region origin is clamped",
 			rect: Rect{Row: -2, Col: -2, Height: 4, Width: 4},
-			boxW: 2, boxH: 2,
-			wantRow: 1, wantCol: 1,
+			box:  size{width: 2, height: 2},
+			want: point{row: 1, col: 1},
 		},
-		{
-			name: "exact fit",
-			rect: Rect{Row: 4, Col: 5, Height: 3, Width: 3},
-			boxW: 3, boxH: 3,
-			wantRow: 4, wantCol: 5,
-		},
-	}
-
-	for _, tt := range tests {
+		{"exact fit", Rect{Row: 4, Col: 5, Height: 3, Width: 3}, size{width: 3, height: 3}, point{row: 4, col: 5}},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			row, col := tt.rect.Center(tt.boxW, tt.boxH)
-
-			assert.Equal(t, tt.wantRow, row, "row")
-			assert.Equal(t, tt.wantCol, col, "col")
+			row, col := tt.rect.Center(tt.box.width, tt.box.height)
+			assert.Equal(t, tt.want.row, row, "row")
+			assert.Equal(t, tt.want.col, col, "col")
 		})
 	}
 }

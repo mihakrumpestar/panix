@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"time"
 
@@ -19,64 +18,130 @@ const (
 	elapsedPrecision = 10 * time.Millisecond
 	minutesBase      = 60
 	secondsThreshold = 10
+	successMark      = "✓"
+	failureMark      = "✗"
 )
 
 var testStart time.Time
 
-var noTTY = !isTerminal() || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb"
-
-func newSpinnerManager(discardWriter bool) ysmrr.SpinnerManager {
-	if discardWriter {
-		return ysmrr.NewSpinnerManager(
-			ysmrr.WithCompleteCharacter("✓"),
-			ysmrr.WithErrorCharacter("✗"),
-			ysmrr.WithCompleteColor(colors.FgHiGreen),
-			ysmrr.WithErrorColor(colors.FgHiRed),
-			ysmrr.WithWriter(io.Discard),
-		)
-	}
-
-	return ysmrr.NewSpinnerManager(
-		ysmrr.WithCompleteCharacter("✓"),
-		ysmrr.WithErrorCharacter("✗"),
-		ysmrr.WithCompleteColor(colors.FgHiGreen),
-		ysmrr.WithErrorColor(colors.FgHiRed),
-	)
+type stepRenderer struct {
+	manager ysmrr.SpinnerManager
 }
 
-func startElapsedTicker(spinner *ysmrr.Spinner, startTime time.Time, msg string, cancel <-chan struct{}) {
-	if noTTY {
-		return
+func (r *stepRenderer) start(name string) *stepTimer {
+	step := &stepTimer{name: name, started: time.Now()}
+	if color.NoColor {
+		return step
 	}
 
+	if r.manager == nil {
+		r.manager = ysmrr.NewSpinnerManager(
+			ysmrr.WithCompleteCharacter(successMark),
+			ysmrr.WithErrorCharacter(failureMark),
+			ysmrr.WithCompleteColor(colors.FgHiGreen),
+			ysmrr.WithErrorColor(colors.FgHiRed),
+		)
+		r.manager.Start()
+	}
+
+	step.spinner = r.manager.AddSpinner(name)
+	step.stopTicker = step.startElapsedTicker()
+
+	return step
+}
+
+func (r *stepRenderer) stop() {
+	if r.manager != nil {
+		r.manager.Stop()
+		r.manager = nil
+	}
+}
+
+type stepTimer struct {
+	name       string
+	started    time.Time
+	spinner    *ysmrr.Spinner
+	stopTicker func()
+	result     string
+	failed     bool
+}
+
+func (st *stepTimer) Done() {
+	st.finishSequential(nil)
+}
+
+func (st *stepTimer) Fail(stepErr error) {
+	st.finishSequential(stepErr)
+}
+
+func (st *stepTimer) startElapsedTicker() func() {
+	cancel, done := make(chan struct{}), make(chan struct{})
+
 	go func() {
+		defer close(done)
+
 		ticker := time.NewTicker(tickerInterval)
 		defer ticker.Stop()
 
 		for {
 			select {
 			case <-ticker.C:
-				spinner.UpdateMessage(fmt.Sprintf("%s  %s", msg, formatElapsed(time.Since(startTime))))
+				st.spinner.UpdateMessage(stepMessage(st.name, st.started, nil))
 			case <-cancel:
 				return
 			}
 		}
 	}()
+
+	// Wait for any in-flight update before setting the final message.
+	return func() {
+		close(cancel)
+		<-done
+	}
+}
+
+func (st *stepTimer) finish(message string, failed bool) {
+	st.result, st.failed = message, failed
+	if st.spinner == nil {
+		return
+	}
+
+	st.stopTicker()
+
+	if failed {
+		st.spinner.ErrorWithMessage(message)
+	} else {
+		st.spinner.CompleteWithMessage(message)
+	}
+}
+
+func stepMessage(name string, started time.Time, err error) string {
+	elapsed := formatElapsed(time.Since(started))
+	if err != nil {
+		return fmt.Sprintf("%s  FAILED (%s): %s", name, elapsed, err)
+	}
+
+	return fmt.Sprintf("%s  %s", name, elapsed)
+}
+
+func printStepMessage(message string, failed bool) {
+	mark := successMark
+	if failed {
+		mark = failureMark
+	}
+
+	fmt.Printf("  %s %s\n", mark, message)
+}
+
+func printStepResult(name string, started time.Time, err error) {
+	printStepMessage(stepMessage(name, started, err), err != nil)
 }
 
 type parallelGroup struct {
-	group   *pool.Group
-	pool    *pool.Pool
-	manager ysmrr.SpinnerManager
-	entries []pgEntry
-	started bool
-}
-
-type pgEntry struct {
-	spinner *ysmrr.Spinner
-	started time.Time
-	name    string
-	cancel  chan struct{}
+	group    *pool.Group
+	pool     *pool.Pool
+	renderer stepRenderer
+	entries  []*stepTimer
 }
 
 func newParallelGroup() *parallelGroup {
@@ -84,119 +149,59 @@ func newParallelGroup() *parallelGroup {
 
 	p := pool.New(0, context.Background())
 
-	return &parallelGroup{
-		group:   p.NewGroup(),
-		pool:    p,
-		manager: newSpinnerManager(noTTY),
-	}
+	return &parallelGroup{group: p.NewGroup(), pool: p}
 }
 
 func (pg *parallelGroup) Go(name string, task func() error) {
-	spinner := pg.manager.AddSpinner(name)
-	entry := pgEntry{spinner: spinner, started: time.Now(), name: name, cancel: make(chan struct{})}
+	entry := pg.renderer.start(name)
 	pg.entries = append(pg.entries, entry)
 
-	if !pg.started {
-		pg.started = true
-		pg.manager.Start()
-	}
-
-	startElapsedTicker(spinner, entry.started, name, entry.cancel)
-
 	pg.group.SubmitErr(func() error {
-		taskErr := task()
+		err := task()
+		entry.finish(stepMessage(name, entry.started, nil), err != nil)
 
-		close(entry.cancel)
-
-		elapsed := formatElapsed(time.Since(entry.started))
-		if taskErr != nil {
-			spinner.ErrorWithMessage(fmt.Sprintf("%s  %s", name, elapsed))
-		} else {
-			spinner.CompleteWithMessage(fmt.Sprintf("%s  %s", name, elapsed))
-		}
-
-		return taskErr
+		return err
 	})
 }
 
 func (pg *parallelGroup) Wait() error {
 	err := pg.group.Wait()
-	if pg.started {
-		pg.manager.Stop()
-	}
 
-	if noTTY {
-		for _, entry := range pg.entries {
-			elapsed := formatElapsed(time.Since(entry.started))
-			if entry.spinner.IsError() {
-				fmt.Printf("  ✗ %s  %s\n", entry.name, elapsed)
-			} else {
-				fmt.Printf("  ✓ %s  %s\n", entry.name, elapsed)
-			}
+	for _, entry := range pg.entries {
+		// The pool can skip tasks after cancellation or recover from a panic.
+		if entry.result == "" {
+			entry.finish(stepMessage(entry.name, entry.started, nil), true)
+		}
+
+		if entry.spinner == nil {
+			printStepMessage(entry.result, entry.failed)
 		}
 	}
 
+	pg.renderer.stop()
 	pg.pool.Stop()
 
 	return errors.Wrap(err, "parallel group wait")
 }
 
-type stepTimer struct {
-	started time.Time
-	msg     string
-	spinner *ysmrr.Spinner
-	cancel  chan struct{}
-}
-
-var seqMgr struct {
-	manager ysmrr.SpinnerManager
-	active  bool
-}
+var seqMgr stepRenderer
 
 func stopSequentialMgr() {
-	if seqMgr.active {
-		seqMgr.manager.Stop()
-		seqMgr.active = false
-	}
+	seqMgr.stop()
 }
 
 func startStep(format string, args ...any) *stepTimer {
-	msg := fmt.Sprintf(format, args...)
-
-	if !seqMgr.active {
-		seqMgr.manager = newSpinnerManager(noTTY)
-		seqMgr.manager.Start()
-		seqMgr.active = true
-	}
-
-	spinner := seqMgr.manager.AddSpinner(msg)
-	cancel := make(chan struct{})
-	startTime := time.Now()
-	startElapsedTicker(spinner, startTime, msg, cancel)
-
-	return &stepTimer{started: startTime, msg: msg, spinner: spinner, cancel: cancel}
+	return seqMgr.start(fmt.Sprintf(format, args...))
 }
 
-func (st *stepTimer) Done() {
-	close(st.cancel)
+func (st *stepTimer) finishSequential(err error) {
+	if st.spinner == nil {
+		printStepResult(st.name, st.started, err)
 
-	elapsed := formatElapsed(time.Since(st.started))
-	st.spinner.CompleteWithMessage(fmt.Sprintf("%s  %s", st.msg, elapsed))
-
-	if noTTY {
-		fmt.Printf("  ✓ %s  %s\n", st.msg, elapsed)
+		return
 	}
-}
 
-func (st *stepTimer) Fail(stepErr error) {
-	close(st.cancel)
-
-	elapsed := formatElapsed(time.Since(st.started))
-	st.spinner.ErrorWithMessage(fmt.Sprintf("%s  FAILED (%s): %s", st.msg, elapsed, stepErr))
-
-	if noTTY {
-		fmt.Printf("  ✗ %s  FAILED (%s): %s\n", st.msg, elapsed, stepErr)
-	}
+	st.finish(stepMessage(st.name, st.started, err), err != nil)
 }
 
 func printPhasef(format string) {
@@ -212,17 +217,16 @@ func printFinalf(format string, args ...any) {
 	elapsed := formatElapsed(time.Since(testStart))
 	green := color.New(color.FgHiGreen, color.Bold).SprintFunc()
 	bold := color.New(color.Bold).SprintFunc()
-	fmt.Printf("\n  %s %s  %s\n", green("✓"), bold(fmt.Sprintf(format, args...)), bold(elapsed))
+	fmt.Printf("\n  %s %s  %s\n", green(successMark), bold(fmt.Sprintf(format, args...)), bold(elapsed))
 }
 
 func failAndExit(exitErr error) {
 	stopSequentialMgr()
-	cleanupFifos()
 
 	elapsed := formatElapsed(time.Since(testStart))
 	red := color.New(color.FgHiRed, color.Bold).SprintFunc()
 	bold := color.New(color.Bold).SprintFunc()
-	fmt.Fprintf(os.Stderr, "\n  %s FAILED  %s\n    %s\n", red("✗"), bold(elapsed), exitErr)
+	fmt.Fprintf(os.Stderr, "\n  %s FAILED  %s\n    %s\n", red(failureMark), bold(elapsed), exitErr)
 	os.Exit(1)
 }
 
@@ -245,13 +249,4 @@ func formatElapsed(duration time.Duration) string {
 	seconds := int(duration.Seconds()) - minutes*minutesBase
 
 	return fmt.Sprintf("%dm%ds", minutes, seconds)
-}
-
-func isTerminal() bool {
-	fileInfo, err := os.Stdout.Stat()
-	if err != nil {
-		return false
-	}
-
-	return fileInfo.Mode()&os.ModeCharDevice != 0
 }

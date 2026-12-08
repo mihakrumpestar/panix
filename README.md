@@ -29,17 +29,17 @@
 
 ## Demo
 
-![Demo](https://github.com/user-attachments/assets/eb1a5539-65f0-4a75-b5de-5a7988e89036)
+![Panix deployment demo](https://github.com/user-attachments/assets/eb1a5539-65f0-4a75-b5de-5a7988e89036)
 
 Screenshot:
 
-![TUI Showcase](./docs/src/assets/images/tui.png)
+![Panix TUI showing each target's current phase and command output](./docs/src/assets/images/tui.png)
 
 ---
 
 ## The Problem
 
-Deploying Nix installables today means stitching together separate tools: one for bootstrapping bare metal, another for rebuilding single machines, a third for orchestrating fleets. Panix replaces that mix with one binary, one config file, and a single observable pipeline from bare metal to running systems. See the [overview](https://panix.xyz/concepts/overview/) for the full picture.
+Deploying Nix installables today means stitching together separate tools: one for bootstrapping bare metal, another for rebuilding single machines, a third for orchestrating fleets, another for CI. Panix replaces that mix with one binary, one config file, and a single observable pipeline from bare metal to running systems. See the [overview](https://panix.xyz/concepts/overview/) for the full picture.
 
 ## What Panix Does
 
@@ -50,12 +50,12 @@ Panix is a stateless deployment orchestrator for Nix flake installables. A deplo
 - **[Multi-flake](https://panix.xyz/concepts/multi-flake/) fleets with [tag filtering](https://panix.xyz/configuration/tag-filtering/)**: deploy across repositories and subsets like `panix deploy --tags production`.
 - **[Secrets](https://panix.xyz/guides/secrets/) and [bootstrap hooks](https://panix.xyz/guides/bootstrap/hooks/)**: files stay outside the Nix store with configurable ownership, hooks including `waitForOnline`/`waitForOffline`.
 - **Safety nets**: opt-in [auto rollback](https://panix.xyz/guides/auto-rollback/) and [dry-run modes](https://panix.xyz/cli/deploy/).
-- **[Themes](https://panix.xyz/configuration/themes/)**: built-in themes, each a full look with its own glyphs, icons, spinner and border style; selected via `theme:`/`--tui.theme`, with a `ctrl+t` live picker and custom themes in `panix-themes.yml`.
+- **[Themes](https://panix.xyz/configuration/themes/)**: built-in themes with their own glyphs, icons, spinner and border style; select one with `flags.tui.theme` or `--tui.theme`, preview with `ctrl+t`, or define your own in `panix-themes.nix`.
 - **[Custom output types](https://panix.xyz/configuration/output-types/)**: deploy any flake output with your own build and activation semantics, no flake modifications required.
 
 ## Output Types
 
-Panix ships a preset for each built-in output type, covering build path, activation, and profile handling; see the [output types reference](https://panix.xyz/configuration/output-types/) for details and custom types.
+Deploy systems, user configurations, and packages in the same fleet. Each preset tells Panix where to find the build output and how to activate it. See the [output types reference](https://panix.xyz/configuration/output-types/) to use or extend the presets.
 
 <!-- OUTPUT_TYPES_START -->
 | Type | Deploys | Activation |
@@ -65,80 +65,59 @@ Panix ships a preset for each built-in output type, covering build path, activat
 | `systemConfigs` | [system-manager](https://github.com/numtide/system-manager) | `bin/activate` |
 | `homeConfigurations` | [home-manager](https://github.com/nix-community/home-manager) | `activationPackage/activate` |
 | `nixOnDroidConfigurations` | [Nix-on-Droid](https://github.com/nix-community/nix-on-droid) | `activate` script |
-| `packages` | [Arbitrary packages](/guides/packages/) | `nix profile add` (nix profile install under Lix) |
-| `maidConfigurations` | [nix-maid](https://github.com/viperML/nix-maid) | `bin/activate` |
+| `packages` | [Arbitrary packages](https://panix.xyz/guides/packages/) | `nix profile add` or `nix profile install` (target-dependent) |
+| `maidConfigurations` | [nix-maid](https://codeberg.org/viperML/nix-maid) | `bin/activate` |
 <!-- OUTPUT_TYPES_END -->
 
 ---
 
 ## At a Glance
 
-`panix.yml`:
+Run `panix init` next to `flake.nix`, or save this as `panix.nix` there. Two servers share a NixOS build, the VPS uses a custom SSH port, and the workstation gets both NixOS and Home Manager. Replace the output names and SSH targets with yours:
 
-<!-- PANIX_YML_START -->
-```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/mihakrumpestar/panix/main/gen/panix-schema.yaml
+<!-- PANIX_NIX_START -->
+```nix
+# panix init writes this example to panix.nix. Edit the names to match your flake and machines.
+{
+  fleet.my-infra = {
+    # The flake URL defaults to "." (the directory where you run Panix).
+    nixosConfigurations = {
+      workstation = { }; # One machine, using the SSH alias "workstation".
 
-# Minimal Panix configuration demo.
-#
-# All fields have sensible defaults:
-#   config file: panix.yml          (can be overridden with -c)
-#   flake url:   .                  (current directory, can be omitted)
-#   build_mode:  local              (build locally, then nix copy)
-#   activation:  switch             (default per output type, overridable per installable)
-#   SSH:         machine name matched against ~/.ssh/config
-#   installable: <outputType>.<name>  (e.g. nixosConfigurations.workstation)
-#   inheritance: fleet → flake → installable → machine
-#                (tags, secrets, SSH, bootstrap, nix cascade down)
-#
-# Custom flake output types can be declared under a top-level output_types: section (see docs).
+      # Build nixosConfigurations.servers once and deploy it to both machines.
+      servers.machines = {
+        server-eu = { };
+        server-us.ssh.hostname = "server-us.example.com";
+      };
 
-fleet:
-  flakes:
-    my-infra:
-      # url defaults to ".", can be omitted when flake is in current dir
-      installables:
-        nixosConfigurations:
-          workstation: # nixosConfigurations.workstation
-            machines:
-              workstation: # matched against ~/.ssh/config
+      vps.ssh = {
+        hostname = "10.0.0.100";
+        port = 2222;
+      };
+    };
 
-          servers: # multi-machine, build once, copy to both
-            machines:
-              server-eu: # matched against ~/.ssh/config
-              server-us:
-                ssh: # SSH not in ~/.ssh/config → specify here
-                  hostname: server-us.example.com
-
-          vps: # another single machine
-            machines:
-              my-vps:
-                ssh:
-                  hostname: 10.0.0.100
-                  port: 2222
-
-        homeConfigurations:
-          dev: # homeConfigurations.dev
-            machines:
-              workstation: # same machine, different installable type
+    # The same machine can receive more than one installable.
+    homeConfigurations.dev.machines.workstation = { };
+  };
+}
 ```
-<!-- PANIX_YML_END -->
+<!-- PANIX_NIX_END -->
 
-And run it with:
+From that directory, validate the config with `nix run github:mihakrumpestar/panix -- config eval`. Once you've confirmed the targets and SSH permissions, deploy:
 
 ```sh
 nix run github:mihakrumpestar/panix -- deploy
 ```
 
-Prebuilt binaries are available from a Cachix cache; see the [installation docs](https://panix.xyz/getting-started/installation/) to opt in.
+For one machine, follow the [Quick Start](https://panix.xyz/getting-started/). See the [installation docs](https://panix.xyz/getting-started/installation/) for prebuilt binaries and the binary cache.
 
-For the complete schema, see [panix-schema.yaml](gen/panix-schema.yaml).
+Choose another config with `-c` or `PANIX_CONFIG`. Only evaluate configuration you trust: `panix.nix` is Nix code. See the [configuration reference](https://panix.xyz/configuration/reference/) and [Nix schema](nix/config/schema.nix).
 
 ---
 
 ## Documentation
 
-Available at [panix.xyz](https://panix.xyz) or locally in the [docs directory](docs/src/content/docs).
+At [panix.xyz](https://panix.xyz), follow the [Quick Start](https://panix.xyz/getting-started/), look up a setting in [Options](https://panix.xyz/configuration/options/), or consult the [CLI reference](https://panix.xyz/cli/). The source is in the [docs directory](docs/src/content/docs).
 
 ---
 

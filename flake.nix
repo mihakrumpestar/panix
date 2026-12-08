@@ -12,6 +12,26 @@
       nixpkgs,
       flake-utils,
     }:
+    let
+      inherit (nixpkgs) lib;
+      schema = ./nix/config;
+      inherit (import (schema + "/eval.nix") { lib = import (nixpkgs + "/lib"); }) options;
+      optionDocs = import ./nix/options-reference.nix { inherit lib options; };
+
+      inherit (flake-utils.lib) defaultSystems;
+
+      # Keep just the library and its license in Panix's runtime closure.
+      nixpkgsRoot = nixpkgs.outPath;
+      nixpkgsLib = builtins.path {
+        path = nixpkgsRoot;
+        name = "panix-nixpkgs-lib";
+        filter =
+          path: _:
+          path == "${nixpkgsRoot}/COPYING"
+          || path == "${nixpkgsRoot}/lib"
+          || nixpkgs.lib.hasPrefix "${nixpkgsRoot}/lib/" path;
+      };
+    in
     flake-utils.lib.eachDefaultSystem (
       system:
       let
@@ -24,8 +44,11 @@
         # the build platform can execute binaries for the host platform.
         canRunOnHost = pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform;
       in
-      {
+      # eachDefaultSystem may append the host system under --impure.
+      nixpkgs.lib.optionalAttrs (builtins.elem system defaultSystems) {
         packages = {
+          options-reference = pkgs.writeText "panix-options.md" optionDocs.markdown;
+
           default = pkgs.buildGoModule {
             pname = "panix";
             inherit version;
@@ -37,13 +60,14 @@
             ldflags = [
               "-s"
               "-w"
+              "-X github.com/mihakrumpestar/panix/nix/config.packagedLibDir=${nixpkgsLib}/lib"
             ];
 
             env.CGO_ENABLED = 0; # Disable CGO
 
             doCheck = false; # Tests run in CI with race detection and coverage
 
-            vendorHash = "sha256-YEe+grsMhOWO1Q/IOM2/EdUIkQBw2uIKgXeKK5uuPyg=";
+            vendorHash = "sha256-HO9IztCImHgv9nt5gI51pMkWOErBZ9i/1z2/bZQyzuM=";
 
             # Install shell completions so that NixOS / Home Manager users get
             # tab completion automatically via programs.{bash,zsh,fish}.enable
@@ -69,7 +93,7 @@
                   githubId = 70652456;
                 }
               ];
-              platforms = platforms.all;
+              platforms = defaultSystems;
               mainProgram = "panix";
             };
           };
@@ -82,5 +106,11 @@
           };
         };
       }
-    );
+    )
+    // {
+      lib = {
+        inherit options;
+        optionReference = optionDocs.catalog;
+      };
+    };
 }

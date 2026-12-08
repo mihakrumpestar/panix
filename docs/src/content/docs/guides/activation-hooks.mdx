@@ -5,32 +5,24 @@ sidebar:
   order: 11
 ---
 
-Run commands around the activation step of `panix deploy`, per machine, on the target machine, for both local and remote machines.
+Use activation hooks to run a task immediately before or after activating an output. A pre-hook can prevent activation; a post-hook can check a newly activated service. Neither is a general rollback trigger.
 
-The command format is identical to bootstrap hooks: shell script strings, each runs as `sh -c` on the target, in order, and the first failure stops the phase (fail fast). Hooks run as the SSH user on the target, unprivileged; elevate explicitly with `sudo` where needed (passwordless, since Panix cannot answer prompts), exactly like bootstrap hooks. Use POSIX syntax: on Debian-family targets `sh` is dash, so bash-isms like `[[` or arrays will fail.
+Activation hooks follow the [shell and privilege rules for bootstrap hooks](/guides/bootstrap/hooks/). Panix runs them in list order and stops the phase on the first failure.
 
 ## Configuration
 
-`activation_hooks` is a regular attribute: set it at fleet, flake, installable, or machine level, and it is inherited downward. Fleet-wide defaults with a per-machine override:
+Set [`activation_hooks`](/configuration/options/?query=activation_hooks) on the machine. For example, inside an installable:
 
-```yaml
-fleet:
-  activation_hooks:
-    post:
-      - waitForOnline
-  flakes:
-    my-flake:
-      installables:
-        nixosConfigurations:
-          webserver:
-            machines:
-              web-01:
-                activation_hooks:
-                  pre:
-                    - nix run nixpkgs#nvd -- diff /run/current-system "$PANIX_CLOSURE"
+```nix
+{
+  machines.web-01.activation_hooks = {
+    pre = [ ''echo "Activating $PANIX_CLOSURE on $PANIX_MACHINE"'' ];
+    post = [ "systemctl is-active my-service" ];
+  };
+}
 ```
 
-Each of `pre` and `post` is a list of commands. Omitting a list at a level inherits entries from parent levels (an explicitly empty list inherits too, it cannot clear); to run no hooks for a phase, omit or leave empty the list at every level.
+Replace `my-service` with the service to check. Each of `pre` and `post` is a list of commands. Omit a list or set it to `[ ]` for no hooks at that point.
 
 ## When hooks run
 
@@ -41,17 +33,14 @@ Each of `pre` and `post` is a list of commands. Omitting a list at a level inher
 
 Failure semantics:
 
-- A `pre` hook failure stops the machine: activation is skipped. No rollback is needed because the system was not touched.
-- A `post` hook failure fails the phase but does not trigger auto rollback.
-- Hooks are not run for the bootstrap path (see [bootstrap hooks](/guides/bootstrap/hooks/) for that) or during rollback.
-- In dry-run mode hooks are logged as steps but not executed.
+- A `pre` hook failure skips activation. Panix does not undo work already done by the hook or by earlier phases.
+- A `post` hook failure fails the phase but leaves the activated system in place.
+- The `nixos-install` path uses [bootstrap hooks](/guides/bootstrap/hooks/) instead. Installing Nix alone doesn't bypass activation hooks later in the run. Rollback does not run activation hooks.
+- `--dry-run` previews hooks without executing them. NixOS `dry-activate` is a mode of the activation script, not a workflow preview; pre-hooks and earlier phases may still execute.
 
 ## Special Hook Commands
 
-- `waitForOnline`: Wait for machine to become reachable (useful after reboot)
-- `waitForOffline`: Wait for machine to become unreachable (useful during reboot)
-
-These behave exactly as in bootstrap hooks: exact-match keywords, not shell commands; anything else, including `waitForOnline && echo up`, runs as a shell script via `sh -c`.
+`waitForOnline` and `waitForOffline` are the same [exact-match wait keywords as in bootstrap hooks](/guides/bootstrap/hooks/#special-hook-commands), not shell commands. A string such as `waitForOnline && echo up` runs via `sh -c` instead. Both use the shared [workflow wait timeouts](/guides/bootstrap/hooks/#wait-timeouts).
 
 ## Environment Variables
 
@@ -61,7 +50,7 @@ Every hook invocation receives:
 |----------|-------|
 | `PANIX_HOOK_PHASE` | `pre` or `post` |
 | `PANIX_CLOSURE` | Store path of the new closure |
-| `PANIX_PROFILE_PATH` | Profile path of the preset; may contain a literal `~` for user-level presets, which expands against the hook-running user's home (the SSH user), not necessarily the deploy target user |
+| `PANIX_PROFILE_PATH` | Profile path of the preset. It can contain a literal `~`; shell parameter expansion doesn't replace it with a home directory. |
 | `PANIX_PREV_GENERATION` | Generation number active before activation, may be empty |
 | `PANIX_ACTIVATION_MODE` | Resolved activation mode, e.g. `switch`; may be empty for presets without a default activation mode |
 | `PANIX_INSTALLABLE` | Installable name |
@@ -71,14 +60,14 @@ Every hook invocation receives:
 
 Show what changes before switching, using `nvd` via `nix run` so it does not need to be installed inside the closure:
 
-```yaml
-machines:
-  web-01:
-    activation_hooks:
-      pre:
-        - nix run nixpkgs#nvd -- diff /run/current-system "$PANIX_CLOSURE"
+```nix
+{
+  machines.web-01.activation_hooks.pre = [
+    ''nix run nixpkgs#nvd -- diff /run/current-system "$PANIX_CLOSURE"''
+  ];
+}
 ```
 
-The diff is informational: Panix does not gate or prompt on activation, so the switch proceeds regardless of what the diff shows.
+Panix does not interpret the diff text or ask for approval. If the diff command exits nonzero, the pre-hook fails and Panix skips activation for that machine.
 
 See the [phase pipeline](/concepts/phases/) for where activation sits in the deploy flow, [Auto Rollback](/guides/auto-rollback/) for what happens when activation itself fails, and the [configuration reference](/configuration/reference/) for the full attribute schema.

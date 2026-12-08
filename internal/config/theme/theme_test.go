@@ -5,14 +5,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goccy/go-yaml"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// clearDerived returns a copy of v with every yaml:"-" (derived) field zeroed, so
+// clearDerived returns a copy of v with every derived field zeroed, so
 // the serializable projection can be compared to a struct literal.
 func clearDerived[T any](v T) T {
 	clearDerivedValue(reflect.ValueOf(&v).Elem())
@@ -25,7 +23,7 @@ func clearDerivedValue(value reflect.Value) {
 	case reflect.Struct:
 		typ := value.Type()
 		for index := range value.NumField() {
-			if typ.Field(index).Tag.Get("yaml") == "-" {
+			if isDerived(typ.Field(index)) {
 				value.Field(index).SetZero()
 
 				continue
@@ -43,89 +41,16 @@ func clearDerivedValue(value reflect.Value) {
 	}
 }
 
-// TestDefaultThemeMatchesLegacyGolden pins the serializable Theme deriving, through
-// every method, the exact style, border, glyph and gradient values of the legacy
-// hard-coded DefaultTheme golden.
+// TestDefaultThemeMatchesLegacyGolden pins the resolved values of the legacy
+// hard-coded DefaultTheme for both default theme entry points.
 func TestDefaultThemeMatchesLegacyGolden(t *testing.T) {
 	t.Parallel()
 
-	expected := legacyResolvedTheme()
-
-	assert.Equal(t, expected, resolveTheme(DefaultTheme()), "DefaultTheme must derive the legacy golden")
+	assertLegacyResolvedTheme(t, DefaultTheme(), "DefaultTheme")
 
 	theme := defaultTheme()
 
-	assert.Equal(t, expected, resolveTheme(&theme), "defaultTheme must derive the legacy golden")
-}
-
-// resolveTheme drives every derivation method of the single Theme into a flat
-// path-keyed map, so the golden can pin each derived value byte-for-byte.
-//
-//nolint:funlen // one entry per derived value
-func resolveTheme(theme *Theme) map[string]any {
-	return map[string]any{
-		"Header.Title": theme.Header.Title.Style,
-
-		"Status.OK":            theme.Status.OK.Style,
-		"Status.Warning":       theme.Status.Warning.Style,
-		"Status.Failed":        theme.Status.Failed.Style,
-		"Status.Running":       theme.Status.Running.Style,
-		"Status.Icons.OK":      theme.Status.Icons.OKBytes,
-		"Status.Icons.Failed":  theme.Status.Icons.FailedBytes,
-		"Status.Icons.Running": theme.Status.Icons.RunningBytes,
-
-		"Table.Border":                       theme.Table.Border.Style,
-		"Table.Row":                          theme.Table.Row.Style,
-		"Table.SelectionHighlightBackground": theme.Table.SelectionHighlightBackground.Style,
-		"Table.SelectionHighlightBorder":     theme.Table.SelectionHighlightBorder.Style,
-
-		"PhaseStatus.Pill": theme.PhaseStatus.Pill.Style,
-
-		"Chars.HeaderSeparator": theme.Chars.HeaderSeparatorBytes,
-		"Chars.SnapshotIcon":    theme.Chars.SnapshotIconBytes,
-		"Chars.ErrorIcon":       theme.Chars.ErrorIconBytes,
-		"Chars.RowSpanMarker":   theme.Chars.RowSpanMarkerBytes,
-		"Chars.HeaderTitleSep":  theme.Chars.HeaderTitleSepBytes,
-		"Chars.PhaseArrow":      theme.Chars.PhaseArrowBytes,
-
-		"Border.Table":        theme.Border.TableGlyphs,
-		"Border.Overlay":      theme.Border.OverlayGlyphs,
-		"Border.Viewport":     theme.Border.ViewportGlyphs,
-		"Border.Notification": theme.Border.NotificationGlyphs,
-
-		"Tree.Enumerator": theme.Tree.Enumerator.Style,
-		"Tree.Branch":     theme.Tree.BranchBytes,
-		"Tree.BranchLast": theme.Tree.BranchLastBytes,
-		"Tree.Vertical":   theme.Tree.VerticalBytes,
-		"Tree.Horizontal": theme.Tree.HorizontalBytes,
-
-		"Footer.HelpKey":               theme.Footer.HelpKey.Style,
-		"Footer.HelpDesc":              theme.Footer.HelpDesc.Style,
-		"Footer.HelpSeparator":         theme.Footer.HelpSeparator.Style,
-		"Footer.HelpSelectedKey":       theme.Footer.HelpSelectedKey.Style,
-		"Footer.HelpSelectedDesc":      theme.Footer.HelpSelectedDesc.Style,
-		"Footer.NotificationBaseStyle": theme.Footer.NotificationBaseStyle.Style,
-
-		"Notification.DefaultFgColor": theme.Notification.DefaultFgColor,
-
-		"Flake.Style":       theme.Flake.Style,
-		"Flake.Icon":        theme.Flake.IconBytes,
-		"Installable.Style": theme.Installable.Style,
-		"Installable.Icon":  theme.Installable.IconBytes,
-		"OutputType.Style":  theme.OutputType.Style,
-		"OutputType.Icon":   theme.OutputType.IconBytes,
-		"Machine.Style":     theme.Machine.Style,
-		"Machine.Icon":      theme.Machine.IconBytes,
-		"Phase.Style":       theme.Phase.Style,
-		"Phase.Icon":        theme.Phase.IconBytes,
-		"Command.Style":     theme.Command.Style,
-		"Command.Icon":      theme.Command.IconBytes,
-		"Error.Style":       theme.Error.Style,
-		"Error.Icon":        theme.Error.IconBytes,
-
-		"Spinner.Frames":   theme.Spinner.FrameBytes,
-		"Spinner.Interval": theme.Spinner.Interval.Duration(),
-	}
+	assertLegacyResolvedTheme(t, &theme, "defaultTheme")
 }
 
 func TestThemeStyleDerive(t *testing.T) {
@@ -221,91 +146,86 @@ func TestBuildFramesAreFreshBytes(t *testing.T) {
 	assert.Equal(t, "⣾", frames[0], "built frames must not alias the theme strings")
 }
 
-func TestThemeYAMLRoundTrip(t *testing.T) {
-	t.Parallel()
-
-	theme := defaultTheme()
-
-	encoded, err := yaml.Marshal(theme)
-	require.NoError(t, err)
-
-	var decoded Theme
-
-	require.NoError(t, yamlx.Decode(encoded, &decoded))
-	decoded = decoded.derive()
-	assert.Equal(t, theme, decoded, "defaultTheme must survive a YAML round-trip unchanged")
-}
-
-// legacyResolvedTheme is the golden copy of the historical hard-coded DefaultTheme,
-// projected through the same path keys as resolveTheme: derivation is
-// behavior-neutral when the two maps are equal.
+// assertLegacyResolvedTheme pairs each resolved field with the value from the
+// historical hard-coded DefaultTheme.
 //
-//nolint:funlen // one entry per derived value
-func legacyResolvedTheme() map[string]any {
+//nolint:funlen // one entry per resolved value
+func assertLegacyResolvedTheme(t *testing.T, theme *Theme, source string) {
+	t.Helper()
+
 	borderStyle := legacyForegroundStyle("#6272A4", false)
+	frames := [][]byte{[]byte("⣾"), []byte("⣽"), []byte("⣻"), []byte("⢿"), []byte("⡿"), []byte("⣟"), []byte("⣯"), []byte("⣷")}
 
-	return map[string]any{
-		"Header.Title": legacyForegroundStyle("#00ADD8", true),
+	fields := []struct {
+		path     string
+		got      any
+		expected any
+	}{
+		{"Header.Title", theme.Header.Title.Style, legacyForegroundStyle("#00ADD8", true)},
 
-		"Status.OK":            legacyForegroundStyle("#50FA7B", false),
-		"Status.Warning":       legacyForegroundStyle("#FFB86C", false),
-		"Status.Failed":        legacyForegroundStyle("#FF5555", false),
-		"Status.Running":       legacyForegroundStyle("#00BFFF", false),
-		"Status.Icons.OK":      legacyRuneBytes('✅'),
-		"Status.Icons.Failed":  legacyRuneBytes('🔴'),
-		"Status.Icons.Running": legacyRuneBytes('🔄'),
+		{"Status.OK", theme.Status.OK.Style, legacyForegroundStyle("#50FA7B", false)},
+		{"Status.Warning", theme.Status.Warning.Style, legacyForegroundStyle("#FFB86C", false)},
+		{"Status.Failed", theme.Status.Failed.Style, legacyForegroundStyle("#FF5555", false)},
+		{"Status.Running", theme.Status.Running.Style, legacyForegroundStyle("#00BFFF", false)},
+		{"Status.Icons.OK", theme.Status.Icons.OKBytes, legacyRuneBytes('✅')},
+		{"Status.Icons.Failed", theme.Status.Icons.FailedBytes, legacyRuneBytes('🔴')},
+		{"Status.Icons.Running", theme.Status.Icons.RunningBytes, legacyRuneBytes('🔄')},
 
-		"Table.Border":                       borderStyle,
-		"Table.Row":                          legacyForegroundStyle("#F8F8F2", false),
-		"Table.SelectionHighlightBackground": legacyBackgroundStyle("#3B3258"),
-		"Table.SelectionHighlightBorder":     legacyBackgroundStyle("#BD93F9"),
+		{"Table.Border", theme.Table.Border.Style, borderStyle},
+		{"Table.Row", theme.Table.Row.Style, legacyForegroundStyle("#F8F8F2", false)},
+		{"Table.SelectionHighlightBackground", theme.Table.SelectionHighlightBackground.Style, legacyBackgroundStyle("#3B3258")},
+		{"Table.SelectionHighlightBorder", theme.Table.SelectionHighlightBorder.Style, legacyBackgroundStyle("#BD93F9")},
 
-		"PhaseStatus.Pill": style.NewStyle().Foreground(style.Color("#FFFFFF")).Bold(true).Padding(0, 1),
+		{"PhaseStatus.Pill", theme.PhaseStatus.Pill.Style, style.NewStyle().Foreground(style.Color("#FFFFFF")).Bold(true).Padding(0, 1)},
 
-		"Chars.HeaderSeparator": []byte("│"),
-		"Chars.SnapshotIcon":    legacyRuneBytes('◉'),
-		"Chars.ErrorIcon":       legacyRuneBytes('✗'),
-		"Chars.RowSpanMarker":   legacyRuneBytes('󱞩'),
-		"Chars.HeaderTitleSep":  []byte(":"),
-		"Chars.PhaseArrow":      legacyRuneBytes('󰜴'),
+		{"Chars.HeaderSeparator", theme.Chars.HeaderSeparatorBytes, []byte("│")},
+		{"Chars.SnapshotIcon", theme.Chars.SnapshotIconBytes, legacyRuneBytes('◉')},
+		{"Chars.ErrorIcon", theme.Chars.ErrorIconBytes, legacyRuneBytes('✗')},
+		{"Chars.RowSpanMarker", theme.Chars.RowSpanMarkerBytes, legacyRuneBytes('󱞩')},
+		{"Chars.HeaderTitleSep", theme.Chars.HeaderTitleSepBytes, []byte(":")},
+		{"Chars.PhaseArrow", theme.Chars.PhaseArrowBytes, legacyRuneBytes('󰜴')},
 
-		"Border.Table":        style.NormalBorder(),
-		"Border.Overlay":      style.NormalBorder(),
-		"Border.Viewport":     style.RoundedBorder(),
-		"Border.Notification": style.RoundedBorder(),
+		{"Border.Table", theme.Border.TableGlyphs, style.NormalBorder()},
+		{"Border.Overlay", theme.Border.OverlayGlyphs, style.NormalBorder()},
+		{"Border.Viewport", theme.Border.ViewportGlyphs, style.RoundedBorder()},
+		{"Border.Notification", theme.Border.NotificationGlyphs, style.RoundedBorder()},
 
-		"Tree.Enumerator": borderStyle,
-		"Tree.Branch":     []byte("├"),
-		"Tree.BranchLast": []byte("╰"),
-		"Tree.Vertical":   []byte("│"),
-		"Tree.Horizontal": []byte("─"),
+		{"Tree.Enumerator", theme.Tree.Enumerator.Style, borderStyle},
+		{"Tree.Branch", theme.Tree.BranchBytes, []byte("├")},
+		{"Tree.BranchLast", theme.Tree.BranchLastBytes, []byte("╰")},
+		{"Tree.Vertical", theme.Tree.VerticalBytes, []byte("│")},
+		{"Tree.Horizontal", theme.Tree.HorizontalBytes, []byte("─")},
 
-		"Footer.HelpKey":               style.NewStyle().Foreground(style.Color("#FFFFFF")),
-		"Footer.HelpDesc":              style.NewStyle().Foreground(style.Color("#8e8e8e")),
-		"Footer.HelpSeparator":         style.NewStyle().Foreground(style.Color("#6272A4")),
-		"Footer.HelpSelectedKey":       style.NewStyle().Foreground(style.Color("#8BE9FD")).Bold(true),
-		"Footer.HelpSelectedDesc":      style.NewStyle().Foreground(style.Color("#568CAF")),
-		"Footer.NotificationBaseStyle": style.NewStyle().Bold(true),
+		{"Footer.HelpKey", theme.Footer.HelpKey.Style, style.NewStyle().Foreground(style.Color("#FFFFFF"))},
+		{"Footer.HelpDesc", theme.Footer.HelpDesc.Style, style.NewStyle().Foreground(style.Color("#8e8e8e"))},
+		{"Footer.HelpSeparator", theme.Footer.HelpSeparator.Style, style.NewStyle().Foreground(style.Color("#6272A4"))},
+		{"Footer.HelpSelectedKey", theme.Footer.HelpSelectedKey.Style, style.NewStyle().Foreground(style.Color("#8BE9FD")).Bold(true)},
+		{"Footer.HelpSelectedDesc", theme.Footer.HelpSelectedDesc.Style, style.NewStyle().Foreground(style.Color("#568CAF"))},
+		{"Footer.NotificationBaseStyle", theme.Footer.NotificationBaseStyle.Style, style.NewStyle().Bold(true)},
 
-		"Notification.DefaultFgColor": style.Color("#B4B4B4"),
+		{"Notification.DefaultFgColor", theme.Notification.DefaultFgColor, style.Color("#B4B4B4")},
 
-		"Flake.Style":       legacyForegroundStyle("#F1FA8C", true),
-		"Flake.Icon":        legacyRuneBytes('📁'),
-		"Installable.Style": legacyForegroundStyle("#FFB86C", false),
-		"Installable.Icon":  legacyRuneBytes('📦'),
-		"OutputType.Style":  legacyForegroundStyle("#F8D97C", false),
-		"OutputType.Icon":   legacyRuneBytes('🧬'),
-		"Machine.Style":     legacyForegroundStyle("#8BE9FD", false),
-		"Machine.Icon":      legacyRuneBytes('💻'),
-		"Phase.Style":       legacyForegroundStyle("#FF79C6", false),
-		"Phase.Icon":        legacyRuneBytes('📋'),
-		"Command.Style":     legacyForegroundStyle("#BD93F9", false),
-		"Command.Icon":      legacyRuneBytes('⚙'),
-		"Error.Style":       legacyForegroundStyle("#FF5555", false),
-		"Error.Icon":        legacyRuneBytes('✗'),
+		{"Flake.Style", theme.Flake.Style, legacyForegroundStyle("#F1FA8C", true)},
+		{"Flake.Icon", theme.Flake.IconBytes, legacyRuneBytes('📁')},
+		{"Installable.Style", theme.Installable.Style, legacyForegroundStyle("#FFB86C", false)},
+		{"Installable.Icon", theme.Installable.IconBytes, legacyRuneBytes('📦')},
+		{"OutputType.Style", theme.OutputType.Style, legacyForegroundStyle("#F8D97C", false)},
+		{"OutputType.Icon", theme.OutputType.IconBytes, legacyRuneBytes('🧬')},
+		{"Machine.Style", theme.Machine.Style, legacyForegroundStyle("#8BE9FD", false)},
+		{"Machine.Icon", theme.Machine.IconBytes, legacyRuneBytes('💻')},
+		{"Phase.Style", theme.Phase.Style, legacyForegroundStyle("#FF79C6", false)},
+		{"Phase.Icon", theme.Phase.IconBytes, legacyRuneBytes('📋')},
+		{"Command.Style", theme.Command.Style, legacyForegroundStyle("#BD93F9", false)},
+		{"Command.Icon", theme.Command.IconBytes, legacyRuneBytes('⚙')},
+		{"Error.Style", theme.Error.Style, legacyForegroundStyle("#FF5555", false)},
+		{"Error.Icon", theme.Error.IconBytes, legacyRuneBytes('✗')},
 
-		"Spinner.Frames":   [][]byte{[]byte("⣾"), []byte("⣽"), []byte("⣻"), []byte("⢿"), []byte("⡿"), []byte("⣟"), []byte("⣯"), []byte("⣷")},
-		"Spinner.Interval": time.Second / 10,
+		{"Spinner.Frames", theme.Spinner.FrameBytes, frames},
+		{"Spinner.Interval", theme.Spinner.Interval.Duration(), time.Second / 10},
+	}
+
+	for _, field := range fields {
+		assert.Equal(t, field.expected, field.got, "%s must derive the legacy golden: %s", source, field.path)
 	}
 }
 

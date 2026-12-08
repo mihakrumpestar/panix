@@ -9,9 +9,9 @@ import (
 	logs_command "github.com/mihakrumpestar/panix/internal/logs/command"
 	log_sphase "github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
-	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
+	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -65,6 +65,7 @@ type ExecOptions struct {
 	skipIfLocal           bool
 	disableAutoSSHCommand bool
 	trim                  bool
+	localEnv              []string
 	onFailure             func(*logs_command.CommandLog, error) error
 	onSuccess             func(*logs_command.CommandLog) error
 	onDryRun              func()
@@ -81,6 +82,15 @@ func SkipIfLocal() ExecOption {
 func DisableAutoSSHCommand() ExecOption {
 	return func(excOpt *ExecOptions) {
 		excOpt.disableAutoSSHCommand = true
+	}
+}
+
+// LocalEnv overlays the local subprocess environment with KEY=VALUE pairs
+// without adding them to logged argv. It does not set the remote environment
+// or affect lookup of the executable itself.
+func LocalEnv(env ...string) ExecOption {
+	return func(excOpt *ExecOptions) {
+		excOpt.localEnv = append(excOpt.localEnv, env...)
 	}
 }
 
@@ -112,80 +122,135 @@ func Trim() ExecOption {
 	}
 }
 
-func (ex *Executioner) Exec(description, statusIfRunning, statusIfFailed string, commandWithArgs []string, opts ...ExecOption) error {
-	excOpt := &ExecOptions{}
+func collectExecOptions(opts []ExecOption) *ExecOptions {
+	options := new(ExecOptions)
 	for _, opt := range opts {
-		opt(excOpt)
+		opt(options)
 	}
 
-	var isLocal bool
+	return options
+}
 
+func validateExecOptions(opts *ExecOptions) error {
+	if opts.onSuccess != nil && opts.onDryRun == nil {
+		return errors.New("OnDryRun is mandatory when OnSuccess is provided - every command with OnSuccess must handle dry-run mode")
+	}
+
+	return nil
+}
+
+func (ex *Executioner) Exec(description, statusIfRunning, statusIfFailed string, commandWithArgs []string, opts ...ExecOption) error {
+	options := collectExecOptions(opts)
 	machine := ex.conf.Machine
-	if machine != nil {
-		isLocal = machine.GetActiveSSH().IsLocal()
-	}
 
-	noMachineOrLocal := machine == nil || isLocal
-	if noMachineOrLocal && excOpt.skipIfLocal {
+	noMachineOrLocal := machine == nil || machine.GetActiveSSH().IsLocal()
+	if noMachineOrLocal && options.skipIfLocal {
 		return nil
 	}
 
-	if noMachineOrLocal || excOpt.disableAutoSSHCommand {
-		return ex.shellStream(description, statusIfRunning, statusIfFailed, commandWithArgs, excOpt)
+	if !noMachineOrLocal && !options.disableAutoSSHCommand {
+		commandWithArgs = sshCommandWithArgs(machine.GetActiveSSH(), commandWithArgs)
 	}
 
-	return ex.sshStream(description, statusIfRunning, statusIfFailed, commandWithArgs, excOpt)
+	err := validateExecOptions(options)
+	if err != nil {
+		return err
+	}
+
+	return ex.shellStream(description, statusIfRunning, statusIfFailed, commandWithArgs, options)
 }
 
 func (ex *Executioner) ExecFn(description, statusIfRunning, statusIfFailed string, execFunc func(*logs_command.CommandLog) error) error {
-	commandLog := ex.conf.PhaseLog.NewCommand(ex.phaseXpath, description, statusIfRunning, statusIfFailed, nil, 0)
+	run, endLog := ex.startLoggedExecution(description, statusIfRunning, statusIfFailed, nil, nil)
+	defer endLog()
 
-	endLog := ex.startCommandLog(commandLog, description, statusIfRunning, nil)
-
-	var execErr error
-
-	defer func() {
-		endLog(execErr, commandLog)
-	}()
-
-	if ex.conf.DryRun {
-		return nil
+	if !ex.conf.DryRun {
+		run.result = execFunc(run.log)
 	}
 
-	execErr = execFunc(commandLog)
-
-	return execErr
+	return run.result
 }
 
-func (ex *Executioner) startCommandLog(
-	commandLog *logs_command.CommandLog,
-	description,
-	statusIfRunning string,
-	command *buffer.LineBuf,
-) func(error, *logs_command.CommandLog) {
+// loggedExecution keeps the result for the timer separate from the returned
+// error. In particular, a PTY startup error is returned but not logged as
+// a process result.
+type loggedExecution struct {
+	log    *logs_command.CommandLog
+	opts   *ExecOptions
+	result error
+}
+
+func (ex *Executioner) startLoggedExecution(
+	description, statusIfRunning, statusIfFailed string,
+	displayArgv []string,
+	opts *ExecOptions,
+) (*loggedExecution, func()) {
+	var maxOutputLines uint64
+	if opts != nil && opts.trim {
+		maxOutputLines = ex.conf.MaxOutputLines
+	}
+
+	commandLog := ex.conf.PhaseLog.NewCommand(
+		ex.phaseXpath, description, statusIfRunning, statusIfFailed, displayArgv, maxOutputLines,
+	)
 	commandLog.TimeAndState.StartTimer()
 
 	ctx := log.With().
 		Str("xpath", ex.conf.Xpath.String()).
 		Any("phase", ex.conf.Phase).
 		Str("description", description)
-	if command.Len() > 0 {
-		ctx = ctx.Str("command", command.String())
+	if commandLog.Command.Len() > 0 {
+		ctx = ctx.Str("command", commandLog.Command.String())
 	}
 
 	sublog := ctx.Logger()
 
 	sublog.Info().Str("event", "command_start").Str("status_running", statusIfRunning).Msg("command started")
 
-	return func(err error, commandLog *logs_command.CommandLog) {
-		commandLog.TimeAndState.EndTimerWithError(err)
+	run := &loggedExecution{log: commandLog, opts: opts}
+
+	return run, func() {
+		commandLog.TimeAndState.EndTimerWithError(run.result)
 		duration, _ := commandLog.TimeAndState.Load().Duration()
 
-		logger.ResultEvent(sublog, "command finished", err, func(event *zerolog.Event) {
+		logger.ResultEvent(sublog, "command finished", run.result, func(event *zerolog.Event) {
 			event.Str("event", "command_end").Dur("duration", duration).
 				Str("output", string(style.StripANSI(commandLog.Output.Bytes())))
 		})
 
 		ex.conf.OnUpdateHook()
 	}
+}
+
+// runProcess publishes the running log before the dry-run handler or any process
+// starts. Entering this step does not itself set the logged result.
+func (ex *Executioner) runProcess(run *loggedExecution, execute func() error) error {
+	ex.conf.OnUpdateHook()
+
+	if !ex.conf.DryRun {
+		return execute()
+	}
+
+	if run.opts.onDryRun != nil {
+		run.opts.onDryRun()
+	} else if run.opts.onSuccess != nil {
+		return errors.New("OnDryRun is mandatory when OnSuccess is provided - please provide dry-run handling")
+	}
+
+	return nil
+}
+
+// finishProcess runs the result hook before ending the log. The timer records
+// the hook's unwrapped result; only the returned error carries the status.
+func (run *loggedExecution) finishProcess(err error, statusIfFailed string) error {
+	switch {
+	case err != nil && run.opts.onFailure != nil:
+		err = run.opts.onFailure(run.log, err)
+	case err == nil && run.opts.onSuccess != nil:
+		err = run.opts.onSuccess(run.log)
+	}
+
+	run.result = err
+
+	return errors.Wrap(err, statusIfFailed)
 }

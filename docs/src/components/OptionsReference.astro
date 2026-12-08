@@ -1,0 +1,578 @@
+---
+import { Icon } from '@astrojs/starlight/components';
+import generatedOptions from '../generated/options.json';
+
+type PanixOption = {
+	name: string;
+	group: string;
+	description: string;
+	type: string;
+	default: string | null;
+	required: boolean;
+	example: string | null;
+};
+
+const options: PanixOption[] = generatedOptions;
+const groups = new Map<string, PanixOption[]>();
+for (const option of options) {
+	const group = groups.get(option.group);
+	if (group) group.push(option);
+	else groups.set(option.group, [option]);
+}
+for (const group of groups.values()) group.sort((a, b) => a.name.localeCompare(b.name, 'en'));
+
+const allOptions = `Showing all ${options.length} ${options.length === 1 ? 'option' : 'options'}`;
+---
+
+<div class="options-index not-content" data-options-index>
+	<p class="options-intro">Find settings for <code>panix.nix</code>.</p>
+	{options.length > 0 ? (
+		<>
+			<form class="option-search" role="search" aria-label="Configuration options" hidden>
+				<label for="option-query" class="sr-only">Search options</label>
+				<Icon name="magnifier" size="1.25rem" />
+				<input
+					id="option-query"
+					name="query"
+					type="search"
+					placeholder="Search by path or description"
+					autocomplete="off"
+					autocapitalize="off"
+					spellcheck="false"
+				/>
+				<button type="button" class="clear-query" data-clear-query aria-label="Clear search" hidden>Clear</button>
+			</form>
+			<noscript><p class="search-hint">Use Find in Page to look up an option below.</p></noscript>
+			<div class="results-toolbar">
+				<p class="result-count" role="status" data-option-count>{allOptions}</p>
+				<details class="path-guide">
+					<summary>How to read this reference</summary>
+					<p>
+						Replace placeholders such as <code>&lt;flake&gt;</code> and <code>&lt;machine&gt;</code> with your own names.
+						With <strong>single-target shorthand</strong>, omit <code>machines</code> and set machine options directly on
+						an output of any type. The output name is also the machine key. See the
+						<a href="/configuration/reference/#fleet-and-targets">configuration reference</a> for examples.
+					</p>
+					<p>
+						Write paths Panix uses at runtime as quoted strings, such as <code>"./keys/id_ed25519"</code>, not <code>./keys/id_ed25519</code>.
+						Don't interpolate Nix paths or packages into option strings; that can attach a Nix store dependency.
+					</p>
+					<p>
+						A command list starts with the executable, for example <code>[ "nix" "build" ]</code>, and cannot be empty or contain empty strings.
+					</p>
+					<p>A default here is a schema default. Some <code>null</code> values, such as unset base flags, select a runtime default.</p>
+				</details>
+			</div>
+			<div class="empty-state" data-option-empty hidden>
+				<strong>No matching options</strong>
+				<p>Try a shorter path or a word from the description.</p>
+			</div>
+			<div class="option-groups">
+				{Array.from(groups, ([name, entries], index) => (
+					<section data-option-group aria-labelledby={`option-group-${index}`}>
+						<h2 class="group-title" id={`option-group-${index}`}>{name}</h2>
+						<div class="option-rows">
+							{entries.map((option) => {
+								const id = `option-${option.name}`;
+								const segments = option.name.split('.');
+								return (
+									<article class="option-row" data-option id={id}>
+										<h3>
+											<a class="option-path" href={`#${encodeURIComponent(id)}`}>
+												<code data-option-name>{segments.map((part, i) => i === segments.length - 1 ? part : <>{part}.<wbr /></>)}</code>
+												<span class="anchor-mark" aria-hidden="true">#</span>
+											</a>
+										</h3>
+										<div class="option-body">
+											<p class="option-description" data-option-description>{option.description}</p>
+											<div class="option-meta">
+												{option.required && <span class="required">Required</span>}
+												<dl class="option-facts">
+													<div>
+														<dt>Type</dt>
+														<dd><code>{option.type}</code></dd>
+													</div>
+													{(option.default !== null || !option.required) && (
+														<div>
+															<dt>Default</dt>
+															<dd>{option.default !== null ? <code>{option.default}</code> : 'Not declared'}</dd>
+														</div>
+													)}
+													{option.example !== null && (
+														<div>
+															<dt>Example</dt>
+															<dd><code>{option.example}</code></dd>
+														</div>
+													)}
+												</dl>
+											</div>
+										</div>
+									</article>
+								);
+							})}
+						</div>
+					</section>
+				))}
+			</div>
+		</>
+	) : <p>No options are available.</p>}
+</div>
+
+<script>
+	type Span = { start: number; end: number };
+
+	const keepText = (element: HTMLElement, dotted = false) => ({
+		element,
+		dotted,
+		text: element.textContent ?? '',
+		original: Array.from(element.childNodes),
+		marked: false,
+	});
+
+	// RegExp gives offsets in the original text, including for mixed-case matches.
+	const literal = (term: string) => new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+
+	const hits = (text: string, terms: RegExp[]) => terms.map((term) =>
+		Array.from(text.matchAll(term), ({ 0: match, index }) => ({ start: index, end: index + match.length })),
+	);
+
+	function showMatches(field: ReturnType<typeof keepText>, spans: Span[]) {
+		if (!spans.length) {
+			if (field.marked) field.element.replaceChildren(...field.original);
+			field.marked = false;
+			return;
+		}
+
+		const merged: Span[] = [];
+		for (const span of spans.sort((a, b) => a.start - b.start)) {
+			const previous = merged.at(-1);
+			if (previous && span.start <= previous.end) previous.end = Math.max(previous.end, span.end);
+			else merged.push(span);
+		}
+
+		// Rebuild only the text inside the linked path or description. Keep the
+		// option's anchor and wrap points, even when a match crosses a dot.
+		const append = (parent: DocumentFragment | HTMLElement, text: string) => {
+			if (!field.dotted) {
+				parent.append(text);
+				return;
+			}
+			const parts = text.split('.');
+			for (const [i, part] of parts.entries()) {
+				if (i === parts.length - 1) parent.append(part);
+				else parent.append(`${part}.`, document.createElement('wbr'));
+			}
+		};
+		const fragment = document.createDocumentFragment();
+		let cursor = 0;
+		for (const { start, end } of merged) {
+			append(fragment, field.text.slice(cursor, start));
+			const mark = document.createElement('mark');
+			append(mark, field.text.slice(start, end));
+			fragment.append(mark);
+			cursor = end;
+		}
+		append(fragment, field.text.slice(cursor));
+		field.element.replaceChildren(fragment);
+		field.marked = true;
+	}
+
+	const index = document.querySelector<HTMLElement>('[data-options-index]');
+	const form = index?.querySelector('form');
+	const input = form?.querySelector('input');
+	const clear = form?.querySelector<HTMLButtonElement>('[data-clear-query]');
+	const count = index?.querySelector<HTMLElement>('[data-option-count]');
+	const empty = index?.querySelector<HTMLElement>('[data-option-empty]');
+
+	if (index && form && input && clear && count && empty) {
+		const groups = Array.from(index.querySelectorAll<HTMLElement>('[data-option-group]'), (group) => ({
+			group,
+			rows: Array.from(group.querySelectorAll<HTMLElement>('[data-option]'), (row) => ({
+				row,
+				name: keepText(row.querySelector<HTMLElement>('[data-option-name]')!, true),
+				description: keepText(row.querySelector<HTMLElement>('[data-option-description]')!),
+			})),
+		}));
+		const allOptions = count.textContent;
+
+		const render = (query: string) => {
+			const terms = query ? [...new Set(query.split(/\s+/))].map(literal) : [];
+			let visible = 0;
+			for (const { group, rows } of groups) {
+				let matches = 0;
+				for (const { row, name, description } of rows) {
+					const nameHits = hits(name.text, terms);
+					const descriptionHits = hits(description.text, terms);
+					const match = terms.every((_, i) => nameHits[i].length > 0 || descriptionHits[i].length > 0);
+					row.hidden = !match;
+					showMatches(name, match ? nameHits.flat() : []);
+					showMatches(description, match ? descriptionHits.flat() : []);
+					if (match) matches++;
+				}
+				group.hidden = matches === 0;
+				visible += matches;
+			}
+			const message = query ? `${visible} ${visible === 1 ? 'match' : 'matches'}` : allOptions;
+			if (count.textContent !== message) count.textContent = message;
+			empty.hidden = visible > 0;
+			clear.hidden = input.value === '';
+		};
+
+		const linkedOption = (url: URL) => {
+			try {
+				const row = document.getElementById(decodeURIComponent(url.hash.slice(1)));
+				return row?.matches('[data-option]') && index.contains(row) ? row : null;
+			} catch {
+				// An invalid percent escape is not an option link.
+				return null;
+			}
+		};
+
+		const update = () => {
+			const query = input.value.trim();
+			render(query);
+			const url = new URL(location.href);
+			if (query) url.searchParams.set('query', query);
+			else url.searchParams.delete('query');
+			if (linkedOption(url)?.hidden) url.hash = '';
+			if (url.href !== location.href) history.replaceState(history.state, '', url);
+		};
+
+		const restore = () => {
+			const url = new URL(location.href);
+			input.value = url.searchParams.get('query') ?? '';
+			render(input.value.trim());
+
+			// A direct link to an option takes precedence over a stale filter.
+			const target = linkedOption(url);
+			if (target?.hidden) {
+				input.value = '';
+				render('');
+				url.searchParams.delete('query');
+				history.replaceState(history.state, '', url);
+				target.scrollIntoView();
+			}
+		};
+
+		input.addEventListener('input', update);
+		form.addEventListener('submit', (event) => {
+			event.preventDefault();
+			update();
+		});
+		clear.addEventListener('click', () => {
+			input.value = '';
+			input.focus();
+			update();
+		});
+		window.addEventListener('popstate', restore);
+
+		form.hidden = false;
+		restore();
+	}
+</script>
+
+<style>
+	/* Keep Starlight's page title and skip link, but compose this page as a finder. */
+	:global(main:has([data-options-index])) {
+		--sl-content-width: 64rem;
+	}
+
+	:global(main:has([data-options-index]) > .content-panel) {
+		border-block-start: 0;
+	}
+
+	:global(main:has([data-options-index]) > .content-panel > .sl-container) {
+		margin-inline: auto;
+	}
+
+	:global(main:has([data-options-index]) > .content-panel:has(#_top)) {
+		padding-block: clamp(1.875rem, 4.5vw, 4rem) 0;
+	}
+
+	:global(main:has([data-options-index]) > .content-panel:has([data-options-index])) {
+		padding-block-start: 0.5rem;
+	}
+
+	:global(main:has([data-options-index]) #_top) {
+		margin: 0;
+		font-size: clamp(2.625rem, 5vw, 4.25rem);
+		font-weight: 700;
+		line-height: 1.05;
+		letter-spacing: -0.055em;
+	}
+
+	.options-index [hidden] {
+		display: none;
+	}
+
+	.options-intro {
+		color: var(--sl-color-gray-1);
+		font-size: var(--sl-text-lg);
+	}
+
+	.options-intro code,
+	.path-guide a {
+		color: var(--sl-color-accent-high);
+	}
+
+	.option-search {
+		display: flex;
+		align-items: center;
+		gap: 0.875rem;
+		margin-block-start: 1.25rem;
+		padding-inline: clamp(0.875rem, 3vw, 1.25rem) 0.375rem;
+		border: 1px solid color-mix(in srgb, var(--sl-color-accent) 44%, var(--sl-color-gray-5));
+		border-radius: 0.625rem;
+		background: var(--sl-color-gray-6);
+		color: var(--sl-color-accent);
+		box-shadow: 0 14px 32px -22px rgb(0 0 0 / 0.8);
+	}
+
+	.option-search:focus-within {
+		border-color: var(--sl-color-accent);
+		outline: 1px solid var(--sl-color-accent);
+	}
+
+	.option-search input {
+		flex: 1 1 0;
+		min-width: 0;
+		min-height: clamp(3.125rem, 6vw, 3.75rem);
+		padding: 0;
+		border: 0;
+		outline: none;
+		background: transparent;
+		color: var(--sl-color-white);
+		font: inherit;
+		font-size: clamp(1rem, 2vw, 1.1875rem);
+	}
+
+	.option-search input::placeholder {
+		color: var(--sl-color-gray-2);
+	}
+
+	.option-search input::-webkit-search-cancel-button {
+		display: none;
+	}
+
+	.clear-query {
+		min-height: 2.75rem;
+		padding-inline: 0.875rem;
+		border-radius: 0.375rem;
+		color: var(--sl-color-accent-high);
+		font-size: var(--sl-text-sm);
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.clear-query:hover {
+		background: var(--sl-color-gray-5);
+	}
+
+	.clear-query:focus-visible,
+	.path-guide summary:focus-visible,
+	.option-path:focus-visible {
+		outline: 2px solid var(--sl-color-accent);
+		outline-offset: 3px;
+	}
+
+	.results-toolbar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.375rem 1rem;
+		margin-block: 0.75rem 1.625rem;
+	}
+
+	.search-hint,
+	.result-count {
+		color: var(--sl-color-gray-2);
+		font-size: var(--sl-text-sm);
+	}
+
+	.result-count {
+		font-variant-numeric: tabular-nums;
+	}
+
+	.path-guide {
+		max-inline-size: 34rem;
+		color: var(--sl-color-gray-2);
+		font-size: var(--sl-text-sm);
+	}
+
+	.path-guide summary {
+		color: var(--sl-color-gray-1);
+		cursor: pointer;
+	}
+
+	.path-guide summary:hover {
+		color: var(--sl-color-white);
+	}
+
+	.path-guide p {
+		margin-block-start: 0.5rem;
+		padding-inline-start: 0.75rem;
+		border-inline-start: 1px solid var(--sl-color-gray-4);
+		overflow-wrap: anywhere;
+	}
+
+	.path-guide a {
+		text-decoration: underline;
+		text-underline-offset: 0.15em;
+	}
+
+	.empty-state {
+		padding-block: 2rem;
+		border-block: 1px solid var(--sl-color-gray-5);
+		color: var(--sl-color-gray-2);
+	}
+
+	.empty-state strong {
+		color: var(--sl-color-white);
+		font-size: var(--sl-text-lg);
+	}
+
+	.option-groups {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: clamp(1.625rem, 4vw, 2.5rem);
+	}
+
+	.group-title {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		margin-block-end: 0.25rem;
+		color: var(--sl-color-gray-2);
+		font: 600 0.75rem/1.5 var(--sl-font-mono, var(--sl-font-system-mono));
+		letter-spacing: 0.12em;
+		text-transform: uppercase;
+	}
+
+	.group-title::after {
+		content: '';
+		flex: 1;
+		height: 1px;
+		background: var(--sl-color-gray-5);
+	}
+
+	.option-row {
+		padding-block: 0.875rem 1rem;
+	}
+
+	.option-row:not([hidden]) ~ .option-row:not([hidden]) {
+		border-block-start: 1px solid var(--sl-color-gray-5);
+	}
+
+	.option-row:target {
+		background: color-mix(in srgb, var(--sl-color-accent-low) 48%, transparent);
+		box-shadow: -3px 0 var(--sl-color-accent);
+	}
+
+	.option-path {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.5rem;
+		color: var(--sl-color-accent-high);
+		font-size: clamp(1rem, 1.25vw, 1.125rem);
+		font-weight: 650;
+		line-height: 1.5;
+		text-decoration: none;
+		overflow-wrap: anywhere;
+	}
+
+	.option-path:hover code {
+		text-decoration: underline;
+		text-underline-offset: 0.2em;
+	}
+
+	.option-path code {
+		min-width: 0;
+	}
+
+	.anchor-mark {
+		color: var(--sl-color-gray-2);
+		font-weight: 400;
+	}
+
+	.option-body {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 0.5rem;
+		margin-block-start: 0.375rem;
+	}
+
+	.option-description {
+		color: var(--sl-color-gray-1);
+		white-space: pre-line;
+		overflow-wrap: anywhere;
+	}
+
+	.option-meta {
+		min-width: 0;
+	}
+
+	.option-facts {
+		display: grid;
+		gap: 0.1875rem;
+		color: var(--sl-color-gray-2);
+		font-size: 0.8125rem;
+		line-height: 1.5;
+		overflow-wrap: anywhere;
+	}
+
+	.option-facts > div {
+		display: grid;
+		grid-template-columns: 3.5rem minmax(0, 1fr);
+		align-items: baseline;
+		gap: 0.5rem;
+	}
+
+	.option-facts dt {
+		color: var(--sl-color-gray-2);
+		font-weight: 600;
+	}
+
+	.option-facts dd {
+		margin: 0;
+	}
+
+	.option-facts code {
+		padding: 0.0625rem 0.25rem;
+		border-radius: 0.1875rem;
+		background-color: var(--sl-color-bg-inline-code);
+		color: var(--sl-color-white);
+		font-family: var(--sl-font-mono, var(--sl-font-system-mono));
+		white-space: pre-wrap;
+	}
+
+	.required {
+		display: inline-block;
+		margin-block-end: 0.375rem;
+		padding: 0.1em 0.45em;
+		border-radius: 0.25rem;
+		background: var(--sl-color-orange-low);
+		color: var(--sl-color-orange-high);
+		font-size: 0.75rem;
+		line-height: 1.5;
+	}
+
+	.options-index :global(mark) {
+		border-radius: 0.125em;
+		background: var(--sl-color-purple-high);
+		color: var(--sl-color-black);
+	}
+
+	@media (min-width: 46rem) {
+		.option-body {
+			grid-template-columns: minmax(0, 1fr) minmax(16rem, 33%);
+			gap: 1.5rem;
+		}
+
+		.option-meta {
+			padding-inline-start: 1rem;
+			border-inline-start: 1px solid var(--sl-color-gray-5);
+		}
+	}
+</style>

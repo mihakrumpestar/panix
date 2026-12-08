@@ -9,22 +9,52 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func newBootstrapFleetLeaf(mach *machine.Machine) *fleet.FleetLeaf {
-	leaf := &fleet.FleetLeaf{
+	return &fleet.FleetLeaf{
 		Machine: mach,
 		Installable: &installable.Installable{
+			Nix:       *testutil.NewNixConfig(),
 			Preset:    installable.Preset{Bootstrap: installable.BootstrapNixOS},
 			MetaBuild: &installable.MetaBuild{Closure: "/nix/store/closure"},
 		},
 	}
-	structdefault.Apply(&leaf.Installable.Nix)
+}
 
-	return leaf
+func TestRunPhase_RequiresBuiltClosure(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		metaBuild *installable.MetaBuild
+	}{
+		{name: "missing build metadata"},
+		{name: "empty closure", metaBuild: &installable.MetaBuild{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mach := newActivateMachine(t, true)
+			mach.MetaInspect.Store(&machine.MetaInspect{Inspected: true, IsRoot: true, IsRootProbed: true})
+			leaf := newBootstrapFleetLeaf(mach)
+			leaf.Installable.MetaBuild = tt.metaBuild
+
+			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
+
+			var runErr error
+
+			require.NotPanics(t, func() {
+				runErr = Handler{}.RunPhase(exc, leaf)
+			})
+			assert.Empty(t, testutil.CommandLines(t, phaseLog), "refusal must happen before any command")
+			require.ErrorContains(t, runErr, "requires the build phase to have produced a closure")
+		})
+	}
 }
 
 // Unknown inspect metadata must never select the destructive NixOS install

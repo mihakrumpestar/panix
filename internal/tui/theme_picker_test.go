@@ -7,7 +7,6 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config/theme"
 	"github.com/mihakrumpestar/panix/internal/tui/footer"
-	"github.com/mihakrumpestar/panix/internal/workflow"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/tui/zeroterm"
 	"github.com/stretchr/testify/assert"
@@ -34,6 +33,33 @@ func mustOpenThemePicker(t *testing.T, mdl *model) {
 	mdl.Update(zeroterm.KeyPressMsg{Key: "ctrl+t"})
 
 	require.True(t, mdl.themePicker.open, "ctrl+t should open the theme picker")
+}
+
+func openTestThemePicker(t *testing.T, configContent string) *model {
+	t.Helper()
+
+	mdl := themeOverlayModel(t, configContent)
+	mustOpenThemePicker(t, mdl)
+
+	return mdl
+}
+
+func previewNextTheme(t *testing.T, mdl *model) {
+	t.Helper()
+
+	mdl.Update(zeroterm.KeyPressMsg{Key: "down"})
+	require.Equal(t, themeNameNext, mdl.conf.Theme.Name, "precondition: preview moved")
+}
+
+func oneRowThemePicker(t *testing.T) *model {
+	t.Helper()
+
+	mdl := themeOverlayModel(t, themeConfigContent)
+	renderModelFrame(mdl) // populate header/footer heights before shrinking
+	mdl.dimensions.Height = mdl.header.Len() + mdl.footer.Len() + themePickerChromeRows + 1
+	mustOpenThemePicker(t, mdl)
+
+	return mdl
 }
 
 func TestThemePickerKeyDefRegistered(t *testing.T) {
@@ -65,22 +91,18 @@ func findKeyDef(defs []footer.KeyDef, key string) (footer.KeyDef, bool) {
 	return footer.KeyDef{}, false
 }
 
-func keyDefKeys(defs []footer.KeyDef) []string {
-	keys := make([]string, len(defs))
-	for idx := range defs {
-		keys[idx] = defs[idx].Keys[0]
-	}
-
-	return keys
+type keyDefLabel struct {
+	key  string
+	help string
 }
 
-func keyDefHelps(defs []footer.KeyDef) []string {
-	helps := make([]string, len(defs))
-	for idx := range defs {
-		helps[idx] = defs[idx].Help
+func keyDefLabels(defs []footer.KeyDef) []keyDefLabel {
+	labels := make([]keyDefLabel, len(defs))
+	for idx, def := range defs {
+		labels[idx] = keyDefLabel{def.Keys[0], def.Help}
 	}
 
-	return helps
+	return labels
 }
 
 // themedWidgetOutputs returns the per-widget themed output without the footer: the
@@ -146,14 +168,19 @@ func TestThemePickerFooterShowsPickerKeybinds(t *testing.T) {
 
 	mdl := themeOverlayModel(t, themeConfigContent)
 
-	assert.Contains(t, keyDefHelps(mdl.footer.KeyDefs()), "quit", "closed picker: global bindings")
+	assert.Contains(t, keyDefLabels(mdl.footer.KeyDefs()), keyDefLabel{"q", "quit"}, "closed picker: global bindings")
 
 	mustOpenThemePicker(t, mdl)
 
 	frame := renderModelFrame(mdl)
 
-	assert.Equal(t, []string{"enter", "up/down", "esc", "q", "ctrl+q"}, keyDefKeys(mdl.footer.KeyDefs()))
-	assert.Equal(t, []string{"apply", "select", "cancel", "quit", "force quit"}, keyDefHelps(mdl.footer.KeyDefs()))
+	assert.Equal(t, []keyDefLabel{
+		{"enter", "apply"},
+		{"up/down", "select"},
+		{"esc", "cancel"},
+		{"q", "quit"},
+		{"ctrl+q", "force quit"},
+	}, keyDefLabels(mdl.footer.KeyDefs()))
 	assert.Contains(t, frame, "apply")
 	assert.Contains(t, frame, "select")
 	assert.Contains(t, frame, "cancel")
@@ -172,8 +199,7 @@ func TestThemePickerFooterShowsPickerKeybinds(t *testing.T) {
 
 	frame = renderModelFrame(mdl)
 
-	assert.Equal(t, keyDefKeys(mdl.keyDefs()), keyDefKeys(mdl.footer.KeyDefs()), "closed picker: global bindings restored")
-	assert.Equal(t, keyDefHelps(mdl.keyDefs()), keyDefHelps(mdl.footer.KeyDefs()), "closed picker: global bindings restored")
+	assert.Equal(t, keyDefLabels(mdl.keyDefs()), keyDefLabels(mdl.footer.KeyDefs()), "closed picker: global bindings restored")
 	assert.Contains(t, frame, "quit", "the footer must render the global keybinds again")
 }
 
@@ -205,10 +231,10 @@ func TestQuittingKeyDefsSharedSource(t *testing.T) {
 	}
 }
 
-//nolint:funlen // large live preview case table
 func TestThemePickerSelectionLivePreview(t *testing.T) {
 	t.Parallel()
 
+	down := zeroterm.KeyPressMsg{Key: "down"}
 	wheelDown := zeroterm.MouseWheelMsg{Button: zeroterm.MouseWheelDown}
 	wheelUp := zeroterm.MouseWheelMsg{Button: zeroterm.MouseWheelUp}
 
@@ -218,62 +244,20 @@ func TestThemePickerSelectionLivePreview(t *testing.T) {
 		wantTheme     string
 		wantRenderNew bool
 	}{
-		{
-			name:          "down previews the next theme",
-			msgs:          []zeroterm.Msg{zeroterm.KeyPressMsg{Key: "down"}},
-			wantTheme:     themeNameNext,
-			wantRenderNew: true,
-		},
-		{
-			name:          "j previews the next theme",
-			msgs:          []zeroterm.Msg{zeroterm.KeyPressMsg{Key: "j"}},
-			wantTheme:     themeNameNext,
-			wantRenderNew: true,
-		},
-		{
-			name:          "up clamps at the top",
-			msgs:          []zeroterm.Msg{zeroterm.KeyPressMsg{Key: "up"}},
-			wantTheme:     themeNameFirst,
-			wantRenderNew: false,
-		},
-		{
-			name: "k returns to the previous theme",
-			msgs: []zeroterm.Msg{
-				zeroterm.KeyPressMsg{Key: "down"},
-				zeroterm.KeyPressMsg{Key: "k"},
-			},
-			wantTheme:     themeNameFirst,
-			wantRenderNew: false,
-		},
-		{
-			name: "down twice previews the last theme",
-			msgs: []zeroterm.Msg{
-				zeroterm.KeyPressMsg{Key: "down"},
-				zeroterm.KeyPressMsg{Key: "down"},
-			},
-			wantTheme:     themeNameLast,
-			wantRenderNew: true,
-		},
-		{
-			name:          "wheel down previews the next theme",
-			msgs:          []zeroterm.Msg{wheelDown},
-			wantTheme:     themeNameNext,
-			wantRenderNew: true,
-		},
-		{
-			name:          "wheel up clamps at the top",
-			msgs:          []zeroterm.Msg{wheelUp},
-			wantTheme:     themeNameFirst,
-			wantRenderNew: false,
-		},
+		{"down previews the next theme", []zeroterm.Msg{down}, themeNameNext, true},
+		{"j previews the next theme", []zeroterm.Msg{zeroterm.KeyPressMsg{Key: "j"}}, themeNameNext, true},
+		{"up clamps at the top", []zeroterm.Msg{zeroterm.KeyPressMsg{Key: "up"}}, themeNameFirst, false},
+		{"k returns to the previous theme", []zeroterm.Msg{down, zeroterm.KeyPressMsg{Key: "k"}}, themeNameFirst, false},
+		{"down twice previews the last theme", []zeroterm.Msg{down, down}, themeNameLast, true},
+		{"wheel down previews the next theme", []zeroterm.Msg{wheelDown}, themeNameNext, true},
+		{"wheel up clamps at the top", []zeroterm.Msg{wheelUp}, themeNameFirst, false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mdl := themeOverlayModel(t, themeConfigContent)
-			mustOpenThemePicker(t, mdl)
+			mdl := openTestThemePicker(t, themeConfigContent)
 
 			beforeScheme := mdl.theme
 			before := renderModelFrame(mdl)
@@ -302,9 +286,7 @@ func TestThemePickerEscRevertsAndCloses(t *testing.T) {
 	before := renderModelFrame(mdl)
 
 	mustOpenThemePicker(t, mdl)
-	mdl.Update(zeroterm.KeyPressMsg{Key: "down"})
-
-	require.Equal(t, themeNameNext, mdl.conf.Theme.Name, "precondition: preview moved")
+	previewNextTheme(t, mdl)
 	require.NotEqual(t, before, renderModelFrame(mdl), "precondition: preview restyled the frame")
 
 	mdl.Update(zeroterm.KeyPressMsg{Key: "esc"})
@@ -333,10 +315,8 @@ func TestThemePickerEnterAppliesAndCloses(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mdl := themeOverlayModel(t, tt.config)
-			mustOpenThemePicker(t, mdl)
-			mdl.Update(zeroterm.KeyPressMsg{Key: "down"})
-			require.Equal(t, themeNameNext, mdl.conf.Theme.Name, "precondition: preview moved")
+			mdl := openTestThemePicker(t, tt.config)
+			previewNextTheme(t, mdl)
 
 			mdl.Update(zeroterm.KeyPressMsg{Key: "enter"})
 
@@ -380,9 +360,7 @@ func TestThemePickerQuittingKeys(t *testing.T) {
 			beforeWidgets := themedWidgetOutputs(mdl)
 
 			mustOpenThemePicker(t, mdl)
-			mdl.Update(zeroterm.KeyPressMsg{Key: "down"})
-
-			require.Equal(t, themeNameNext, mdl.conf.Theme.Name, "precondition: the live preview moved")
+			previewNextTheme(t, mdl)
 			require.True(t, mdl.themePicker.open)
 
 			cmd := mdl.Update(zeroterm.KeyPressMsg{Key: tt.key})
@@ -409,92 +387,46 @@ func TestThemePickerQuittingKeys(t *testing.T) {
 	}
 }
 
-//nolint:funlen // large modal capture case table
 func TestThemePickerModalCapture(t *testing.T) {
 	t.Parallel()
 
 	click := zeroterm.MouseClickMsg{X: 5, Y: 5, Button: zeroterm.MouseLeft}
 
 	tests := []struct {
-		name  string
-		msg   zeroterm.Msg
-		check func(t *testing.T, mdl *model, w *workflow.Workflow)
+		name string
+		msg  zeroterm.Msg
 	}{
-		{
-			name: "m does not toggle fullscreen",
-			msg:  zeroterm.KeyPressMsg{Key: "m"},
-			check: func(t *testing.T, mdl *model, _ *workflow.Workflow) {
-				t.Helper()
-
-				assert.False(t, mdl.viewports.IsFullscreen())
-			},
-		},
-		{
-			name: "h does not toggle build logs",
-			msg:  zeroterm.KeyPressMsg{Key: "h"},
-			check: func(t *testing.T, mdl *model, _ *workflow.Workflow) {
-				t.Helper()
-
-				assert.False(t, mdl.conf.Flags.Tui.ShowAllBuildLogs)
-			},
-		},
-		{
-			name: "a does not toggle active only",
-			msg:  zeroterm.KeyPressMsg{Key: "a"},
-			check: func(t *testing.T, mdl *model, _ *workflow.Workflow) {
-				t.Helper()
-
-				assert.False(t, mdl.conf.Flags.Tui.ShowActiveOnly)
-			},
-		},
-		{
-			name: "c does not toggle commands",
-			msg:  zeroterm.KeyPressMsg{Key: "c"},
-			check: func(t *testing.T, mdl *model, _ *workflow.Workflow) {
-				t.Helper()
-
-				assert.False(t, mdl.conf.Flags.Tui.ShowCommandsInLabels)
-			},
-		},
-		{
-			name: "ctrl+r does not restart the workflow",
-			msg:  zeroterm.KeyPressMsg{Key: "ctrl+r"},
-			check: func(t *testing.T, mdl *model, w *workflow.Workflow) {
-				t.Helper()
-
-				assert.Same(t, w, mdl.workflow)
-			},
-		},
-		{
-			name: "mouse click is swallowed",
-			msg:  click,
-			check: func(t *testing.T, mdl *model, _ *workflow.Workflow) {
-				t.Helper()
-
-				assert.Equal(t, compNone, mdl.active)
-			},
-		},
+		{"m does not toggle fullscreen", zeroterm.KeyPressMsg{Key: "m"}},
+		{"h does not toggle build logs", zeroterm.KeyPressMsg{Key: "h"}},
+		{"a does not toggle active only", zeroterm.KeyPressMsg{Key: "a"}},
+		{"c does not toggle commands", zeroterm.KeyPressMsg{Key: "c"}},
+		{"ctrl+r does not restart the workflow", zeroterm.KeyPressMsg{Key: "ctrl+r"}},
+		{"mouse click is swallowed", click},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mdl := themeOverlayModel(t, themeConfigContent)
-			mustOpenThemePicker(t, mdl)
+			mdl := openTestThemePicker(t, themeConfigContent)
+			workflowBefore := mdl.workflow
 
 			mdl.Update(tt.msg)
 
 			require.True(t, mdl.themePicker.open, "captured input must keep the picker open")
-			tt.check(t, mdl, mdl.workflow)
+			assert.False(t, mdl.viewports.IsFullscreen())
+			assert.False(t, mdl.conf.Flags.Tui.ShowAllBuildLogs)
+			assert.False(t, mdl.conf.Flags.Tui.ShowActiveOnly)
+			assert.False(t, mdl.conf.Flags.Tui.ShowCommandsInLabels)
+			assert.Same(t, workflowBefore, mdl.workflow)
+			assert.Equal(t, compNone, mdl.active)
 		})
 	}
 
 	t.Run("direct mouse handling is captured too", func(t *testing.T) {
 		t.Parallel()
 
-		mdl := themeOverlayModel(t, themeConfigContent)
-		mustOpenThemePicker(t, mdl)
+		mdl := openTestThemePicker(t, themeConfigContent)
 
 		mdl.handleMouseClick(click)
 
@@ -506,13 +438,7 @@ func TestThemePickerModalCapture(t *testing.T) {
 func TestThemePickerScrollsToSelection(t *testing.T) {
 	t.Parallel()
 
-	mdl := themeOverlayModel(t, themeConfigContent)
-	renderModelFrame(mdl) // populate the header/footer heights
-
-	// Shrink the terminal so only one theme row fits in the picker.
-	mdl.dimensions.Height = mdl.header.Len() + mdl.footer.Len() + themePickerChromeRows + 1
-
-	mustOpenThemePicker(t, mdl)
+	mdl := oneRowThemePicker(t)
 
 	mdl.Update(zeroterm.KeyPressMsg{Key: "down"})
 	mdl.Update(zeroterm.KeyPressMsg{Key: "down"})
@@ -537,12 +463,7 @@ func TestThemePickerScrollsToSelection(t *testing.T) {
 func TestThemePickerRenderDoesNotScroll(t *testing.T) {
 	t.Parallel()
 
-	mdl := themeOverlayModel(t, themeConfigContent)
-	renderModelFrame(mdl) // populate the header/footer heights
-
-	mdl.dimensions.Height = mdl.header.Len() + mdl.footer.Len() + themePickerChromeRows + 1
-
-	mustOpenThemePicker(t, mdl)
+	mdl := oneRowThemePicker(t)
 
 	// Force the selected row outside the visible window without moving the offset.
 	mdl.themePicker.index = 2

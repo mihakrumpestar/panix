@@ -1,0 +1,17 @@
+/* Keep both navbar links visible beside Starlight's search and menu controls. */
+@media (max-width: 30rem) {
+	header.header {
+		--sl-nav-gap: 0.5rem;
+		--panix-brand-logo-size: clamp(2.25rem, 11vw, 3.125rem);
+		--panix-brand-title-size: clamp(1.375rem, 6.8vw, 2rem);
+	}
+
+	header.header .title-wrapper ul {
+		gap: 0.125rem;
+	}
+
+	header.header .title-wrapper ul li a {
+		padding: 0.5rem 0.25rem;
+		font-size: var(--sl-text-sm);
+	}
+}

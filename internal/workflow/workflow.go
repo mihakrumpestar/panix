@@ -15,32 +15,23 @@ import (
 	"github.com/mihakrumpestar/panix/internal/workflow/rollback"
 	"github.com/mihakrumpestar/panix/internal/workflow/secrets"
 	"github.com/mihakrumpestar/panix/internal/workflow/transfer"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/hook"
-	"github.com/mihakrumpestar/panix/pkg/onceasync"
 	"github.com/mihakrumpestar/panix/pkg/pool"
 	"github.com/mihakrumpestar/panix/pkg/retry"
 	"github.com/pkg/errors"
 )
 
 type Workflow struct {
-	parentCtx context.Context
-	ctx       context.Context
-
+	ctx        context.Context
 	cancel     context.CancelFunc
 	conf       *config.Config
-	state      *WorkflowState
+	pool       *pool.Pool
+	retry      *retry.Retry
 	updateHook *hook.Hook
 	done       chan struct{}
 
-	handlers     map[phase.Phase]phasehandler.Handler
-	onceRegistry *atomicorderedmap.AtomicOrderedMap[string, *onceasync.OnceAsync]
-	groupCtx     context.Context
-}
-
-type WorkflowState struct {
-	Pool  *pool.Pool
-	Retry *retry.Retry
+	handlers map[phase.Phase]phasehandler.Handler
+	groupCtx context.Context
 }
 
 func NewWorkflow(ctx context.Context, conf *config.Config) (*Workflow, error) {
@@ -52,15 +43,11 @@ func NewWorkflow(ctx context.Context, conf *config.Config) (*Workflow, error) {
 	}
 
 	workflow := &Workflow{
-		parentCtx: ctx,
-		ctx:       ctxWithCancel,
-
-		cancel: cancel,
-		conf:   conf,
-		state: &WorkflowState{
-			Pool:  pool.New(conf.Flags.Runtime.MaxConcurrency, ctxWithCancel),
-			Retry: retry.NewTaskRetry(),
-		},
+		ctx:        ctxWithCancel,
+		cancel:     cancel,
+		conf:       conf,
+		pool:       pool.New(conf.Flags.Runtime.MaxConcurrency, ctxWithCancel),
+		retry:      retry.NewTaskRetry(),
 		updateHook: hook.NewHook(),
 		done:       make(chan struct{}),
 
@@ -73,21 +60,18 @@ func NewWorkflow(ctx context.Context, conf *config.Config) (*Workflow, error) {
 			phase.Secrets:        secrets.Handler{},
 			phase.Activate: activate.Handler{
 				ActivationMode: conf.Flags.ActivationMode,
-				NixFlavor:      conf.Nix.GetFlavor(),
 			},
 			phase.Rollback: rollback.Handler{
 				TargetGeneration: conf.Flags.Generation,
-				NixFlavor:        conf.Nix.GetFlavor(),
 			},
 		},
-		onceRegistry: atomicorderedmap.New[string, *onceasync.OnceAsync](),
 	}
 
 	return workflow, nil
 }
 
-func (w *Workflow) State() *WorkflowState {
-	return w.state
+func (w *Workflow) Retry() {
+	w.retry.Trigger()
 }
 
 func (w *Workflow) WaitForUpdate() <-chan struct{} {
@@ -121,11 +105,5 @@ func (w *Workflow) Done() <-chan struct{} {
 }
 
 func (w *Workflow) MachineCount() int {
-	count := 0
-
-	for range w.conf.Fleet.AllMachines() {
-		count++
-	}
-
-	return count
+	return w.conf.Fleet.MachineCount()
 }

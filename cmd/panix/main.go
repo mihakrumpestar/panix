@@ -1,7 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"reflect"
+	"strconv"
+	"strings"
 
 	"github.com/alecthomas/kong"
 	kongcompletion "github.com/jotaen/kong-completion"
@@ -11,6 +15,8 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/phase"
+	"github.com/mihakrumpestar/panix/nix/config"
+	"github.com/pkg/errors"
 	"github.com/posener/complete"
 )
 
@@ -18,11 +24,10 @@ import (
 type cliCmd struct {
 	Version kong.VersionFlag `name:"version" help:"Show version"`
 
-	Init     commands_standalone.InitCmd     `cmd:"" help:"Initialize a new panix configuration file"`
-	Schema   commands_standalone.SchemaCmd   `cmd:"" help:"Generate YAML schema for configuration files"`
-	Template commands_standalone.TemplateCmd `cmd:"" help:"Process templates and anchors, output the result"`
-	Eval     commands_standalone.EvalCmd     `cmd:"" help:"Fully evaluate and validate configuration (including templating) for execution, output the result"`
-	Snapshot commands_standalone.SnapshotCmd `cmd:"" help:"View snapshot in TUI"`
+	Init     commands_standalone.InitCmd        `cmd:"" help:"Initialize a new panix configuration file"`
+	Config   commands_standalone.ConfigCmd      `cmd:"" help:"Work with the Panix project config"`
+	Eval     commands_standalone.ClosureEvalCmd `cmd:"" help:"Evaluate selected derivations without building them"`
+	Snapshot commands_standalone.SnapshotCmd    `cmd:"" help:"View snapshot in TUI"`
 
 	Inspect  commands_workflow.InspectCmd  `cmd:"" help:"Inspect machines"`
 	Build    commands_workflow.BuildCmd    `cmd:"" help:"Build closures"`
@@ -36,55 +41,86 @@ type cliCmd struct {
 }
 
 func main() {
-	cli := cliCmd{}
-
-	if len(os.Args) <= 1 {
-		os.Args = append(os.Args, "--help")
+	args := []string{"--help"}
+	if len(os.Args) > 1 {
+		args = os.Args[1:]
 	}
 
-	parser := kong.Must(&cli,
+	parser := kong.Must(&cliCmd{},
 		kong.Name("panix"),
 		kong.Description("Universal Nix Deployment Orchestrator"),
 		kong.Vars{"version": gen.Version()},
 		kong.DefaultEnvars(flags.EnvPrefix),
-		kong.FlagNamer(flags.KongFlagName),
+		kong.PostBuild(showWorkflowDefaults),
 	)
 
-	// Derive phase names and activation modes from their source-of-truth
-	// registries so the predictors stay in sync if new values are added.
-	phaseNames := make([]string, len(phase.PhasesInOrder()))
-	for i, p := range phase.PhasesInOrder() {
+	// Register walks the entire CLI model before the completer checks COMP_LINE.
+	if os.Getenv("COMP_LINE") != "" {
+		registerCompletion(parser)
+	}
+
+	ctx, err := parser.Parse(args)
+	parser.FatalIfErrorf(err)
+
+	ctx.FatalIfErrorf(ctx.Run())
+}
+
+func registerCompletion(parser *kong.Kong) {
+	phases := phase.PhasesInOrder()
+
+	phaseNames := make([]string, len(phases))
+	for i, p := range phases {
 		phaseNames[i] = string(p)
 	}
 
-	// Register shell completion handlers. Must be called before Parse.
-	// When the binary is invoked by a shell completion mechanism (COMP_LINE set),
-	// kongcompletion intercepts the call, prints completions to stdout, and exits early.
-	kongcompletion.Register(parser,
-		// File path predictors
-		kongcompletion.WithPredictor("file", complete.PredictFiles("*")),
-		kongcompletion.WithPredictor("yaml-file", complete.PredictOr(
-			complete.PredictFiles("*.yml"),
-			complete.PredictFiles("*.yaml"),
-		)),
-		kongcompletion.WithPredictor("json-file", complete.PredictFiles("*.json")),
-		kongcompletion.WithPredictor("log-file", complete.PredictFiles("*.log")),
-		kongcompletion.WithPredictor("dir", complete.PredictDirs("*")),
-		// Enum predictors for fixed-value flags
-		kongcompletion.WithPredictor("phase", complete.PredictSet(phaseNames...)),
-		kongcompletion.WithPredictor("output-mode", complete.PredictSet(
+	kongcompletion.Register(parser, kongcompletion.WithPredictors(map[string]complete.Predictor{
+		"file":            complete.PredictFiles("*"),
+		"nix-file":        complete.PredictFiles("*.nix"),
+		"json-file":       complete.PredictFiles("*.json"),
+		"log-file":        complete.PredictFiles("*.log"),
+		"dir":             complete.PredictDirs("*"),
+		"phase":           complete.PredictSet(phaseNames...),
+		"activation-mode": complete.PredictSet(installable.ActivationModes()...),
+		"output-mode": complete.PredictSet(
 			string(flags.OutputModeTui),
 			string(flags.OutputModeConsole),
 			string(flags.OutputModeJSON),
-		)),
-		kongcompletion.WithPredictor("activation-mode", complete.PredictSet(
-			installable.ActivationModes()...,
-		)),
-	)
+		),
+	}))
+}
 
-	ctx, err := parser.Parse(os.Args[1:])
-	parser.FatalIfErrorf(err)
+// Use placeholders, not Kong defaults: the saved flags are resolved by the Nix schema.
+func showWorkflowDefaults(parser *kong.Kong) error {
+	var defaults map[string]any
 
-	err = ctx.Run()
-	ctx.FatalIfErrorf(err)
+	decoder := json.NewDecoder(strings.NewReader(nixconfig.WorkflowDefaultsJSON()))
+	decoder.UseNumber()
+
+	err := decoder.Decode(&defaults)
+	if err != nil {
+		return errors.Wrap(err, "decode embedded workflow defaults")
+	}
+
+	err = kong.Visit(parser.Model, func(node kong.Visitable, next kong.Next) error {
+		flag, ok := node.(*kong.Flag)
+		if !ok || flag.HasDefault {
+			return next(nil)
+		}
+
+		switch value := defaults[flag.Name].(type) {
+		case string:
+			// Quote actual strings, not durations serialized as strings by Nix.
+			if flag.Target.Kind() == reflect.String {
+				value = strconv.Quote(value)
+			}
+
+			flag.PlaceHolder = value
+		case json.Number:
+			flag.PlaceHolder = value.String()
+		}
+
+		return next(nil)
+	})
+
+	return errors.Wrap(err, "set workflow help placeholders")
 }

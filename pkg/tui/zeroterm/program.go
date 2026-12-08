@@ -216,44 +216,33 @@ func (p *Program) renderFrame() {
 	p.renderCounter++
 	p.model.Render(cur, p.renderCounter)
 
-	if cur.Len() == 0 {
+	curCount := cur.Len()
+	if curCount == 0 {
 		return
 	}
 
-	prevBuf := p.frames[1-p.curFrame]
+	nextFrame := 1 - p.curFrame
+	prev := p.frames[nextFrame]
 
-	if p.raw || p.forceFullRender {
-		prevBuf.Reset()
+	if p.raw || p.forceFullRender || curCount < prev.Len() {
+		prev.Reset()
 
 		p.forceFullRender = false
 	}
 
-	prevCount := prevBuf.Len()
-	if cur.Len() < prevCount {
-		prevBuf.Reset()
+	// Diff copies cur to prev, which will serve clicks until the next render.
+	if diffs := cur.Diff(prev); len(diffs) > 0 {
+		p.outBuf = RenderLines(p.outBuf[:0], diffs, cur, 0, p.height)
 
-		prevCount = 0
-	}
-
-	diffs := cur.Diff(prevBuf)
-
-	if len(diffs) == 0 && cur.Len() >= prevCount {
-		p.curFrame = 1 - p.curFrame
-
-		return
-	}
-
-	p.outBuf = p.outBuf[:0]
-	p.outBuf = RenderLines(p.outBuf, diffs, cur, prevCount, p.height)
-
-	if len(p.outBuf) > 0 {
-		_, err := p.terminal.out.Write(p.outBuf)
-		if err != nil {
-			_, _ = os.Stderr.WriteString("render error: write error\n")
+		if len(p.outBuf) > 0 {
+			_, err := p.terminal.out.Write(p.outBuf)
+			if err != nil {
+				_, _ = os.Stderr.WriteString("render error: write error\n")
+			}
 		}
 	}
 
-	p.curFrame = 1 - p.curFrame
+	p.curFrame = nextFrame
 }
 
 // enrichMouseMsg injects the current frame into MouseClickMsg so

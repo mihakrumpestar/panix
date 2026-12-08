@@ -5,15 +5,21 @@ sidebar:
   order: 2
 ---
 
+Panix runs on the control machine. Deployment targets do not need a Panix binary. The flake packages Panix for `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin` (Apple Silicon). Its pinned nixpkgs does not package it for Intel macOS.
+
 ## 1. Run directly
 
+Check that Panix runs without starting a deployment:
+
 ```sh
-nix run github:mihakrumpestar/panix -- deploy
+nix run github:mihakrumpestar/panix -- --help
 ```
+
+For an example project and your first deployment, follow the [Quick Start](/getting-started/).
 
 ## 2. Add to your flake
 
-Add Panix as a flake input and include it in your system packages:
+For a NixOS control machine, add Panix as a flake input and include it in the system packages:
 
 ```nix
 {
@@ -43,7 +49,7 @@ Add Panix as a flake input and include it in your system packages:
 ```
 
 :::note[Binary cache]
-CI pushes build results to a Cachix cache, so prebuilt binaries are fetched instead of compiling from source (compiling takes about 10s on mid-range hardware). To opt in, add the cache to your flake:
+CI publishes builds to a Cachix cache. You can opt in to use available prebuilt binaries by adding this public cache configuration to your flake:
 
 ```nix
 {

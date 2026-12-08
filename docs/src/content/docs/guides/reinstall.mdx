@@ -5,37 +5,40 @@ sidebar:
   order: 5
 ---
 
-Force Panix to bootstrap over an already running NixOS system, wiping and reinstalling it from scratch.
+Use forced bootstrap only when you intend to reinstall an existing NixOS system. An ordinary update doesn't need these settings.
 
-The flags plug into the regular [bootstrap flow](/guides/bootstrap/); kexec settings follow [Kexec](/guides/bootstrap/kexec/) and connection details follow [Bootstrap SSH](/guides/bootstrap/ssh/).
+:::caution[Reinstall can erase data and interrupt access]
+Disko can repartition and wipe the configured disks. Rehearse on a disposable machine, check which disks and host are selected, back up the data, and verify console or recovery access first. [`panix config eval`](/cli/other-commands/#config-eval) can check the selected configuration, not disk safety.
+:::
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
+The flags plug into the regular [bootstrap flow](/guides/bootstrap/). `force_bootstrap` alone can proceed against the running system. On an existing NixOS host, set `force_bootstrap_kexec` as well if you need to boot an installer first. Check the [Kexec](/guides/bootstrap/kexec/) and [Bootstrap SSH](/guides/bootstrap/ssh/) requirements for both connections.
 
-```yaml
-machines:
-  existing-nixos:
-    ssh:
-      hostname: 192.168.1.100
-    bootstrap:
-      allow_destructive_actions: true    # Required for force_bootstrap
-      force_bootstrap: true              # Force bootstrap even if NixOS detected
-      force_bootstrap_kexec: true        # Use kexec to boot into installer first
-      kexec:
-        ssh_port: 22                     # SSH port for kexec installer (default: 22)
+In the installable:
+
+```nix
+{
+  machines.existing-nixos = {
+    ssh.hostname = "192.0.2.100";
+    bootstrap = {
+      allow_destructive_actions = true; # Required for force_bootstrap.
+      force_bootstrap = true;
+      force_bootstrap_kexec = true;
+      kexec.ssh_port = 22;
+    };
+  };
+}
 ```
 
 :::caution
-This is highly experimental and has not yet been successful.
+This is highly experimental and has not yet been successful when testing. Please open a PR if you make it work or have a need for this.
 :::
 
 ## Options
 
 | Option | Description |
 |--------|-------------|
-| `allow_destructive_actions` | Required to enable force bootstrap. Acknowledges destructive operations. |
+| `allow_destructive_actions` | Required for the force flags. It is not a guard against first-time partitioning. |
 | `force_bootstrap` | Bootstrap even if the machine is already running NixOS. |
 | `force_bootstrap_kexec` | Use kexec to boot into a fresh installer environment before reinstalling. |
 
-:::caution
-Force reinstall with disko will repartition disks and wipe all data on the target machine. Ensure you have backups before proceeding.
-:::
+Look up defaults and types in [Options](/configuration/options/?query=force_bootstrap).

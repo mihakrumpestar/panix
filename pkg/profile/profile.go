@@ -14,29 +14,25 @@ const dirPermissions os.FileMode = 0750
 
 //nolint:lll
 type Profile struct {
-	CPU       string `yaml:"cpu" json:"cpu,omitempty" type:"path" help:"Path for CPU profile output (enables CPU profiling)" validate:"omitempty,filepath" completion-predictor:"file"`
-	Mem       string `yaml:"mem" json:"mem,omitempty" type:"path" help:"Path for memory profile output (enables memory profiling)" validate:"omitempty,filepath" completion-predictor:"file"`
-	Block     string `yaml:"block" json:"block,omitempty" type:"path" help:"Path for block profile output (enables block profiling)" validate:"omitempty,filepath" completion-predictor:"file"`
-	Mutex     string `yaml:"mutex" json:"mutex,omitempty" type:"path" help:"Path for mutex profile output (enables mutex profiling)" validate:"omitempty,filepath" completion-predictor:"file"`
-	Goroutine string `yaml:"goroutine" json:"goroutine,omitempty" type:"path" help:"Path for goroutine profile output (enables goroutine profiling)" validate:"omitempty,filepath" completion-predictor:"file"`
+	CPU       string `json:"cpu,omitempty" type:"path" help:"Path for CPU profile output (enables CPU profiling)" validate:"omitempty,filepath" completion-predictor:"file"`
+	Mem       string `json:"mem,omitempty" type:"path" help:"Path for memory profile output (enables memory profiling)" validate:"omitempty,filepath" completion-predictor:"file"`
+	Block     string `json:"block,omitempty" type:"path" help:"Path for block profile output (enables block profiling)" validate:"omitempty,filepath" completion-predictor:"file"`
+	Mutex     string `json:"mutex,omitempty" type:"path" help:"Path for mutex profile output (enables mutex profiling)" validate:"omitempty,filepath" completion-predictor:"file"`
+	Goroutine string `json:"goroutine,omitempty" type:"path" help:"Path for goroutine profile output (enables goroutine profiling)" validate:"omitempty,filepath" completion-predictor:"file"`
 }
 
 type StopFunc func()
 
 func Start(conf Profile) (StopFunc, error) {
-	var stops []func()
-
-	stopFunc := func() {
-		for _, stop := range stops {
-			stop()
-		}
-	}
+	var stops []StopFunc
 
 	if conf.CPU != "" {
-		err := startCPU(conf.CPU, &stops)
+		stop, err := startCPU(conf.CPU)
 		if err != nil {
 			return nil, err
 		}
+
+		stops = append(stops, stop)
 	}
 
 	if conf.Mem != "" {
@@ -59,40 +55,42 @@ func Start(conf Profile) (StopFunc, error) {
 		stops = append(stops, stopRuntimeProfile("goroutine", conf.Goroutine, nil))
 	}
 
-	return stopFunc, nil
+	return func() {
+		for _, stop := range stops {
+			stop()
+		}
+	}, nil
 }
 
-func startCPU(path string, stops *[]func()) error {
+func startCPU(path string) (StopFunc, error) {
 	err := mkdirForFile(path)
 	if err != nil {
-		return errors.Wrap(err, "failed to create directory for CPU profile")
+		return nil, errors.Wrap(err, "failed to create directory for CPU profile")
 	}
 
 	file, err := os.Create(path) //nolint:gosec // Path comes from controlled configuration flag
 	if err != nil {
-		return errors.Wrap(err, "failed to create CPU profile file")
+		return nil, errors.Wrap(err, "failed to create CPU profile file")
 	}
 
 	err = pprof.StartCPUProfile(file)
 	if err != nil {
 		_ = file.Close()
 
-		return errors.Wrap(err, "failed to start CPU profile")
+		return nil, errors.Wrap(err, "failed to start CPU profile")
 	}
 
-	*stops = append(*stops, func() {
+	return func() {
 		pprof.StopCPUProfile()
 
 		closeErr := file.Close()
 		if closeErr != nil {
 			log.Error().Err(closeErr).Msg("failed to close CPU profile file")
 		}
-	})
-
-	return nil
+	}, nil
 }
 
-func stopMem(path string) func() {
+func stopMem(path string) StopFunc {
 	return func() {
 		runtime.GC()
 
@@ -123,7 +121,7 @@ func stopMem(path string) func() {
 	}
 }
 
-func stopRuntimeProfile(name, path string, disable func()) func() {
+func stopRuntimeProfile(name, path string, disable func()) StopFunc {
 	return func() {
 		if disable != nil {
 			disable()

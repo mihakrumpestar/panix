@@ -1,186 +1,35 @@
 package validate
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 
-	"github.com/go-playground/validator/v10"
-	"github.com/mihakrumpestar/panix/internal/config/attributes"
-	"github.com/mihakrumpestar/panix/internal/config/flags"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
-	"github.com/mihakrumpestar/panix/internal/config/nix"
+	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	installablepkg "github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
-	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// transferSourceValidator mirrors the validator the loader builds: registered
-// path validators plus required-struct semantics.
-func transferSourceValidator() *validator.Validate {
-	validate := validator.New(validator.WithRequiredStructEnabled())
-	registerPathValidators(validate)
-
-	return validate
-}
-
-// transferSourceRoot wraps a TransferSource so ValidateStructTags, the entry
-// point LoadConfig uses, can validate it exactly like the loader does.
-type transferSourceRoot struct {
-	Source attributes.TransferSource
-}
-
-// TestTransferSourceLocalPathDirectoryRegression guards that an existing
-// directory local_path passes ValidateStructTags, the entry point the loader
-// uses: rsync and the docs support directory sources, so no path validator may
-// reject directories here again.
-func TestTransferSourceLocalPathDirectoryRegression(t *testing.T) {
-	t.Parallel()
-
-	secretDir := t.TempDir()
-
-	root := transferSourceRoot{
-		Source: attributes.TransferSource{LocalPath: secretDir, RemotePath: "/etc/secrets"},
-	}
-
-	err := ValidateStructTags(&root, &fleet.Fleet{}, nil, flags.ValidateFlags{}, 0)
-	require.NoError(t, err, "an existing directory local_path must pass validation")
-}
-
-// TestTransferSourceRequiredWithout covers the local_path/command pair: either
-// source alone passes, both together pass, and neither produces a readable
-// "one of" error instead of the raw validator tag.
-func TestTransferSourceRequiredWithout(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	existingFile := filepath.Join(tmpDir, "secret.key")
-	require.NoError(t, os.WriteFile(existingFile, []byte("secret"), 0600))
-
-	validate := transferSourceValidator()
-
-	tests := []struct {
-		name    string
-		source  attributes.TransferSource
-		wantErr bool
-	}{
-		{
-			name:   "command only passes",
-			source: attributes.TransferSource{Command: "echo secret", RemotePath: "/etc/secret"},
-		},
-		{
-			name:   "local path only passes",
-			source: attributes.TransferSource{LocalPath: existingFile, RemotePath: "/etc/secret"},
-		},
-		{
-			name: "both set passes",
-			source: attributes.TransferSource{
-				LocalPath:  existingFile,
-				Command:    "cat $PANIX_SECRET_LOCAL_PATH",
-				RemotePath: "/etc/secret",
-			},
-		},
-		{
-			name:    "neither set fails",
-			source:  attributes.TransferSource{RemotePath: "/etc/secret"},
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := validate.Struct(tt.source)
-			if !tt.wantErr {
-				assert.NoError(t, err)
-
-				return
-			}
-
-			require.Error(t, err)
-
-			msg := humanizeValidationErrors(err)
-			assert.Contains(t, msg, "one of command or local_path is required")
-			assert.NotContains(t, msg, "failed validation")
-		})
-	}
-}
-
-// The url_or_file validator must surface the actionable house message, not
-// the generic "failed validation 'url_or_file'".
-func TestHumanizeTagMessage_URLorFile(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		url     string
-		wantErr bool
-	}{
-		{"http url passes", "https://host/installer", false},
-		{"local path passes", "./installers/nix-installer", false},
-		{"unsupported scheme fails with actionable message", "ftp://host/installer", true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			validate := validator.New()
-			registerPathValidators(validate)
-
-			err := validate.Struct(attributes.NixConfig{URL: tt.url})
-
-			if !tt.wantErr {
-				assert.NoError(t, err)
-
-				return
-			}
-
-			require.Error(t, err)
-
-			msg := humanizeValidationErrors(err)
-			assert.Contains(t, msg, "must be an https URL or a local path")
-			assert.NotContains(t, msg, "failed validation")
-		})
-	}
-}
-
 // buildFleetWithTypes builds a minimal Fleet containing one flake with one
-// installable per given output type. Each installable is Init'd so its Xpath
-// is populated (validateOutputTypes reads installable.Xpath for error
-// messages). This avoids touching the network — validateOutputTypes is a pure
-// function that only checks IsKnown() on the type key.
+// installable per given output type.
 func buildFleetWithTypes(t *testing.T, types ...string) *fleet.Fleet {
 	t.Helper()
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
-
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]]()
 
 	for _, typ := range types {
-		inst := &installablepkg.Installable{}
-		inst.Logs = logs.New()
-		// Machines is required by struct tags but validateOutputTypes doesn't
-		// access it; Init doesn't either. Leave it nil for this minimal build.
-
-		attrMap := atomicorderedmap.New[string, *installablepkg.Installable]()
-		attrMap.Set("cfg0", inst)
-		flakeObj.Installables.Set(typ, attrMap)
+		inst := &installablepkg.Installable{Logs: logs.New()}
+		group := tree.Entries[*installablepkg.Installable]{{Key: "cfg0", Value: inst}}
+		flakeObj.Installables = append(flakeObj.Installables, tree.Entry[tree.Entries[*installablepkg.Installable]]{Key: typ, Value: group})
 	}
 
-	flakesMap.Set("flake0", flakeObj)
-
-	return &fleet.Fleet{Flakes: flakesMap}
+	return &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
 }
 
 // buildDeclaredPresets builds a CustomOutputTypes ordered map with a single
@@ -254,7 +103,7 @@ func TestValidateOutputTypes_EmptyFleet(t *testing.T) {
 	t.Parallel()
 
 	f := &fleet.Fleet{
-		Flakes: atomicorderedmap.New[string, *flake.Flake](),
+		Flakes: tree.Entries[*flake.Flake]{},
 	}
 
 	err := validateOutputTypes(f, nil)
@@ -262,49 +111,37 @@ func TestValidateOutputTypes_EmptyFleet(t *testing.T) {
 }
 
 // TestValidateOutputTypes_NilInstallableSkipped verifies that a nil installable
-// pointer is skipped gracefully rather than panicking. The validation loop
-// guards against nil installables (see flake.go:191-194).
+// pointer is skipped gracefully rather than panicking.
 func TestValidateOutputTypes_NilInstallableSkipped(t *testing.T) {
 	t.Parallel()
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]]()
 
-	// A known type with a nil installable pointer — must not panic.
-	attrMap := atomicorderedmap.New[string, *installablepkg.Installable]()
-	attrMap.Set("cfg0", nil)
-	flakeObj.Installables.Set("nixosConfigurations", attrMap)
-	flakesMap.Set("flake0", flakeObj)
+	flakeObj.Installables = tree.Entries[tree.Entries[*installablepkg.Installable]]{
+		{Key: "nixosConfigurations", Value: tree.Entries[*installablepkg.Installable]{{Key: "cfg0", Value: nil}}},
+	}
 
-	f := &fleet.Fleet{Flakes: flakesMap}
+	f := &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
 
 	assert.NotPanics(t, func() {
 		_ = validateOutputTypes(f, nil)
 	}, "nil installable should be skipped, not panic")
 }
 
-// TestValidateOutputTypes_NilAttrMapSkipped verifies that a nil attribute map
-// (the second-level map) is skipped gracefully.
-func TestValidateOutputTypes_NilAttrMapSkipped(t *testing.T) {
+func TestValidateOutputTypes_NilGroupSkipped(t *testing.T) {
 	t.Parallel()
 
-	flakesMap := atomicorderedmap.New[string, *flake.Flake]()
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
-	flakeObj.Installables = atomicorderedmap.New[string, *atomicorderedmap.AtomicOrderedMap[string, *installablepkg.Installable]]()
+	flakeObj.Installables = tree.Entries[tree.Entries[*installablepkg.Installable]]{{Key: "nixosConfigurations", Value: nil}}
 
-	// Set a type key with a nil attr map.
-	flakeObj.Installables.Set("nixosConfigurations", nil)
-	flakesMap.Set("flake0", flakeObj)
-
-	f := &fleet.Fleet{Flakes: flakesMap}
+	f := &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
 
 	assert.NotPanics(t, func() {
 		err := validateOutputTypes(f, nil)
-		assert.NoError(t, err, "nil attr map should be skipped, not error")
-	}, "nil attr map should be skipped, not panic")
+		assert.NoError(t, err, "nil group should be skipped, not error")
+	}, "nil group should be skipped, not panic")
 }
 
 // TestValidateOutputTypes_ErrorListsAllKnownTypes verifies that the error
@@ -410,173 +247,108 @@ func TestValidateOutputTypes_DeclaredCustomTypeUnknownTypeError(t *testing.T) {
 	assert.Contains(t, err.Error(), "notDeclaredType")
 }
 
-// TestValidateOutputTypes_SupportedModesRequireDefaultMode verifies that a
-// custom output type declaring activation_supported_modes must also declare
-// activation_default_mode (the default mode drives rollback activation for the
-// type), while declaring either field on its own is allowed.
+type declaredPresetCase struct {
+	name      string
+	preset    installablepkg.Preset
+	wantError string
+	wantHint  string
+}
+
+func runDeclaredPresetCases(t *testing.T, tests []declaredPresetCase) {
+	t.Helper()
+
+	const outputType = "colmenaConfigurations"
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			declared := buildDeclaredPresets(outputType, tt.preset)
+
+			err := validateOutputTypes(buildFleetWithTypes(t, outputType), declared)
+			if tt.wantError == "" {
+				assert.NoError(t, err, "custom type declaration should pass validation")
+
+				return
+			}
+
+			require.Error(t, err, "invalid custom type declaration should be rejected")
+
+			message := err.Error()
+			assert.Contains(t, message, outputType, "error should name the offending type")
+			assert.Contains(t, message, tt.wantError)
+
+			if tt.wantHint != "" {
+				assert.Contains(t, message, tt.wantHint, "error should tell the user how to fix it")
+			}
+		})
+	}
+}
+
+// The default activation mode drives rollback activation for the type.
 func TestValidateOutputTypes_SupportedModesRequireDefaultMode(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name          string
-		preset        installablepkg.Preset
-		wantErr       bool
-		wantErrSubstr string
-	}{
+	modes := []string{"switch", "boot"}
+	runDeclaredPresetCases(t, []declaredPresetCase{
 		{
-			name: "supported modes without default mode rejected",
-			preset: installablepkg.Preset{
-				IsSystemLevel:   new(true),
-				ActivationModes: []string{"switch", "boot"},
-			},
-			wantErr:       true,
-			wantErrSubstr: "declares activation_supported_modes but not activation_default_mode",
+			name:      "supported modes without default mode rejected",
+			preset:    installablepkg.Preset{IsSystemLevel: new(true), ActivationModes: modes},
+			wantError: "declares activation_supported_modes but not activation_default_mode",
+			wantHint:  "set activation_default_mode to one of the supported modes",
 		},
 		{
 			name: "supported modes with default mode accepted",
 			preset: installablepkg.Preset{
 				IsSystemLevel:         new(true),
-				ActivationModes:       []string{"switch", "boot"},
+				ActivationModes:       modes,
 				ActivationDefaultMode: "switch",
 			},
-			wantErr: false,
 		},
 		{
-			name: "default mode without supported modes accepted",
-			preset: installablepkg.Preset{
-				IsSystemLevel:         new(true),
-				ActivationDefaultMode: "switch",
-			},
-			wantErr: false,
+			name:   "default mode without supported modes accepted",
+			preset: installablepkg.Preset{IsSystemLevel: new(true), ActivationDefaultMode: "switch"},
 		},
 		{
-			name: "neither field declared accepted",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-			},
-			wantErr: false,
+			name:   "neither field declared accepted",
+			preset: installablepkg.Preset{IsSystemLevel: new(true)},
 		},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			runSupportedModesRequireDefaultModeCase(t, testCase.preset, testCase.wantErr, testCase.wantErrSubstr)
-		})
-	}
+	})
 }
 
-// runSupportedModesRequireDefaultModeCase asserts the outcome of validating a
-// declared "colmenaConfigurations" preset against the rule that supported
-// activation modes require a declared default mode.
-func runSupportedModesRequireDefaultModeCase(t *testing.T, preset installablepkg.Preset, wantErr bool, wantErrSubstr string) {
-	t.Helper()
-
-	declared := buildDeclaredPresets("colmenaConfigurations", preset)
-
-	f := buildFleetWithTypes(t, "colmenaConfigurations")
-
-	err := validateOutputTypes(f, declared)
-	if wantErr {
-		require.Error(t, err, "custom type with supported modes but no default mode should be rejected")
-
-		msg := err.Error()
-		assert.Contains(t, msg, "colmenaConfigurations", "error should name the offending type")
-		assert.Contains(t, msg, wantErrSubstr, "error should explain the missing activation_default_mode")
-		assert.Contains(t, msg, "set activation_default_mode to one of the supported modes",
-			"error should tell the user how to fix it")
-	} else {
-		assert.NoError(t, err, "custom type declaration should pass validation")
-	}
-}
-
-// TestValidateOutputTypes_DefaultModeMustBeSupported verifies that a custom
-// output type whose activation_default_mode is not one of the declared
-// activation_supported_modes is rejected, while a default that is a member of
-// the supported modes passes.
 func TestValidateOutputTypes_DefaultModeMustBeSupported(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name          string
-		preset        installablepkg.Preset
-		wantErr       bool
-		wantErrSubstr string
-	}{
+	modes := []string{"switch", "boot"}
+	runDeclaredPresetCases(t, []declaredPresetCase{
 		{
 			name: "default mode not in supported modes rejected",
 			preset: installablepkg.Preset{
 				IsSystemLevel:         new(true),
-				ActivationModes:       []string{"switch", "boot"},
+				ActivationModes:       modes,
 				ActivationDefaultMode: "test",
 			},
-			wantErr:       true,
-			wantErrSubstr: "activation_default_mode 'test' is not in activation_supported_modes",
+			wantError: "activation_default_mode 'test' is not in activation_supported_modes",
 		},
 		{
 			name: "default mode in supported modes accepted",
 			preset: installablepkg.Preset{
 				IsSystemLevel:         new(true),
-				ActivationModes:       []string{"switch", "boot"},
+				ActivationModes:       modes,
 				ActivationDefaultMode: "boot",
 			},
-			wantErr: false,
 		},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			runDefaultModeMustBeSupportedCase(t, testCase.preset, testCase.wantErr, testCase.wantErrSubstr)
-		})
-	}
+	})
 }
 
-// runDefaultModeMustBeSupportedCase asserts the outcome of validating a
-// declared "colmenaConfigurations" preset against the rule that the default
-// activation mode must be one of the supported modes.
-func runDefaultModeMustBeSupportedCase(t *testing.T, preset installablepkg.Preset, wantErr bool, wantErrSubstr string) {
-	t.Helper()
-
-	declared := buildDeclaredPresets("colmenaConfigurations", preset)
-
-	f := buildFleetWithTypes(t, "colmenaConfigurations")
-
-	err := validateOutputTypes(f, declared)
-	if wantErr {
-		require.Error(t, err, "default mode outside supported modes should be rejected")
-
-		msg := err.Error()
-		assert.Contains(t, msg, "colmenaConfigurations", "error should name the offending type")
-		assert.Contains(t, msg, wantErrSubstr, "error should name the offending default mode")
-	} else {
-		assert.NoError(t, err, "custom type declaration should pass validation")
-	}
-}
-
-// TestValidateOutputTypes_SetProfileRequiresProfilePath verifies that a custom
-// output type declaring set_profile: true without a profile_path is rejected,
-// while set_profile: true with a profile_path (and set_profile unset/absent)
-// passes.
 func TestValidateOutputTypes_SetProfileRequiresProfilePath(t *testing.T) {
 	t.Parallel()
 
-	testCases := []struct {
-		name          string
-		preset        installablepkg.Preset
-		wantErr       bool
-		wantErrSubstr string
-	}{
+	runDeclaredPresetCases(t, []declaredPresetCase{
 		{
-			name: "set_profile true without profile_path rejected",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-				SetProfile:    new(true),
-			},
-			wantErr:       true,
-			wantErrSubstr: "declares set_profile: true but has no profile_path",
+			name:      "set_profile true without profile_path rejected",
+			preset:    installablepkg.Preset{IsSystemLevel: new(true), SetProfile: new(true)},
+			wantError: "declares set_profile: true but has no profile_path",
 		},
 		{
 			name: "set_profile true with profile_path accepted",
@@ -585,90 +357,40 @@ func TestValidateOutputTypes_SetProfileRequiresProfilePath(t *testing.T) {
 				SetProfile:    new(true),
 				ProfilePath:   "/nix/var/nix/profiles/system",
 			},
-			wantErr: false,
 		},
 		{
-			name: "set_profile false without profile_path accepted",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-				SetProfile:    new(false),
-			},
-			wantErr: false,
+			name:   "set_profile false without profile_path accepted",
+			preset: installablepkg.Preset{IsSystemLevel: new(true), SetProfile: new(false)},
 		},
 		{
-			name: "set_profile unset without profile_path accepted",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-			},
-			wantErr: false,
+			name:   "set_profile unset without profile_path accepted",
+			preset: installablepkg.Preset{IsSystemLevel: new(true)},
 		},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			runSetProfileRequiresProfilePathCase(t, testCase.preset, testCase.wantErr, testCase.wantErrSubstr)
-		})
-	}
+	})
 }
 
-// runSetProfileRequiresProfilePathCase asserts the outcome of validating a
-// declared "colmenaConfigurations" preset against the rule that
-// set_profile: true requires a profile_path.
-func runSetProfileRequiresProfilePathCase(t *testing.T, preset installablepkg.Preset, wantErr bool, wantErrSubstr string) {
-	t.Helper()
-
-	declared := buildDeclaredPresets("colmenaConfigurations", preset)
-
-	f := buildFleetWithTypes(t, "colmenaConfigurations")
-
-	err := validateOutputTypes(f, declared)
-	if wantErr {
-		require.Error(t, err, "set_profile: true without profile_path should be rejected")
-
-		msg := err.Error()
-		assert.Contains(t, msg, "colmenaConfigurations", "error should name the offending type")
-		assert.Contains(t, msg, wantErrSubstr, "error should explain the missing profile_path")
-	} else {
-		assert.NoError(t, err, "custom type declaration should pass validation")
-	}
-}
-
-// TestValidateOutputTypes_BootstrapModeRules verifies the bootstrap_mode
-// declaration rules: the mode must name a BootstrapMode constant (or be
-// empty), 'nixos' mirrors the built-in invariant (system_level: true plus the
-// NixOS system toplevel build path), and 'nix-install' has no extra
-// requirements.
-//
-//nolint:funlen
+// The nixos bootstrap mirrors the built-in invariant: system-level with the
+// NixOS toplevel build path. The nix-install mode has no extra requirements.
 func TestValidateOutputTypes_BootstrapModeRules(t *testing.T) {
 	t.Parallel()
 
-	toplevelPath := "requires build_path '" + installablepkg.NixOSSystemBuildPath + "'"
+	const (
+		toplevelPath = installablepkg.NixOSSystemBuildPath
+		wantToplevel = "requires build_path '" + toplevelPath + "'"
+	)
 
-	testCases := []struct {
-		name          string
-		preset        installablepkg.Preset
-		wantErr       bool
-		wantErrSubstr string
-	}{
+	runDeclaredPresetCases(t, []declaredPresetCase{
 		{
 			name: "nixos with system_level and toplevel build_path accepted",
 			preset: installablepkg.Preset{
 				IsSystemLevel: new(true),
 				Bootstrap:     installablepkg.BootstrapNixOS,
-				BuildPath:     installablepkg.NixOSSystemBuildPath,
+				BuildPath:     toplevelPath,
 			},
-			wantErr: false,
 		},
 		{
-			name: "nix-install with empty build_path accepted",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(false),
-				Bootstrap:     installablepkg.BootstrapNixInstall,
-			},
-			wantErr: false,
+			name:   "nix-install with empty build_path accepted",
+			preset: installablepkg.Preset{IsSystemLevel: new(false), Bootstrap: installablepkg.BootstrapNixInstall},
 		},
 		{
 			name: "nix-install with arbitrary build_path accepted",
@@ -677,25 +399,16 @@ func TestValidateOutputTypes_BootstrapModeRules(t *testing.T) {
 				Bootstrap:     installablepkg.BootstrapNixInstall,
 				BuildPath:     "some.subpath",
 			},
-			wantErr: false,
 		},
 		{
-			name: "invalid bootstrap_mode value rejected",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-				Bootstrap:     installablepkg.BootstrapMode("bogus"),
-			},
-			wantErr:       true,
-			wantErrSubstr: "bootstrap_mode 'bogus' is not a valid bootstrap mode",
+			name:      "invalid bootstrap_mode value rejected",
+			preset:    installablepkg.Preset{IsSystemLevel: new(true), Bootstrap: "bogus"},
+			wantError: "bootstrap_mode 'bogus' is not a valid bootstrap mode",
 		},
 		{
-			name: "nixos without system_level rejected",
-			preset: installablepkg.Preset{
-				Bootstrap: installablepkg.BootstrapNixOS,
-				BuildPath: installablepkg.NixOSSystemBuildPath,
-			},
-			wantErr:       true,
-			wantErrSubstr: "bootstrap_mode 'nixos' requires system_level: true",
+			name:      "nixos without system_level rejected",
+			preset:    installablepkg.Preset{Bootstrap: installablepkg.BootstrapNixOS, BuildPath: toplevelPath},
+			wantError: "bootstrap_mode 'nixos' requires system_level: true",
 		},
 		{
 			name: "nixos with wrong build_path rejected",
@@ -704,229 +417,51 @@ func TestValidateOutputTypes_BootstrapModeRules(t *testing.T) {
 				Bootstrap:     installablepkg.BootstrapNixOS,
 				BuildPath:     "activationPackage",
 			},
-			wantErr:       true,
-			wantErrSubstr: toplevelPath,
+			wantError: wantToplevel,
 		},
 		{
-			name: "nixos with missing build_path rejected",
-			preset: installablepkg.Preset{
-				IsSystemLevel: new(true),
-				Bootstrap:     installablepkg.BootstrapNixOS,
-			},
-			wantErr:       true,
-			wantErrSubstr: toplevelPath,
+			name:      "nixos with missing build_path rejected",
+			preset:    installablepkg.Preset{IsSystemLevel: new(true), Bootstrap: installablepkg.BootstrapNixOS},
+			wantError: wantToplevel,
 		},
-	}
-
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			runBootstrapModeRulesCase(t, testCase.preset, testCase.wantErr, testCase.wantErrSubstr)
-		})
-	}
+	})
 }
 
-// runBootstrapModeRulesCase asserts the outcome of validating a declared
-// "colmenaConfigurations" preset against the bootstrap_mode declaration
-// rules.
-func runBootstrapModeRulesCase(t *testing.T, preset installablepkg.Preset, wantErr bool, wantErrSubstr string) {
-	t.Helper()
-
-	declared := buildDeclaredPresets("colmenaConfigurations", preset)
-
-	f := buildFleetWithTypes(t, "colmenaConfigurations")
-
-	err := validateOutputTypes(f, declared)
-	if wantErr {
-		require.Error(t, err, "invalid bootstrap_mode declaration should be rejected")
-
-		msg := err.Error()
-		assert.Contains(t, msg, "colmenaConfigurations", "error should name the offending type")
-		assert.Contains(t, msg, wantErrSubstr, "error should explain the violated bootstrap_mode rule")
-	} else {
-		assert.NoError(t, err, "custom type declaration should pass validation")
-	}
+type buildOnValidationCase struct {
+	name                  string
+	buildOn               string
+	builderHostname       string
+	peerHostname          string
+	peerBootstrapHostname string
+	wantError             string
 }
 
-// newBuildModeMachine returns a machine whose SSH client is initialized with
-// the given hostname. The machine is local iff hostname matches the local
-// host "local-host". An explicit hostname avoids the SSH config alias lookup.
-func newBuildModeMachine(t *testing.T, hostname string) *machine.Machine {
-	t.Helper()
-
-	machineI := &machine.Machine{}
-	machineI.SSH.Hostname = hostname
-	require.NoError(t, machineI.SSH.Init(hostname, "local-host", nixver.Info{}))
-
-	return machineI
-}
-
-// newBuildModeInstallable returns an installable in the given build mode
-// owning the machines in declaration order.
-func newBuildModeInstallable(buildMode nix.BuildMode, machines ...*machine.Machine) *installablepkg.Installable {
-	inst := &installablepkg.Installable{Nix: nix.NixConfig{BuildMode: buildMode}}
-	inst.Machines = atomicorderedmap.New[string, *machine.Machine]()
-
-	for i, m := range machines {
-		inst.Machines.Set(fmt.Sprintf("machine-%d", i), m)
-	}
-
-	inst.Xpath = xpath.New("fleet", "test")
-
-	return inst
-}
-
-// TestValidateBuildMode_LocalModeExempt verifies local mode never checks
-// machines: it passes with none declared.
-func TestValidateBuildMode_LocalModeExempt(t *testing.T) {
+func TestDeploymentBuildOnInSelectedFleet(t *testing.T) {
 	t.Parallel()
 
-	inst := newBuildModeInstallable(nix.BuildModeLocal)
+	const (
+		builder     = "z-builder"
+		remoteHost  = "10.0.0.2"
+		peerHost    = "10.0.0.1"
+		localHost   = "local-test"
+		absentError = "must name a machine in this installable after filtering"
+	)
 
-	assert.Empty(t, validateBuildMode(inst, "test.xpath", nil))
-}
-
-// TestValidateBuildMode_RemoteNoMachinesRejected verifies remote mode
-// requires at least 1 machine.
-func TestValidateBuildMode_RemoteNoMachinesRejected(t *testing.T) {
-	t.Parallel()
-
-	inst := newBuildModeInstallable(nix.BuildModeRemote)
-
-	assert.Equal(t,
-		[]string{"test.xpath: remote mode requires at least 1 machine"},
-		validateBuildMode(inst, "test.xpath", nil))
-}
-
-// TestValidateBuildMode_RemoteFirstMachineRemote verifies remote mode passes
-// when the pinned builder (first declared machine) is remote.
-func TestValidateBuildMode_RemoteFirstMachineRemote(t *testing.T) {
-	t.Parallel()
-
-	inst := newBuildModeInstallable(nix.BuildModeRemote,
-		newBuildModeMachine(t, "10.0.0.1"),
-		newBuildModeMachine(t, "10.0.0.2"))
-
-	assert.Empty(t, validateBuildMode(inst, "test.xpath", nil))
-}
-
-// TestValidateBuildMode_RemoteFirstMachineLocalRejected verifies the pinned
-// builder must not be the local machine.
-func TestValidateBuildMode_RemoteFirstMachineLocalRejected(t *testing.T) {
-	t.Parallel()
-
-	inst := newBuildModeInstallable(nix.BuildModeRemote,
-		newBuildModeMachine(t, "local-host"),
-		newBuildModeMachine(t, "10.0.0.2"))
-
-	assert.Equal(t,
-		[]string{"test.xpath: remote mode requires the first machine to be remote (not local)"},
-		validateBuildMode(inst, "test.xpath", nil))
-}
-
-// snapshotDirFixture mirrors the loader: flags.Snapshot is embedded, so its
-// tags run as they do for a full config.
-type snapshotDirFixture struct {
-	flags.Snapshot
-}
-
-// TestSnapshotDirValidation covers snapshot.dir's dir_shape contract: a
-// purely theoretical path check, so missing dirs and existing files pass
-// (snapshot.Write creates the dir, issue #30) while malformed paths fail.
-func TestSnapshotDirValidation(t *testing.T) {
-	t.Parallel()
-
-	base := t.TempDir()
-	existingDir := filepath.Join(base, "exists")
-	require.NoError(t, os.MkdirAll(existingDir, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(base, "file.txt"), nil, 0o600))
-
-	tests := []struct {
-		name    string
-		dir     string
-		wantErr bool
-	}{
-		{"missing dir passes", filepath.Join(base, "missing", ".panix"), false},
-		{"existing dir passes", existingDir, false},
-		{"existing file passes, write fails later", filepath.Join(base, "file.txt"), false},
-		{"empty passes via omitempty", "", false},
-		{"nul byte fails", "bad\x00dir", true},
-		{"whitespace fails", " ", true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := ValidateStructTags(&snapshotDirFixture{Snapshot: flags.Snapshot{Dir: tt.dir}}, &fleet.Fleet{}, nil, flags.ValidateFlags{}, 0)
-			if tt.wantErr {
-				require.ErrorContains(t, err, "must be a directory path")
-
-				return
-			}
-
-			require.NoError(t, err)
-		})
-	}
-}
-
-// TestHumanizeTagMessage_URIorDir covers the readable message for the built-in
-// 'uri|dir' OR-tag (flake url): a local path that is not an existing directory
-// must render as an actionable message, not the raw-tag fallback.
-type dirHumanizeFixture struct {
-	URL string `validate:"omitempty,uri|dir"`
-}
-
-func TestHumanizeTagMessage_URIorDir(t *testing.T) {
-	t.Parallel()
-
-	validate := validator.New()
-	registerPathValidators(validate)
-
-	err := validate.Struct(dirHumanizeFixture{URL: "./does-not-exist"})
-	require.Error(t, err, "a non-existent local flake path must fail the built-in dir check")
-
-	var validationErrors validator.ValidationErrors
-	require.ErrorAs(t, err, &validationErrors)
-	require.NotEmpty(t, validationErrors)
-
-	assert.Contains(t, humanizeTagMessage(validationErrors[0]), "must be a valid URL or an existing local directory, got: ./does-not-exist")
-}
-
-// A command prefix must name an executable. Validation rejects an empty element
-// (which would reach exec as an empty argv entry) and an explicitly empty prefix,
-// which would leave no command at all; an unset prefix takes the built-in default.
-func TestValidateStructTags_CommandPrefixRejectsEmptyElement(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		nix     nix.NixConfig
-		wantErr bool
-	}{
+	tests := []buildOnValidationCase{
+		{name: "omitted permits local peer", builderHostname: remoteHost, peerHostname: localHost},
+		{name: "exact remote name with remote peer", buildOn: builder, builderHostname: remoteHost, peerHostname: peerHost},
+		{name: "selected builder alone", buildOn: builder, builderHostname: remoteHost},
+		{name: "builder absent from selection", buildOn: builder, peerHostname: peerHost, wantError: absentError},
+		{name: "SSH hostname is not a machine key", buildOn: remoteHost, builderHostname: remoteHost, wantError: absentError},
+		{name: "local builder", buildOn: builder, builderHostname: localHost, wantError: "requires a non-local SSH connection"},
 		{
-			name: "unset prefix is fine",
-			nix:  nix.NixConfig{},
+			name: "remote build rejects local peer", buildOn: builder, builderHostname: remoteHost, peerHostname: localHost,
+			wantError: `cannot deploy to local peer "app"; omit build_on or split`,
 		},
 		{
-			name:    "explicitly empty prefix rejected",
-			nix:     nix.NixConfig{BuildCommand: []string{}},
-			wantErr: true,
-		},
-		{
-			name:    "empty executable rejected",
-			nix:     nix.NixConfig{BuildCommand: []string{""}},
-			wantErr: true,
-		},
-		{
-			name:    "empty trailing element rejected",
-			nix:     nix.NixConfig{CopyCommand: []string{"nix", ""}},
-			wantErr: true,
-		},
-		{
-			name: "well-formed prefix is fine",
-			nix:  nix.NixConfig{BuildCommand: []string{"nom", "build"}},
+			name: "remote build rejects local bootstrap SSH", buildOn: builder, builderHostname: remoteHost,
+			peerHostname: peerHost, peerBootstrapHostname: localHost,
+			wantError: `cannot deploy to local peer "app" via bootstrap.ssh; omit build_on or split`,
 		},
 	}
 
@@ -934,21 +469,60 @@ func TestValidateStructTags_CommandPrefixRejectsEmptyElement(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			conf := &struct {
-				Nix nix.NixConfig `yaml:"nix"`
-			}{Nix: tt.nix}
-
-			validate := validator.New()
-			registerPathValidators(validate)
-
-			err := validate.Struct(conf)
-			if tt.wantErr {
-				require.Error(t, err)
-
-				return
-			}
-
-			require.NoError(t, err)
+			runBuildOnValidationCase(t, tt, builder, localHost)
 		})
 	}
+}
+
+func runBuildOnValidationCase(t *testing.T, tt buildOnValidationCase, builder, localHost string) {
+	t.Helper()
+
+	fleetConfig, out := newMachineValidationFleet(t)
+	out.BuildOn = tt.buildOn
+
+	if tt.peerHostname != "" {
+		peer := addValidationMachine(out, "app", tt.peerHostname)
+		peer.Bootstrap.SSH.Hostname = tt.peerBootstrapHostname
+	}
+
+	if tt.builderHostname != "" {
+		addValidationMachine(out, builder, tt.builderHostname)
+	}
+
+	for leaf := range fleetConfig.AllMachines() {
+		require.NoError(t, leaf.Machine.InitSSH(localHost, nixver.Info{}, ""))
+	}
+
+	err := Deployment(fleetConfig, nil, newValidationFlags())
+	if tt.wantError == "" {
+		require.NoError(t, err)
+
+		return
+	}
+
+	require.ErrorContains(t, err, tt.wantError)
+	assert.ErrorContains(t, err, `flake0/nixosConfigurations/cfg0: build_on "`+tt.buildOn+`"`)
+}
+
+func newMachineValidationFleet(t *testing.T) (*fleet.Fleet, *installablepkg.Installable) {
+	t.Helper()
+
+	fleetConfig := buildFleetWithTypes(t, "nixosConfigurations")
+	flakeV, _ := fleetConfig.Flakes.Get("flake0")
+	flakeV.Init("flake0", nil)
+
+	group, _ := flakeV.Installables.Get("nixosConfigurations")
+	out, _ := group.Get("cfg0")
+	out.Init("nixosConfigurations", "cfg0", &flakeV.Attributes, nil)
+
+	return fleetConfig, out
+}
+
+func addValidationMachine(out *installablepkg.Installable, name, hostname string) *machine.Machine {
+	mach := &machine.Machine{}
+	mach.SSH.Hostname = hostname
+	mach.Init(name, &out.Attributes)
+	out.Machines = append(out.Machines, tree.Entry[*machine.Machine]{Key: name, Value: mach})
+
+	return mach
 }

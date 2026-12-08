@@ -7,7 +7,7 @@ import (
 
 func (m *model) Init() []zeroterm.Cmd {
 	if m.isSnapshot {
-		m.conf.Fleet.RecalculateCachesOnly(m.conf.Phases)
+		m.conf.Fleet.RefreshMachineInfos()
 
 		return nil
 	}

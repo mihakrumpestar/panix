@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/kevinburke/ssh_config"
@@ -11,62 +12,73 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-var ErrSSHConfigMissingHostname = errors.New("ssh config has empty or missing HostName")
-
 type SSHConfig struct {
 	sshConfig *ssh_config.Config
 }
 
-var (
-	cachedSSHConfig *SSHConfig
-	cachedError     error //nolint:errname
-	once            sync.Once
-)
+var sshConfigCache = struct {
+	sync.Mutex
 
-func GetCachedSSHConfig() (*SSHConfig, error) {
-	once.Do(func() {
-		// Load SSH config using secure home directory resolution
-		home, err := os.UserHomeDir()
-		if err != nil {
-			cachedError = errors.Wrap(err, "failed to get user home directory")
-			log.Warn().Err(cachedError).Msg("SSH config not available, alias resolution will be skipped")
+	configs map[string]*SSHConfig
+}{configs: make(map[string]*SSHConfig)}
 
-			return
-		}
-
-		cfgPath := filepath.Join(home, ".ssh", "config")
-
-		sshCfgRaw, err := os.Open(cfgPath) // #nosec G304 -- cfgPath is constructed from UserHomeDir() with known suffix
-		if err != nil {
-			cachedError = errors.Wrap(err, "failed to open SSH config")
-			log.Warn().Err(cachedError).Msg("SSH config not available, alias resolution will be skipped")
-
-			return
-		}
-
-		defer func() {
-			err = sshCfgRaw.Close()
-			if err != nil {
-				log.Error().Err(err).Msg("failed to close SSH config file")
-			}
-		}()
-
-		sshCfg, err := ssh_config.Decode(sshCfgRaw)
-		if err != nil {
-			cachedError = errors.Wrap(err, "failed to parse SSH config")
-			log.Warn().Err(cachedError).Msg("SSH config not available, alias resolution will be skipped")
-
-			return
-		}
-
-		cachedSSHConfig = &SSHConfig{sshCfg}
-	})
-
-	if cachedError != nil {
-		return nil, cachedError
+// getCachedSSHConfig does a best-effort, read-only lookup for Panix's
+// endpoint metadata. Do not execute ssh -G here: even config eval uses this
+// path, and OpenSSH can run local Match exec hooks while reading its config.
+func getCachedSSHConfig(configFile string) *SSHConfig {
+	if configFile == "none" {
+		return nil
 	}
 
-	return cachedSSHConfig, nil
+	cfgPath := configFile
+	if cfgPath == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			log.Warn().Err(err).Msg("SSH config not available, alias resolution will be skipped")
+
+			return nil
+		}
+
+		cfgPath = filepath.Join(home, ".ssh", "config")
+	}
+
+	sshConfigCache.Lock()
+	defer sshConfigCache.Unlock()
+
+	cfg, exists := sshConfigCache.configs[cfgPath]
+	if !exists {
+		cfg = readSSHConfig(cfgPath)
+		sshConfigCache.configs[cfgPath] = cfg
+	}
+
+	return cfg
+}
+
+func readSSHConfig(cfgPath string) *SSHConfig {
+	sshCfgRaw, err := os.Open(cfgPath) // #nosec G304 -- the caller selects the same read-only file for OpenSSH
+	if err != nil {
+		// The path may come from NIX_SSHOPTS.
+		log.Warn().Msg("SSH config not available, alias resolution will be skipped")
+
+		return nil
+	}
+
+	defer func() {
+		closeErr := sshCfgRaw.Close()
+		if closeErr != nil {
+			log.Error().Err(closeErr).Msg("failed to close SSH config file")
+		}
+	}()
+
+	sshCfg, err := ssh_config.Decode(sshCfgRaw)
+	if err != nil {
+		// The parser may include config values in its error text.
+		log.Warn().Msg("failed to parse SSH config, alias resolution will be skipped")
+
+		return nil
+	}
+
+	return &SSHConfig{sshCfg}
 }
 
 func (sc *SSHConfig) RetrieveFullParamsFromSSHConfig(sshClient *SSHClient) error {
@@ -81,11 +93,11 @@ func (sc *SSHConfig) RetrieveFullParamsFromSSHConfig(sshClient *SSHClient) error
 		return errors.Wrapf(err, "failed to get HostName for alias %q", alias)
 	}
 
-	if hostname == "" {
-		return errors.Wrapf(ErrSSHConfigMissingHostname, "alias %q", alias)
+	if hostname != "" {
+		// HostName expands only %h and %%. Replace both in one pass so
+		// %%h stays literal rather than being expanded a second time.
+		sshClient.Hostname = strings.NewReplacer("%%", "%", "%h", alias).Replace(hostname)
 	}
-
-	sshClient.Hostname = hostname
 
 	portRaw, err := sc.sshConfig.Get(alias, "Port")
 	if err != nil {

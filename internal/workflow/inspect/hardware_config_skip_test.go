@@ -3,35 +3,20 @@ package inspect
 import (
 	"testing"
 
-	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
-	"github.com/mihakrumpestar/panix/pkg/nixver"
-	"github.com/mihakrumpestar/panix/pkg/ssh"
-	"github.com/mihakrumpestar/panix/pkg/structdefault"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// newSkipTestMachine builds a LOCAL machine with a controlled runtime
-// IsRoot, RequiresKexec and hardware config path.
+// newSkipTestMachine sets the pre-kexec decision and hardware config path.
 func newSkipTestMachine(t *testing.T, requiresKexec bool, hardwarePath string) *machine.Machine {
 	t.Helper()
 
-	mach := &machine.Machine{
-		State:       atomicpointer.New[machine.State](),
-		MetaInspect: atomicpointer.New[machine.MetaInspect](),
-	}
+	mach := testutil.NewLocalMachine(t, false)
 	mach.HardwareConfig.Path = hardwarePath
-	client := &ssh.SSHClient{Hostname: "local-test"}
-	require.NoError(t, client.Init("local-test", "local-test", nixver.Info{}))
-
-	mach.SSH = *client
-	mach.SudoProgram = attributes.SudoProgram("sudo")
-	structdefault.Apply(&mach.Attributes)
-	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: false, RequiresKexec: requiresKexec})
+	mach.MetaInspect.Store(&machine.MetaInspect{RequiresKexec: requiresKexec})
 
 	return mach
 }

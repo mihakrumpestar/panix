@@ -13,14 +13,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func newBootstrapInspectLeaf(t *testing.T, mode installable.BootstrapMode) *fleet.FleetLeaf {
+	t.Helper()
+
+	mach := newSkipTestMachine(t, false, "")
+	// Bootstrap SSH satisfies the unbootstrapped SSH-state check of the NixOS path.
+	bootstrapClient := &ssh.SSHClient{Hostname: "10.0.0.9", Port: 22, Username: "bootstrap-admin"}
+	require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}, ""))
+	mach.Bootstrap.SSH = *bootstrapClient
+
+	return &fleet.FleetLeaf{
+		Installable: &installable.Installable{Preset: installable.Preset{Bootstrap: mode}},
+		Machine:     mach,
+	}
+}
+
 // runBootstrapModeInspect dispatch routing: the NixOS mode inspects the
 // installer state (bootstrap detection over /etc/os-release), the nix-install
-// mode and every other output type run the nix availability probe. Routing is
-// asserted through the dry-run command record; the probe-outcome branches
-// (missing nix tolerated, bootstrap.disable_nix_install hard error, missing
-// nix fatal for other output types) hinge on command exit codes and are
-// covered by the e2e suite. The dry-run probe callback also pins the
-// MetaInspect.NixAvailable refresh.
+// mode and every other output type run the nix availability probe. The dry-run
+// command record pins routing and the NixAvailable refresh.
 func TestRunBootstrapModeInspect_Dispatch(t *testing.T) {
 	t.Parallel()
 
@@ -38,13 +49,13 @@ func TestRunBootstrapModeInspect_Dispatch(t *testing.T) {
 		{
 			name:             "nix-install: nix present proceeds",
 			mode:             installable.BootstrapNixInstall,
-			wantCommands:     []string{"nix --version"},
+			wantCommands:     []string{"exec nix --version"},
 			wantNixAvailable: true,
 		},
 		{
 			name:             "none: nix present proceeds",
 			mode:             installable.BootstrapNone,
-			wantCommands:     []string{"nix --version"},
+			wantCommands:     []string{"exec nix --version"},
 			wantNixAvailable: true,
 		},
 	}
@@ -53,33 +64,19 @@ func TestRunBootstrapModeInspect_Dispatch(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newSkipTestMachine(t, false, "")
-
-			// Bootstrap SSH satisfies the unbootstrapped SSH-state check of
-			// the NixOS path (irrelevant for the other modes).
-			bootstrapClient := &ssh.SSHClient{Hostname: "10.0.0.9", Port: 22, Username: "bootstrap-admin"}
-			require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}))
-			mach.Bootstrap.SSH = *bootstrapClient
-
-			leaf := &fleet.FleetLeaf{
-				Installable: &installable.Installable{Preset: installable.Preset{Bootstrap: tt.mode}},
-				Machine:     mach,
-			}
-
-			exc, phaseLog := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
+			leaf := newBootstrapInspectLeaf(t, tt.mode)
+			exc, phaseLog := testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Inspect)
 
 			require.NoError(t, runBootstrapModeInspect(exc, leaf))
 
-			var lines []string
+			lines := nonEmptyCommandLines(t, phaseLog)
+			require.Len(t, lines, len(tt.wantCommands))
 
-			for _, line := range testutil.CommandLines(t, phaseLog) {
-				if line != "" {
-					lines = append(lines, line)
-				}
+			for index, want := range tt.wantCommands {
+				assert.Contains(t, lines[index], want)
 			}
 
-			assert.Equal(t, tt.wantCommands, lines)
-			assert.Equal(t, tt.wantNixAvailable, mach.MetaInspect.Load().NixAvailable)
+			assert.Equal(t, tt.wantNixAvailable, leaf.Machine.MetaInspect.Load().NixAvailable)
 		})
 	}
 }
@@ -89,16 +86,8 @@ func TestRunBootstrapModeInspect_Dispatch(t *testing.T) {
 func TestRunPhase_MarksInspectPopulated(t *testing.T) {
 	t.Parallel()
 
-	mach := newSkipTestMachine(t, false, "")
-	bootstrapClient := &ssh.SSHClient{Hostname: "10.0.0.9", Port: 22, Username: "bootstrap-admin"}
-	require.NoError(t, bootstrapClient.Init("bootstrap-host", "", nixver.Info{}))
-	mach.Bootstrap.SSH = *bootstrapClient
-
-	leaf := &fleet.FleetLeaf{
-		Installable: &installable.Installable{Preset: installable.Preset{Bootstrap: installable.BootstrapNixOS}},
-		Machine:     mach,
-	}
-
+	leaf := newBootstrapInspectLeaf(t, installable.BootstrapNixOS)
+	mach := leaf.Machine
 	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
 
 	require.NoError(t, Handler{}.RunPhase(exc, leaf))

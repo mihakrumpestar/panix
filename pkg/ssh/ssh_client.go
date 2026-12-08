@@ -3,6 +3,7 @@ package ssh
 import (
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 const (
 	SSHDefaultUsername = "root"
 	SSHDefaultPort     = 22
+	NixSSHOptsEnv      = "NIX_SSHOPTS"
 
 	controlSocketDirPerm os.FileMode = 0o700
 )
@@ -25,22 +27,24 @@ const (
 //nolint:lll,recvcheck
 type SSHClient struct {
 	// Machine key is ssh alias if hostname is not set
-	Hostname                 string         `yaml:"hostname,omitempty" json:"hostname,omitempty" desc:"SSH hostname or IP address" validate:"omitempty,hostname_rfc1123"`
-	Port                     uint16         `yaml:"port,omitempty" json:"port,omitempty" desc:"SSH port number" default:"22" validate:"omitempty,port"`
-	Username                 string         `yaml:"username,omitempty" json:"username,omitempty" desc:"SSH username" default:"root"`
-	IdentityFile             string         `yaml:"identity_file,omitempty" json:"identity_file,omitempty" validate:"omitempty,filepath" desc:"Path to SSH private key"`
-	DisableStrictKeyChecking bool           `yaml:"disable_strict_key_checking,omitempty" json:"disable_strict_key_checking,omitempty" desc:"Disable strict host key checking (default: false)"`
-	DisableAutoAddHostKey    bool           `yaml:"disable_auto_add_host_key,omitempty" json:"disable_auto_add_host_key,omitempty" desc:"Disable automatically adding host key to known_hosts on first connection (default: false)"`
-	KnownHostsFile           KnownHostsFile `yaml:"known_hosts_file,omitempty" json:"known_hosts_file,omitempty" validate:"omitempty,filepath" desc:"Path to known_hosts file for SSH host key verification (default: user's ~/.ssh/known_hosts, bootstrap SSH uses a temporary file)"`
-	ExtraFlags               []string       `yaml:"extra_flags,omitempty" json:"extra_flags,omitempty" desc:"Extra flags passed to ssh (e.g. '-o', 'StrictHostKeyChecking=yes')"`
+	Hostname                 string         `json:"hostname,omitempty" desc:"SSH hostname or IP address" validate:"omitempty,hostname_rfc1123"`
+	Port                     uint16         `json:"port,omitempty" desc:"SSH port number" default:"22" validate:"omitempty,port"`
+	Username                 string         `json:"username,omitempty" desc:"SSH username" default:"root"`
+	IdentityFile             string         `json:"identity_file,omitempty" validate:"omitempty,filepath" desc:"Path to SSH private key"`
+	DisableStrictKeyChecking bool           `json:"disable_strict_key_checking,omitempty" desc:"Disable strict host key checking (default: false)"`
+	DisableAutoAddHostKey    bool           `json:"disable_auto_add_host_key,omitempty" desc:"Disable automatically adding host key to known_hosts on first connection (default: false)"`
+	KnownHostsFile           KnownHostsFile `json:"known_hosts_file,omitempty" validate:"omitempty,filepath" desc:"Path to known_hosts file for SSH host key verification (default: user's ~/.ssh/known_hosts, bootstrap SSH uses a temporary file)"`
+	ExtraFlags               []string       `json:"extra_flags,omitempty" desc:"Extra flags passed to ssh (e.g. '-o', 'StrictHostKeyChecking=yes')"`
 
-	isLocal         bool
-	hostnameIsAlias bool
-	alias           string
-	nixInfo         nixver.Info // runtime-detected nix implementation
+	isLocal            bool
+	hostnameIsAlias    bool
+	alias              string
+	configFile         string
+	explicitConfigFile bool
+	nixInfo            nixver.Info // runtime-detected nix implementation
 }
 
-func (sC *SSHClient) Init(machineName, localMachine string, nixInfo nixver.Info) error {
+func (sC *SSHClient) Init(machineName, localMachine string, nixInfo nixver.Info, nixSSHOpts string) error {
 	sC.nixInfo = nixInfo
 
 	var err error
@@ -56,21 +60,35 @@ func (sC *SSHClient) Init(machineName, localMachine string, nixInfo nixver.Info)
 	// Local machines don't need SSH at all, so skip SSH config resolution.
 	sC.isLocal = sC.Hostname == localMachine
 
-	if sC.hostnameIsAlias && !sC.isLocal {
-		var sshConfig *SSHConfig
+	if !sC.isLocal {
+		err = sC.selectConfigFile(nixSSHOpts)
+		if err != nil {
+			return err
+		}
+	}
 
-		sshConfig, err = GetCachedSSHConfig()
-		if err == nil {
-			resolveErr := sshConfig.RetrieveFullParamsFromSSHConfig(sC)
-			if resolveErr != nil {
-				log.Warn().Err(resolveErr).Str("alias", machineName).Msg("failed to resolve SSH alias from config")
-			}
+	if sC.hostnameIsAlias && !sC.isLocal {
+		resolveErr := getCachedSSHConfig(sC.configFile).RetrieveFullParamsFromSSHConfig(sC)
+		if resolveErr != nil {
+			log.Warn().Err(resolveErr).Str("alias", machineName).Msg("failed to resolve SSH alias from config")
 		}
 	}
 
 	sC.applyDefaults()
 
 	return nil
+}
+
+// ConfigFile identifies the SSH config selected at initialization. Empty
+// means OpenSSH's usual files; "none" means no files.
+func (sC SSHClient) ConfigFile() string {
+	return sC.configFile
+}
+
+// NixExecutable is the startup client this connection's store URL and SSH
+// options were rendered for.
+func (sC SSHClient) NixExecutable() string {
+	return sC.nixInfo.Executable()
 }
 
 func (sC SSHClient) IsInitialized() bool {
@@ -101,7 +119,7 @@ func (sC SSHClient) HostPortString() string {
 }
 
 // MaybeSSHCommandArguments returns SSH CLI arguments for use by panix's executioner.
-// These are NOT suitable for NIX_SSHOPTS; use MaybeNixSSHOpts() for that.
+// The connection flags are separate from options used by Nix store URLs.
 func (sC *SSHClient) MaybeSSHCommandArguments() []string {
 	var sshArgs []string
 
@@ -113,42 +131,29 @@ func (sC *SSHClient) MaybeSSHCommandArguments() []string {
 		}
 	}
 
-	// OpenSSH honours the first value for an option, so user flags must come
-	// before panix's own -o options to let users tighten them.
-	sshArgs = append(sshArgs, sC.ExtraFlags...)
-
-	if !sC.hostnameIsAlias && sC.IdentityFile != "" {
-		sshArgs = append(sshArgs, "-o", "IdentitiesOnly=yes")
-	}
-
-	sshArgs = append(sshArgs, sC.controlMasterArgs()...)
-	sshArgs = append(sshArgs, sC.hostKeySSHArgs()...)
-
-	return sshArgs
+	return sC.appendSSHOptions(sshArgs, nil, "")
 }
 
-// MaybeNixSSHOpts returns NIX_SSHOPTS environment variable entries for nix commands.
-// Only includes host key verification settings and extra flags; identity files, ports,
-// and usernames are handled via nix store URL params (NixStoreURL) or SSH config.
-func (sC SSHClient) MaybeNixSSHOpts() []string {
-	var sshArgs []string
-
-	// OpenSSH honours the first value for an option, so user flags must come
-	// before panix's own -o options to let users tighten them.
-	sshArgs = append(sshArgs, sC.ExtraFlags...)
-
-	if !sC.hostnameIsAlias && sC.IdentityFile != "" {
-		sshArgs = append(sshArgs, "-o", "IdentitiesOnly=yes")
+// NixSSHOptions composes the value of NIX_SSHOPTS for a Panix-managed SSH
+// store. Phase options may not change the config file, host name, user, or
+// port used to identify a Panix-managed store.
+func (sC SSHClient) NixSSHOptions(value string) (string, error) {
+	args, options, err := sC.parseNixOptions(value)
+	if err != nil {
+		return "", err
 	}
 
-	sshArgs = append(sshArgs, sC.controlMasterArgs()...)
-	sshArgs = append(sshArgs, sC.hostKeySSHArgs()...)
-
-	if len(sshArgs) == 0 {
-		return []string{"NIX_SSHOPTS="}
+	if options.overridesEndpoint {
+		return "", errors.New(NixSSHOptsEnv + " cannot set HostName, User or Port for a Panix-managed store; use SSH config or ssh connection fields")
 	}
 
-	return []string{"NIX_SSHOPTS=" + strings.Join(sshArgs, " ")}
+	if options.configFile != "" && options.configFile != sC.configFile && !sC.explicitConfigFile {
+		return "", errors.New(NixSSHOptsEnv + " selects a different SSH config file; set -F in the process environment or nix.env for all phases")
+	}
+
+	result, err := joinNixSSHArgs(sC.appendSSHOptions(nil, args, options.configFile), sC.nixInfo)
+
+	return result, errors.Wrap(err, "cannot encode "+NixSSHOptsEnv)
 }
 
 // NixStoreURL returns a nix store URL for this SSH client.
@@ -203,6 +208,79 @@ func (sC SSHClient) NixStoreURLWithParams(params ...string) string {
 	return url + strings.Join(parts, "")
 }
 
+func (sC *SSHClient) selectConfigFile(nixSSHOpts string) error {
+	machineOptions, err := scanSSHArgs(sC.ExtraFlags)
+	if err != nil {
+		return errors.Wrap(err, "invalid ssh.extra_flags")
+	}
+
+	if machineOptions.overridesEndpoint {
+		return errors.New("ssh.extra_flags cannot set HostName, User or Port; use SSH config or ssh connection fields")
+	}
+
+	if machineOptions.configFile != "" {
+		sC.configFile = machineOptions.configFile
+		sC.explicitConfigFile = true
+
+		return nil
+	}
+
+	_, nixOptions, err := sC.parseNixOptions(nixSSHOpts)
+	if err != nil {
+		return err
+	}
+
+	sC.configFile = nixOptions.configFile
+
+	return nil
+}
+
+func (sC SSHClient) parseNixOptions(value string) ([]string, sshArgScan, error) {
+	args, err := splitNixSSHArgs(value, sC.nixInfo)
+	if err != nil {
+		return nil, sshArgScan{}, errors.Wrap(err, "invalid "+NixSSHOptsEnv)
+	}
+
+	options, err := scanSSHArgs(args)
+
+	return args, options, errors.Wrap(err, "invalid "+NixSSHOptsEnv)
+}
+
+func (sC SSHClient) appendSSHOptions(sshArgs, nixArgs []string, nixConfigFile string) []string {
+	// Most OpenSSH options take their first value. Keep per-connection flags
+	// and explicit host-key settings ahead of Nix options, but put defaults last.
+	sshArgs = append(sshArgs, sC.ExtraFlags...)
+
+	if !sC.hostnameIsAlias && sC.IdentityFile != "" {
+		sshArgs = append(sshArgs, "-o", "IdentitiesOnly=yes")
+	}
+
+	sshArgs = append(sshArgs, sC.explicitHostKeyArgs()...)
+	sshArgs = append(sshArgs, nixArgs...)
+
+	// Unlike -o, -F takes its last value. Keep the selected file in effect.
+	if sC.configFile != "" && !sC.configAlreadySelected(nixConfigFile) {
+		sshArgs = append(sshArgs, "-F", sC.configFile)
+	}
+
+	// %C identifies the endpoint, not the config file or trust settings.
+	// Leave multiplexing to user configuration when an alternate file or
+	// additional Nix options could make the same endpoint a different connection.
+	if sC.configFile == "" && len(nixArgs) == 0 {
+		sshArgs = append(sshArgs, sC.controlMasterArgs()...)
+	}
+
+	if !sC.DisableStrictKeyChecking && !sC.DisableAutoAddHostKey {
+		sshArgs = append(sshArgs, "-o", "StrictHostKeyChecking=accept-new")
+	}
+
+	return sshArgs
+}
+
+func (sC SSHClient) configAlreadySelected(nixConfigFile string) bool {
+	return nixConfigFile == sC.configFile || (nixConfigFile == "" && sC.explicitConfigFile)
+}
+
 // resolveHostname sets the hostname from machineName. If all minimal SSH config fields are
 // unset (indicating SSH config alias usage), machineName becomes the alias and hostnameIsAlias
 // is set. Otherwise, machineName is used as the hostname directly.
@@ -218,6 +296,14 @@ func (sC *SSHClient) resolveHostname(machineName string) {
 
 // applyDefaults sets default values for username and port if not explicitly configured.
 func (sC *SSHClient) applyDefaults() {
+	if sC.Username == "" && sC.hostnameIsAlias && !sC.isLocal {
+		// With no User directive, OpenSSH logs in as the local account.
+		account, err := user.Current()
+		if err == nil {
+			sC.Username = account.Username
+		}
+	}
+
 	if sC.Username == "" {
 		sC.Username = SSHDefaultUsername
 	}
@@ -227,23 +313,18 @@ func (sC *SSHClient) applyDefaults() {
 	}
 }
 
-// hostKeySSHArgs returns SSH arguments for host key verification settings.
-func (sC SSHClient) hostKeySSHArgs() []string {
-	var sshArgs []string
-
-	switch {
-	case sC.DisableStrictKeyChecking:
-		sshArgs = append(sshArgs, "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no")
-	case sC.KnownHostsFile != "":
-		sshArgs = append(sshArgs, "-o", "UserKnownHostsFile="+string(sC.KnownHostsFile))
-		if !sC.DisableAutoAddHostKey {
-			sshArgs = append(sshArgs, "-o", "StrictHostKeyChecking=accept-new")
-		}
-	case !sC.DisableAutoAddHostKey:
-		sshArgs = append(sshArgs, "-o", "StrictHostKeyChecking=accept-new")
+// explicitHostKeyArgs returns the per-connection host-key policy apart from
+// the default accept-new behavior.
+func (sC SSHClient) explicitHostKeyArgs() []string {
+	if sC.DisableStrictKeyChecking {
+		return []string{"-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no"}
 	}
 
-	return sshArgs
+	if sC.KnownHostsFile != "" {
+		return []string{"-o", "UserKnownHostsFile=" + string(sC.KnownHostsFile)}
+	}
+
+	return nil
 }
 
 // fallbackControlSocketDir is created lazily once per process so every SSH

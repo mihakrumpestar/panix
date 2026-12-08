@@ -3,19 +3,14 @@ package badge
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/boyter/scc/v3/processor"
 	"github.com/narqo/go-badge"
 	"github.com/pkg/errors"
-)
-
-var (
-	codebaseLanguages = []string{"Go", "Nix"}
 )
 
 type langCode struct {
@@ -29,29 +24,22 @@ func LocBadge() error {
 		return errors.Wrap(err, "get working directory")
 	}
 
-	root := filepath.Join(workDir, "..")
-
 	tmp, err := os.CreateTemp("", "scc-*.json")
 	if err != nil {
 		return errors.Wrap(err, "create temp file")
 	}
 
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath) //nolint:errcheck
+	defer os.Remove(tmp.Name()) //nolint:errcheck
+	defer tmp.Close()           //nolint:errcheck
 
-	processor.DirFilePaths = []string{root}
-	processor.Format = "json"
-	processor.FileOutput = tmpPath
+	scanSCC(filepath.Join(workDir, ".."), tmp)
 
-	devNull, _ := os.Open(os.DevNull)
-	oldStdout := os.Stdout
-	os.Stdout = devNull
+	_, err = tmp.Seek(0, io.SeekStart)
+	if err != nil {
+		return errors.Wrap(err, "read scc output")
+	}
 
-	processor.Process()
-
-	os.Stdout = oldStdout
-
-	out, err := os.ReadFile(tmpPath) //nolint:gosec
+	out, err := io.ReadAll(tmp)
 	if err != nil {
 		return errors.Wrap(err, "read scc output")
 	}
@@ -65,9 +53,10 @@ func LocBadge() error {
 
 	var total int64
 
-	for _, l := range langs {
-		if slices.Contains(codebaseLanguages, l.Name) {
-			total += l.Code
+	for _, lang := range langs {
+		switch lang.Name {
+		case "Go", "Nix":
+			total += lang.Code
 		}
 	}
 
@@ -80,17 +69,30 @@ func LocBadge() error {
 	return errors.Wrap(badge.Render("loc", humanInt(total), badge.Color("#5277C3"), file), "render badge")
 }
 
+func scanSCC(root string, output *os.File) {
+	stdout := os.Stdout
+	paths, format, fileOutput := processor.DirFilePaths, processor.Format, processor.FileOutput
+
+	defer func() {
+		os.Stdout = stdout
+		processor.DirFilePaths, processor.Format, processor.FileOutput = paths, format, fileOutput
+	}()
+
+	processor.DirFilePaths, processor.Format, processor.FileOutput = []string{root}, "json", ""
+
+	// With the default logging settings, SCC writes only JSON to stdout.
+	os.Stdout = output
+
+	processor.Process()
+}
+
 func humanInt(num int64) string {
 	switch {
 	case num >= 1_000_000: //nolint:mnd
-		return trimZ(fmt.Sprintf("%.1fM", float64(num)/1e6)) //nolint:mnd
+		return fmt.Sprintf("%.1fM", float64(num)/1e6) //nolint:mnd
 	case num >= 1_000: //nolint:mnd
-		return trimZ(fmt.Sprintf("%.1fK", float64(num)/1e3)) //nolint:mnd
+		return fmt.Sprintf("%.1fK", float64(num)/1e3) //nolint:mnd
 	default:
 		return strconv.FormatInt(num, 10)
 	}
-}
-
-func trimZ(s string) string {
-	return strings.TrimRight(strings.TrimRight(s, "0"), ".")
 }

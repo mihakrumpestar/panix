@@ -5,58 +5,58 @@ sidebar:
   order: 2
 ---
 
-Connect to machines you are provisioning by specifying separate regular and bootstrap SSH credentials.
+For full NixOS bootstrap, configure two connections: `bootstrap.ssh` for the host and installer, and `ssh` for the installed system. Only setting `bootstrap.ssh.hostname` enables the alternate connection.
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
+In the installable:
 
-```yaml
-machines:
-  server:
-    ssh:                          # Regular SSH (after bootstrap)
-      hostname: 192.168.1.100
-      port: 9999
-      identity_file: ./keys/prod.key
-    bootstrap:
-      ssh:                        # Bootstrap SSH (during bootstrap)
-        hostname: 192.168.1.100
-        identity_file: ./keys/temp.key
+```nix
+{
+  machines.server = {
+    ssh = { # After bootstrap.
+      hostname = "192.0.2.100";
+      port = 9999;
+      identity_file = "./keys/prod.key";
+    };
+    bootstrap.ssh = {
+      hostname = "192.0.2.100";
+      username = "root";
+      identity_file = "./keys/temp.key";
+    };
+  };
+}
 ```
 
 ## Requirements
 
-- **Unbootstrapped machines**: must have bootstrap SSH configured (unless `force_bootstrap: true`)
-- **Bootstrapped machines**: must not have bootstrap SSH configured (unless `force_bootstrap: true`)
-- The Inspect phase errors if the SSH configuration does not match the machine state (bootstrap SSH on a bootstrapped machine, or regular SSH on an unbootstrapped one)
-- **SSH keys**: see [SSH Setup](/guides/ssh-config/) for creating and installing a key
-- **Non-root SSH users**: bootstrap as a non-root user is not end-to-end supported. Bootstrap commands that need root (kexec staging reset, disko, nixos-install, reboot, secret transfers) run via the configured `sudo_program` and need passwordless sudo (Panix cannot answer password prompts). Additionally, the closure copy into the installer's `/mnt` runs as the SSH user, so the full bootstrap flow assumes a root SSH user; SSH as root for the bootstrap phase.
+- **Full NixOS bootstrap:** Inspect requires `bootstrap.ssh` for an uninstalled target unless forced bootstrap uses the regular connection. Remove the alternate connection for normal deploys to an installed host.
+- **Nix installer bootstrap:** the rules above do not apply. Normally use `ssh` only. If you set an alternate endpoint on a remote target, Inspect uses it and this workflow doesn't switch back to regular SSH.
+- **Privileges:** use root key access for full NixOS bootstrap. Some steps can elevate through `sudo_program`, but copying the closure into the installer's `/mnt` uses the SSH account. The Nix-only installer can use root or passwordless elevation. See [SSH Setup](/guides/ssh-config/).
 
 ## Workflow
 
-1. During **Inspect**: Panix validates that SSH configuration matches machine state
-2. While bootstrapping: bootstrap SSH is used for all bootstrap operations; after reboot, Panix switches to regular SSH as part of running the `post_bootstrap_provisioned_hooks` (with no provisioned hooks, the run ends right after the reboot)
-3. On already bootstrapped machines: regular SSH is used
+1. **Inspect** connects to the configured endpoint and checks the target state.
+2. **Bootstrap** uses the installer endpoint after [kexec](/guides/bootstrap/kexec/#ssh-after-kexec), if required.
+3. **After install**, Panix reboots unless configured not to. When provisioned hooks are configured, it waits and switches to regular SSH for them. Without hooks, Panix does not verify SSH after that reboot; check the new connection before deploying again.
 
 ## SSH Key Checking Options
 
-Defaults:
+Options under a machine's `ssh` or `bootstrap.ssh` (defaults shown):
 
-```yaml
-ssh:
-  # Disable strict host key checking (default: false for both regular and bootstrap SSH)
-  disable_strict_key_checking: false
-  # Disable auto-adding host keys (default: false for both regular and bootstrap SSH)
-  disable_auto_add_host_key: false
-  # Path to known_hosts file (default: user's ~/.ssh/known_hosts; bootstrap SSH uses a temporary file)
-  known_hosts_file: ""
+```nix
+{
+  disable_strict_key_checking = false;
+  disable_auto_add_host_key = false;
+  known_hosts_file = null; # Use the default path.
+}
 ```
 
 ### Behavior
 
-- **Regular SSH**: uses the user's `~/.ssh/known_hosts` with `StrictHostKeyChecking=accept-new` (trusts new machines, verifies against existing entries)
-- **Bootstrap SSH**: Panix creates a temporary known_hosts file for the session. The first connection records the installer's host key (trust on first use); all subsequent commands verify against it, preventing man-in-the-middle attacks mid-session. If `known_hosts_file` is set, that file is used instead. The temporary file (but not the user set one) is removed when the machine's entire workflow finishes, not when bootstrapping completes.
-- **After kexec**: the kexec installer preserves SSH host keys from the original system, so the recorded key remains valid. If the kexec SSH port differs from the bootstrap SSH port, a new `[host]:port` entry is recorded for the new port (same key, different entry).
-- `disable_strict_key_checking: true` disables all host key checking (`UserKnownHostsFile=/dev/null`, `StrictHostKeyChecking=no`)
+- **Regular SSH** uses the SSH client's known-hosts file unless you set `known_hosts_file`. By default Panix adds `StrictHostKeyChecking=accept-new`: SSH records an unknown key and rejects a changed key.
+- **Bootstrap SSH** uses a temporary known-hosts file unless you supply one. Trust on first use doesn't verify that the first key belongs to the right host. Prefer a file with independently verified host keys. Panix removes only the temporary file when that target's workflow finishes.
+- **After kexec**, verify what host keys the installer actually uses, especially for custom images or a different SSH port. A non-default port needs the matching host-and-port entry.
+- `disable_auto_add_host_key = true;` stops Panix from adding `accept-new`. The rest of your SSH client's configuration still determines its behavior.
 
 :::caution
-Setting `disable_strict_key_checking: true` disables all host key verification, allowing man-in-the-middle attacks. Only use this in fully trusted networks (e.g., local VMs with no external access).
+`disable_strict_key_checking = true;` bypasses host-key verification. Leave it off, particularly when provisioning over the network or transferring secrets.
 :::

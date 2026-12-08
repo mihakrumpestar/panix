@@ -3,6 +3,7 @@ package snapshot
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,7 +17,9 @@ import (
 
 const snapshotFilePrefix = "panix-snapshot-"
 
-func Read(path string) (*config.Config, error) {
+// Read loads a saved snapshot. A nil themesFile uses the saved path; a pointer
+// to an empty string requests default theme discovery.
+func Read(path string, themesFile *string) (*config.Config, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // path is user-provided by design
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to read snapshot file")
@@ -24,12 +27,14 @@ func Read(path string) (*config.Config, error) {
 
 	var conf config.Config
 
-	err = jsonx.Decode(data, &conf)
+	// Snapshots are replay artifacts, not live config. Ignore fields added
+	// or removed between versions, while still rejecting malformed JSON.
+	err = json.Unmarshal(data, &conf) //nolint:musttag // Preserve the existing flattened snapshot format.
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to decode snapshot")
 	}
 
-	conf.PostUnmarshalSnapshotInit()
+	conf.PostUnmarshalSnapshotInit(themesFile)
 
 	return &conf, nil
 }
@@ -70,18 +75,13 @@ func writeWithSuffix(dir string, conf *config.Config, suffix string) error {
 	}
 
 	_, err = data.WriteTo(file)
-	if err != nil {
-		_ = file.Close()
+	closeErr := file.Close()
 
-		return errors.Wrap(err, "failed to write snapshot")
-	}
-
-	err = file.Close()
 	if err != nil {
 		return errors.Wrap(err, "failed to write snapshot")
 	}
 
-	return nil
+	return errors.Wrap(closeErr, "failed to write snapshot")
 }
 
 // Helpers

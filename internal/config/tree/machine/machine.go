@@ -25,52 +25,67 @@ const (
 	SSHTypeRegular   SSHType = "regular"
 )
 
-//nolint:lll
 type Machine struct {
-	attributes.Attributes `yaml:",inline"`
+	attributes.Attributes
+
+	SSH     ssh.SSHClient               `json:"ssh"`
+	Tags    []string                    `json:"tags,omitempty"`
+	Secrets []attributes.TransferSource `json:"secrets,omitempty"`
+
+	SudoProgram       attributes.SudoProgram `json:"sudo_program,omitempty"`
+	RsyncDefaultFlags []string               `json:"rsync_default_flags,omitzero"`
+	RsyncCommand      []string               `json:"rsync_command,omitempty"`
+	AutoRollback      bool                   `json:"auto_rollback,omitempty"`
+
+	HardwareConfig  attributes.HardwareConfig  `json:"hardware_config"`
+	ActivationHooks attributes.ActivationHooks `json:"activation_hooks"`
+	Bootstrap       attributes.Bootstrap       `json:"bootstrap"`
 
 	// Internal
-	MetaInspect *atomicpointer.AtomicPointer[MetaInspect] `yaml:"-" json:"meta_inspect,omitempty"` // Needs to be atomic (updates with executioner)
-	Logs        *logs.Logs                                `yaml:"-" json:"logs,omitempty"`
-	State       *atomicpointer.AtomicPointer[State]       `yaml:"-" json:"machine_state,omitempty"` // Needs to be atomic (updates from both workflow goroutines and UI)
+	MetaInspect *atomicpointer.AtomicPointer[MetaInspect] `json:"meta_inspect,omitempty"` // Needs to be atomic (updates with executioner)
+	Logs        *logs.Logs                                `json:"logs,omitempty"`
+	// Needs to be atomic (updates from both workflow goroutines and UI).
+	State *atomicpointer.AtomicPointer[State] `json:"machine_state,omitempty"`
 }
 
 type MetaInspect struct {
-	Inspected      bool `yaml:"-" json:"inspected,omitempty"`
-	Reachable      bool `yaml:"-" json:"reachable,omitempty"`
-	SSHConnectable bool `yaml:"-" json:"ssh_connectable,omitempty"`
+	Inspected      bool `json:"inspected,omitempty"`
+	Reachable      bool `json:"reachable,omitempty"`
+	SSHConnectable bool `json:"ssh_connectable,omitempty"`
 	// Probed during the last RefreshSuperuser on the then-active SSH
 	// connection; not re-probed after kexec switches the active connection.
-	IsRoot bool `yaml:"-" json:"is_root,omitempty"`
+	IsRoot bool `json:"is_root,omitempty"`
 	// A real probe has run (vs. a dry-run placeholder), so a later dry-run
 	// re-probe does not clobber the real value.
-	IsRootProbed  bool `yaml:"-" json:"is_root_probed,omitempty"`
-	Bootstrapped  bool `yaml:"-" json:"bootstrapped,omitempty"`
-	RequiresKexec bool `yaml:"-" json:"requires_kexec,omitempty"`
-	NixAvailable  bool `yaml:"-" json:"nix_available,omitempty"`
+	IsRootProbed  bool `json:"is_root_probed,omitempty"`
+	Bootstrapped  bool `json:"bootstrapped,omitempty"`
+	RequiresKexec bool `json:"requires_kexec,omitempty"`
+	NixAvailable  bool `json:"nix_available,omitempty"`
 
-	OS           stringbyte.StringByte `yaml:"-" json:"os,omitempty"`
-	Architecture stringbyte.StringByte `yaml:"-" json:"architecture,omitempty"`
-	Generations  *Generations          `yaml:"-" json:"generations,omitempty"`
-	Date         stringbyte.StringByte `yaml:"-" json:"date,omitempty"`
-	OSVersion    stringbyte.StringByte `yaml:"-" json:"nixos,omitempty"`
-	Kernel       stringbyte.StringByte `yaml:"-" json:"kernel,omitempty"`
+	OS           stringbyte.StringByte `json:"os,omitempty"`
+	Architecture stringbyte.StringByte `json:"architecture,omitempty"`
+	Generations  *Generations          `json:"generations,omitempty"`
+	Date         stringbyte.StringByte `json:"date,omitempty"`
+	OSVersion    stringbyte.StringByte `json:"nixos,omitempty"`
+	Kernel       stringbyte.StringByte `json:"kernel,omitempty"`
 }
 
 type State struct {
-	Status    stats.StatsState      `yaml:"-" json:"status"`
-	StatusMsg stringbyte.StringByte `yaml:"-" json:"status_msg"`
-	Phase     phase.Phase           `yaml:"-" json:"phase"`
-	Error     *jsonerror.JSONError  `yaml:"-" json:"error,omitempty"`
-	ActiveSSH SSHType               `yaml:"-" json:"active_ssh,omitempty" default:"regular"`
+	Status    stats.StatsState      `json:"status"`
+	StatusMsg stringbyte.StringByte `json:"status_msg"`
+	Phase     phase.Phase           `json:"phase"`
+	Error     *jsonerror.JSONError  `json:"error,omitempty"`
+	ActiveSSH SSHType               `json:"active_ssh,omitempty"`
 }
 
 type Generations struct {
-	Current   uint   `yaml:"-" json:"current"`
-	Available []uint `yaml:"-" json:"available"`
+	Current   uint   `json:"current"`
+	Available []uint `json:"available"`
 }
 
-func (m *Machine) PostUnmarshalInit(name string, parentAttr *attributes.Attributes) {
+func (m *Machine) PostUnmarshalInit() {
+	m.RebuildPhaseXpaths()
+
 	if m.Logs == nil {
 		m.Logs = logs.New()
 	} else {
@@ -82,26 +97,27 @@ func (m *Machine) PostUnmarshalInit(name string, parentAttr *attributes.Attribut
 	}
 }
 
-func (m *Machine) Init(name string, parentAttributes *attributes.Attributes) error {
-	err := m.Attributes.Init(name, parentAttributes)
-	if err != nil {
-		return errors.Wrap(err, "failed to initialize machine")
-	}
+func (m *Machine) Init(name string, parent *attributes.Attributes) {
+	m.Attributes.Init(name, parent)
 
 	m.MetaInspect = atomicpointer.New[MetaInspect]()
 	m.State = atomicpointer.New[State]()
 
 	m.Logs = logs.New()
-
-	return nil
 }
 
-// InitSSH must be called after Init and after filtering, so only surviving
-// machines trigger SSH config loading (which may fail without ~/.ssh/config).
-func (m *Machine) InitSSH(localMachineHostname string, nixInfo nixver.Info) error {
-	err := m.Attributes.InitSSH(localMachineHostname, nixInfo)
+// InitSSH runs after Init, only for selected machines.
+func (m *Machine) InitSSH(localMachineHostname string, nixInfo nixver.Info, nixSSHOpts string) error {
+	err := m.SSH.Init(m.Name.String(), localMachineHostname, nixInfo, nixSSHOpts)
 	if err != nil {
-		return errors.Wrap(err, "failed to initialize machine SSH")
+		return errors.Wrapf(err, "%s: failed to initialize machine SSH", m.Xpath)
+	}
+
+	if m.Bootstrap.SSH.IsInitialized() {
+		err = m.Bootstrap.SSH.Init(m.Name.String(), localMachineHostname, nixInfo, nixSSHOpts)
+		if err != nil {
+			return errors.Wrapf(err, "%s: failed to initialize bootstrap SSH", m.Xpath)
+		}
 	}
 
 	return nil
@@ -110,15 +126,8 @@ func (m *Machine) InitSSH(localMachineHostname string, nixInfo nixver.Info) erro
 func (m *Machine) GetActiveSSH() ssh.SSHClient {
 	var sshClient ssh.SSHClient
 
-	state := m.State.Load()
-
-	activeSSH := state.ActiveSSH
-	if activeSSH == "" {
-		activeSSH = SSHTypeRegular
-	}
-
-	switch activeSSH {
-	case SSHTypeRegular:
+	switch m.State.Load().ActiveSSH {
+	case "", SSHTypeRegular:
 		sshClient = m.SSH
 	case SSHTypeBootstrap:
 		sshClient = m.Bootstrap.SSH
@@ -141,12 +150,7 @@ func (m *Machine) GetActiveSSH() ssh.SSHClient {
 // MaybeSudo returns the elevation prefix for SSH-user commands: the sudo
 // program unless the user is root (rootness is known only at runtime).
 func (m *Machine) MaybeSudo() []string {
-	mi := m.MetaInspect.Load()
-	if mi != nil && mi.IsRoot {
-		return []string{}
-	}
-
-	return []string{m.SudoProgram.String()}
+	return m.MaybeSudoFor("")
 }
 
 // MaybeSudoFor is MaybeSudo extended to a target user, and the single predicate
@@ -155,11 +159,13 @@ func (m *Machine) MaybeSudo() []string {
 // name-based (su -l and the config speak usernames; a UID-0 alias under another
 // name merely gets a redundant, fail-safe prefix), unlike the SSH user's UID probe.
 func (m *Machine) MaybeSudoFor(user string) []string {
+	isRoot := user == "root"
 	if user == "" {
-		return m.MaybeSudo()
+		mi := m.MetaInspect.Load()
+		isRoot = mi != nil && mi.IsRoot
 	}
 
-	if user == "root" {
+	if isRoot {
 		return []string{}
 	}
 
@@ -197,39 +203,25 @@ func (m *Machine) MaybeBootstrappingPath(restOfPath string, bootstrapsNixOS bool
 }
 
 func (m *Machine) ValidateSecretsPaths() error {
-	var errs []string
-
-	for _, secret := range m.Secrets {
-		// Command-only sources have no local path to stat.
-		if secret.LocalPath == "" {
-			continue
-		}
-
-		_, err := os.Stat(secret.LocalPath)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: secrets local path does not exist: %s", m.Xpath, secret.LocalPath))
-		}
-	}
-
-	if len(errs) == 0 {
-		return nil
-	}
-
-	return errors.New(strings.Join(errs, "\n"))
+	return m.validateTransferSourcePaths(m.Secrets, "secrets")
 }
 
 func (m *Machine) ValidateBootstrapSecretsPaths() error {
+	return m.validateTransferSourcePaths(m.Bootstrap.DiskEncryptionKeys, "bootstrap disk encryption key")
+}
+
+func (m *Machine) validateTransferSourcePaths(sources []attributes.TransferSource, kind string) error {
 	var errs []string
 
-	for _, key := range m.Bootstrap.DiskEncryptionKeys {
+	for _, source := range sources {
 		// Command-only sources have no local path to stat.
-		if key.LocalPath == "" {
+		if source.LocalPath == "" {
 			continue
 		}
 
-		_, err := os.Stat(key.LocalPath)
+		_, err := os.Stat(source.LocalPath)
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: bootstrap disk encryption key local path does not exist: %s", m.Xpath, key.LocalPath))
+			errs = append(errs, fmt.Sprintf("%s: %s local path does not exist: %s", m.Xpath, kind, source.LocalPath))
 		}
 	}
 

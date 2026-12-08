@@ -1,15 +1,15 @@
 ---
 title: Themes
-description: TUI color themes, built-in themes, the ctrl+t live theme picker, and custom themes via panix-themes.yml.
+description: TUI color themes, the ctrl+t live picker, and custom themes in panix-themes.nix.
 sidebar:
   order: 9
 ---
 
-The TUI renders with a color theme: styles, glyphs, borders and spinner settings derived from the selected theme. Panix ships built-in themes, loads custom themes from `panix-themes.yml`, and lets you browse all of them live with the `ctrl+t` picker, which restyles the TUI immediately.
+Themes control TUI colors, glyphs, borders, and spinners. Use a built-in theme or define your own in `panix-themes.nix`. The `ctrl+t` picker lets you preview any loaded theme.
 
 ## Built-in Themes
 
-Panix ships a set of built-in themes (the table below is generated from them). Every theme is curated as one aesthetic: its own palette, glyphs, icons, spinner and border style. Themes are partial: anything a theme leaves unset inherits from the default `panix` theme. Match the theme to your terminal background (the table is generated from each theme's `mode`):
+Each built-in theme supplies its own look. Fields that it leaves unset inherit from the default `panix` theme. Pick a theme that matches your terminal background:
 
 {/* THEMES_TABLE_START */}
 | Name | Terminal background |
@@ -50,437 +50,92 @@ Panix ships a set of built-in themes (the table below is generated from them). E
 | `tokyonight-storm` | dark |
 {/* THEMES_TABLE_END */}
 
-Built-in themes are embedded YAML files (`internal/config/theme/builtin/<name>.yml`, loaded with `go:embed`), so adding one starts by dropping a file in; then run `task generate` to refresh the table above and the schema, and update the expected built-in name list pinned by the tests.
-
 ## Selecting a Theme
 
-Set `theme` under `flags.tui` in `panix.yml`:
+Set the theme name in `panix.nix`:
 
-```yaml
-flags:
-  tui:
-    theme: rose-pine
+```nix
+{
+  flags.tui.theme = "rose-pine";
+}
 ```
 
-Or per run via the CLI flag or environment variable:
+Or override it for one run. Use a build preview in a terminal to try the theme without deploying:
 
 ```sh
-panix deploy --tui.theme=rose-pine-dawn
-PANIX_TUI_THEME=rose-pine-dawn panix deploy
+panix build --dry-run --tui.theme=rose-pine-dawn
+PANIX_TUI_THEME=rose-pine-dawn panix build --dry-run
 ```
 
-When `theme` is not set, the default `panix` is used. When several sources set it, the highest-precedence one wins: the CLI flag beats `PANIX_TUI_THEME`, which beats the config file value, which beats the default.
+The CLI flag beats `PANIX_TUI_THEME`, which beats `flags.tui.theme`. If none is set, Panix uses `panix`.
 
 ## Theme Picker (ctrl+t)
 
-Press `ctrl+t` in the TUI to open the theme picker. It lists every built-in and custom theme with its source (`builtin` or the themes file name) and marks the active one.
+Press `ctrl+t` in the TUI to open the picker. It marks the active theme and shows the source of each theme (`builtin` or the file name).
 
-- `up`/`down` (or `k`/`j`): move the selection; the whole TUI restyles live as a preview.
-- `enter`: apply the previewed theme and close the picker. To keep the choice across runs, set `theme` under `flags.tui` as shown above.
-- `esc` (or `ctrl+t` again): cancel and revert to the theme that was active before opening.
-- `q` / `ctrl+q`: quit / force quit. The quitting keybinds keep working while the picker is open, and the footer shows them too.
-
-## Theme Errors
-
-Theme problems are treated exactly like config errors: they fail the command at eval. That covers an unknown `theme:` name, an unreadable or unparseable `panix-themes.yml`, and invalid field values inside a theme (bad colors, bad durations, unknown border presets, malformed spinner frames). There is no fallback and no popup.
+- `up`/`down` (or `k`/`j`): move through themes and preview them live.
+- `enter`: apply the preview and close the picker. Set `flags.tui.theme` to keep the choice across runs.
+- `esc` or `ctrl+t`: cancel and restore the previous theme.
+- `q` / `ctrl+q`: quit / force quit, as in the rest of the TUI.
 
 ## Custom Themes
 
-Custom themes live in `panix-themes.yml`:
+Start with a `panix-themes.nix` file containing a `themes` attrset keyed by theme name:
 
-```yaml
-themes:
-  <name>:
-    <partial theme>
+```nix
+{
+  themes.ember = {
+    status.ok = { fg = "#98c379"; bold = false; };
+    phase_status.running = [ "#31748f" "#9ccfd8" ];
+    spinner = {
+      frames = [ "|" "/" "-" "\\" ];
+      interval = "120ms";
+    };
+    border.table = "double";
+  };
+}
 ```
+
+Set `flags.tui.theme = "ember";` in `panix.nix` or select `ember` in the picker. `panix config eval --tui.theme=ember` checks the theme along with the project and its selected flake outputs, without deploying. See the [full example](https://github.com/mihakrumpestar/panix/blob/main/examples/panix-themes.nix) for more fields.
+
+Theme files are ordinary Nix expressions, not deployment modules. They can use `let` bindings, relative `import`s within their own directory, or a `{ lib }: ...` function to access the pinned `nixpkgs.lib`. Evaluation is offline. Only use files you trust.
 
 ### File Location
 
-Themes are read from up to two locations:
+Panix loads two files when present:
 
-1. `<user config dir>/panix/panix-themes.yml`, e.g. `~/.config/panix/panix-themes.yml` (global)
-2. a local file: by default `./panix-themes.yml` in the directory where Panix runs, or the path set in `flags.tui.themes_file` (also `--tui.themes-file` and `PANIX_TUI_THEMES_FILE`)
+1. `<user config dir>/panix/panix-themes.nix`, for example `~/.config/panix/panix-themes.nix`.
+2. `./panix-themes.nix` in the directory where you run Panix.
 
-Setting `themes_file` replaces the implicit `./panix-themes.yml`; relative paths resolve from the working directory, and a path that is missing or is not a regular file fails at eval like any other config error. The global file is always read from the fixed location above.
+An explicit `flags.tui.themes_file` path replaces the second file, not the first. Use `--tui.themes-file` or `PANIX_TUI_THEMES_FILE` to override that setting. A relative path resolves from the working directory, even if `-c` points to a project file elsewhere. An empty path restores local discovery. A missing explicit file is an error.
 
-When both files exist they are merged field by field and the local file takes precedence: values set in the local file override the global ones, and fields unset in the local file inherit from the global theme. Fields unset in both files inherit from the default `panix` theme. A problem in either file fails the command at eval, like any config error.
+If both files define the same theme, local fields override global fields. Omitted fields inherit from the global theme, then from the built-in `panix` default. For instance, a local `themes.work.status.ok.fg` overrides that color without clearing `themes.work.status.warning.fg` from the global file. The picker shows the local file as the source. A custom theme can shadow a built-in name; it still inherits from `panix`, not from the shadowed theme.
 
-For example, with a global `work` theme and a local `work` theme that only overrides one color:
-
-```yaml
-# ~/.config/panix/panix-themes.yml
-themes:
-  work:
-    status:
-      ok: { fg: "#98c379" }
-      warning: { fg: "#c4a7e7" }
-```
-
-```yaml
-# ./panix-themes.yml
-themes:
-  work:
-    status:
-      ok: { fg: "#31748f" }
-```
-
-the effective `work` theme uses `#31748f` for `status.ok` (local), `#c4a7e7` for `status.warning` (global) and the default `panix` look for everything else. The theme picker shows the local file as the source of a merged theme.
-
-### Partial Themes
-
-A theme only needs the fields it wants to change. Every unset field inherits from the default `panix` theme, so a theme can override a couple of colors and leave the rest alone. A user theme with the same name as a built-in shadows it; the other built-ins stay available.
-
-Example:
-
-```yaml
-themes:
-  ember:
-    status:
-      ok:
-        fg: "#98c379"
-      failed:
-        fg: "#e06c75"
-        bold: true
-    header:
-      title:
-        fg: "#ebbcba"
-    phase_status:
-      running: ["#31748f", "#9ccfd8"]
-    spinner:
-      frames: ["|", "/", "-", "\\"]
-      interval: 120ms
-    border:
-      table: double
-      overlay: rounded
-    chars:
-      phase_arrow: ">"
-```
-
-Select it like any other theme: `flags: tui: theme: ember`, `--tui.theme=ember`, `PANIX_TUI_THEME=ember`, or the `ctrl+t` picker.
+Both files are validated before merging. Unknown fields, malformed Nix, and invalid values fail configuration loading even if the affected value would be overridden. Selecting a theme that doesn't exist is also an error.
 
 ### Theme Fields
 
-The full theme structure (every key optional, omitted keys inherit from `panix`):
+All fields in a named theme are optional.
 
-{/* THEME_SCHEMA_START */}
-```yaml
-$schema: "http://json-schema.org/draft-07/schema#"
-$id: https://raw.githubusercontent.com/mihakrumpestar/panix/main/gen/panix-themes-schema.yaml
-version: 0.13.0
-title: Panix Themes File Schema
-description: Schema for Panix custom themes file panix-themes.yml
-type: object
-properties:
-  themes:
-    type: object
-    description: Theme name to (partial) theme mapping
-    additionalProperties:
-      type: object
-      properties:
-        border:
-          type: object
-          description: Border drawing presets per widget region
-          properties:
-            notification:
-              type: string
-              description: Border preset
-              enum:
-                - ascii
-                - blank
-                - dashed
-                - double
-                - heavy
-                - markdown
-                - rounded
-                - sharp
-            overlay:
-              type: string
-              description: Border preset
-              enum:
-                - ascii
-                - blank
-                - dashed
-                - double
-                - heavy
-                - markdown
-                - rounded
-                - sharp
-            table:
-              type: string
-              description: Border preset
-              enum:
-                - ascii
-                - blank
-                - dashed
-                - double
-                - heavy
-                - markdown
-                - rounded
-                - sharp
-            viewport:
-              type: string
-              description: Border preset
-              enum:
-                - ascii
-                - blank
-                - dashed
-                - double
-                - heavy
-                - markdown
-                - rounded
-                - sharp
-          additionalProperties: false
-        chars:
-          type: object
-          description: UI glyphs
-          properties:
-            error_icon:
-              type: string
-              description: Error icon
-            header_separator:
-              type: string
-              description: Separator between header columns
-            header_title_sep:
-              type: string
-              description: Separator between header title and value
-            phase_arrow:
-              type: string
-              description: Arrow shown before phase names
-            row_span_marker:
-              type: string
-              description: Marker for rows spanning multiple lines
-            snapshot_icon:
-              type: string
-              description: Snapshot icon
-          additionalProperties: false
-        command:
-          description: "Log entity: command"
-          $ref: "#/definitions/ThemeLogEntity"
-        error:
-          description: "Log entity: error"
-          $ref: "#/definitions/ThemeLogEntity"
-        flake:
-          description: "Log entity: flake"
-          $ref: "#/definitions/ThemeLogEntity"
-        footer:
-          type: object
-          description: Footer help line styling
-          properties:
-            help_desc:
-              description: Help description styling
-              $ref: "#/definitions/ThemeStyle"
-            help_key:
-              description: Help key styling
-              $ref: "#/definitions/ThemeStyle"
-            help_selected_desc:
-              description: Selected help description styling
-              $ref: "#/definitions/ThemeStyle"
-            help_selected_key:
-              description: Selected help key styling
-              $ref: "#/definitions/ThemeStyle"
-            help_separator:
-              description: Help key/description separator styling
-              $ref: "#/definitions/ThemeStyle"
-            notification_base_style:
-              description: Base styling for notifications
-              $ref: "#/definitions/ThemeStyle"
-          additionalProperties: false
-        header:
-          type: object
-          description: Header title styling
-          properties:
-            title:
-              description: Title styling
-              $ref: "#/definitions/ThemeStyle"
-          additionalProperties: false
-        installable:
-          description: "Log entity: installable"
-          $ref: "#/definitions/ThemeLogEntity"
-        machine:
-          description: "Log entity: machine"
-          $ref: "#/definitions/ThemeLogEntity"
-        mode:
-          type: string
-          description: Terminal background the theme targets
-          enum:
-            - dark
-            - light
-        notification:
-          type: object
-          description: Notification styling
-          properties:
-            default_fg_color:
-              type: string
-              description: "Default notification foreground color: hex #RRGGBB or 0-255 palette index"
-          additionalProperties: false
-        output_type:
-          description: "Log entity: output type"
-          $ref: "#/definitions/ThemeLogEntity"
-        phase:
-          description: "Log entity: phase"
-          $ref: "#/definitions/ThemeLogEntity"
-        phase_status:
-          type: object
-          description: Phase status pill colors
-          properties:
-            default:
-              type: array
-              description: Gradient pair [from, to] for other phases
-              items:
-                type: string
-              minItems: 2
-              maxItems: 2
-            done:
-              type: array
-              description: Gradient pair [from, to] for done phases
-              items:
-                type: string
-              minItems: 2
-              maxItems: 2
-            failed:
-              type: array
-              description: Gradient pair [from, to] for failed phases
-              items:
-                type: string
-              minItems: 2
-              maxItems: 2
-            pill:
-              description: Phase status pill label styling
-              $ref: "#/definitions/ThemeStyle"
-            running:
-              type: array
-              description: Gradient pair [from, to] for running phases
-              items:
-                type: string
-              minItems: 2
-              maxItems: 2
-          additionalProperties: false
-        spinner:
-          type: object
-          description: Spinner frames and interval
-          properties:
-            frames:
-              type: array
-              description: Spinner frames cycled while running
-              items:
-                type: string
-            interval:
-              type: string
-              description: "Frame interval: duration string like 120ms or integer nanoseconds"
-          additionalProperties: false
-        status:
-          type: object
-          description: Status colors and icons
-          properties:
-            failed:
-              description: Failed/error styling
-              $ref: "#/definitions/ThemeStyle"
-            icons:
-              type: object
-              description: Status icons
-              properties:
-                failed:
-                  type: string
-                  description: Icon for failed status
-                ok:
-                  type: string
-                  description: Icon for OK status
-                running:
-                  type: string
-                  description: Icon for running status
-              additionalProperties: false
-            ok:
-              description: OK/success styling
-              $ref: "#/definitions/ThemeStyle"
-            running:
-              description: Running/info styling
-              $ref: "#/definitions/ThemeStyle"
-            warning:
-              description: Warning styling
-              $ref: "#/definitions/ThemeStyle"
-          additionalProperties: false
-        table:
-          type: object
-          description: Stats table and log list styling
-          properties:
-            border:
-              description: Table border styling
-              $ref: "#/definitions/ThemeStyle"
-            row:
-              description: Table row styling
-              $ref: "#/definitions/ThemeStyle"
-            selection_highlight_background:
-              description: Selection highlight background
-              $ref: "#/definitions/ThemeStyle"
-            selection_highlight_border:
-              description: Selection highlight border
-              $ref: "#/definitions/ThemeStyle"
-          additionalProperties: false
-        tree:
-          type: object
-          description: Tree enumerator styling
-          properties:
-            branch:
-              type: string
-              description: Connector glyph before a non-last child (single cell)
-            branch_last:
-              type: string
-              description: Connector glyph before the last child (single cell)
-            enumerator:
-              description: Tree enumerator (branch lines) styling
-              $ref: "#/definitions/ThemeStyle"
-            horizontal:
-              type: string
-              description: Horizontal run glyph inside the connectors (single cell)
-            vertical:
-              type: string
-              description: Continuation glyph for a non-last parent (single cell)
-          additionalProperties: false
-      additionalProperties: false
-additionalProperties: true
-definitions:
-  ThemeLogEntity:
-    type: object
-    properties:
-      bold:
-        type: boolean
-        description: Bold text; unset inherits from the base theme
-      color:
-        type: string
-        description: "Foreground color: hex #RRGGBB or 0-255 palette index"
-      icon:
-        type: string
-        description: Icon glyph
-    additionalProperties: false
-  ThemeStyle:
-    type: object
-    properties:
-      bg:
-        type: string
-        description: "Background color: hex #RRGGBB or 0-255 palette index"
-      bold:
-        type: boolean
-        description: Bold text; unset inherits from the base theme
-      fg:
-        type: string
-        description: "Foreground color: hex #RRGGBB or 0-255 palette index"
-      pad_x:
-        type: integer
-        description: Horizontal padding; unset inherits from the base theme
-      pad_y:
-        type: integer
-        description: Vertical padding; unset inherits from the base theme
-    additionalProperties: false
-```
-{/* THEME_SCHEMA_END */}
+| Field | What it controls |
+|-------|------------------|
+| `header.title` | Header title style |
+| `status.{ok,warning,failed,running}` | Status styles |
+| `status.icons.{ok,failed,running}` | Status glyphs |
+| `table.{border,row,selection_highlight_background,selection_highlight_border}` | Table and log list styles |
+| `phase_status.{running,failed,done,default}` | Gradient pairs for phase states |
+| `phase_status.pill` | Phase label style |
+| `chars.{header_separator,snapshot_icon,error_icon,row_span_marker,header_title_sep,phase_arrow}` | UI glyphs |
+| `border.{table,overlay,viewport,notification}` | Border presets: `sharp`, `rounded`, `double`, `heavy`, `ascii`, `dashed`, `blank`, `markdown` |
+| `tree.enumerator` | Tree prefix style |
+| `tree.{branch,branch_last,vertical,horizontal}` | One-cell tree connectors |
+| `spinner.frames`, `spinner.interval` | Frame list and timing |
+| `footer.{help_key,help_desc,help_separator,help_selected_key,help_selected_desc,notification_base_style}` | Footer and notification styles |
+| `notification.default_fg_color` | Notification foreground color |
+| `flake`, `installable`, `output_type`, `machine`, `phase`, `command`, `error` | Log labels, each with `color`, `icon`, and `bold` |
+| `mode` | Terminal background hint (`"dark"` or `"light"`), not a rendering setting |
 
-- Style keys (the `fg`, `bg`, `bold`, `pad_y`, `pad_x` fields in the schema above): omitting a key inherits it from the default theme; explicit values (including `bold: false` and `pad_x: 0`) override it. Padding must be between `0` and `16` cells per axis.
-- Colors: `#RRGGBB` hex or a decimal `0`-`255` palette index.
-- Gradient pairs (`phase_status.running`/`failed`/`done`/`default`): two colors `[from, to]`. Set both sides or omit the pair; a pair with an empty side is rejected at eval, and an omitted pair inherits from the base theme.
-- `spinner.frames`: list of frames cycled while running. All frames must share one display width (for example all one cell or all two cells); an empty list counts as unset and inherits from the base theme. `spinner.interval`: duration string like `120ms` (or integer nanoseconds), must be between `10ms` and `60s`.
-- `status.icons`, `chars.*` and the log entity `icon` keys hold literal glyphs (any string). Glyphs may be one or two terminal cells wide; panix measures every glyph and adapts the layout around it (status icon column, entity rows, phase arrow, notification marker), so emoji and single-width glyphs can be mixed freely.
-- panix measures each glyph's real cell width in your terminal before the first frame and lays out with those measured widths, so a glyph your font renders narrower or wider than its Unicode width (for example `🪜` or `🪵` when the emoji font does not cover them) still lines up. The probe is skipped when the terminal cannot be queried (headless runs, or a terminal that does not answer the cursor position query), and panix then uses its built-in width table.
-- `tree.branch`, `tree.branch_last`, `tree.vertical` and `tree.horizontal` are the tree connector glyphs. Each must be exactly one cell wide; they compose the per-level prefixes with the tree indent step, so set all four or none (unset glyphs inherit from the default `panix` theme).
-- `border.table`/`border.overlay`/`border.viewport`/`border.notification`: border drawing preset per widget region: `sharp`, `rounded`, `double`, `heavy`, `ascii`, `dashed`, `blank` or `markdown` (ASCII pipes and dashes). An unknown name fails at eval.
-- Log entity sections (`flake`, `installable`, `output_type`, `machine`, `phase`, `command`, `error`) style the matching labels in build logs: `color` (foreground), `icon`, `bold`.
-- `mode` records the terminal background a theme targets (`dark` or `light`). It is metadata only and does not affect rendering; the built-in themes table above is generated from it.
+- Styles accept `fg`, `bg`, `bold`, `pad_y`, and `pad_x`. Padding is `0` to `16` cells per axis. Explicit `bold = false` and `pad_x = 0` override inherited values.
+- Colors are strings: hex like `"#ebbcba"` or palette indices from `"0"` to `"255"`. Gradient pairs must contain two colors.
+- Spinner frames must have the same positive display width. An empty list inherits. The interval accepts a duration string like `"120ms"` or integer nanoseconds, from 10 ms through 60 s.
+- Glyphs are literal strings without control characters. Panix measures their display width when the terminal supports it, falling back to its built-in width table otherwise.

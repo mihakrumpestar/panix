@@ -10,7 +10,7 @@ import (
 )
 
 func (pf *PhaseFlow) renderInto(buf *buffer.LinesBuf) {
-	numPhases := len(pf.phases)
+	numPhases := len(pf.phaseNames)
 
 	arrowWidth := style.CellWidth(pf.styles.PhaseArrow)
 	available := pf.width - arrowWidth*(numPhases-1)
@@ -39,7 +39,7 @@ func (pf *PhaseFlow) renderInto(buf *buffer.LinesBuf) {
 
 	pf.parts = pf.parts[:0]
 
-	for idx := range pf.phases {
+	for idx := range numPhases {
 		phaseData := PhaseData{}
 		if idx < len(pf.data) {
 			phaseData = pf.data[idx]
@@ -52,9 +52,8 @@ func (pf *PhaseFlow) renderInto(buf *buffer.LinesBuf) {
 		pf.parts = append(pf.parts, pf.buildCellBuf(idx, phaseData, colWidths[idx], idx == pf.selectedIndex))
 	}
 
-	pf.joinBuf.Reset()
 	style.JoinHorizontalBufs(pf.joinBuf, style.Top, pf.parts...)
-	pf.centerLinesInto(buf, pf.joinBuf, pf.width)
+	centerLinesInto(buf, pf.joinBuf, pf.width)
 }
 
 func (pf *PhaseFlow) buildCellBuf(idx int, data PhaseData, colWidth int, isSelected bool) *buffer.LinesBuf {
@@ -63,7 +62,7 @@ func (pf *PhaseFlow) buildCellBuf(idx int, data PhaseData, colWidth int, isSelec
 	pillWidth := style.MaxLineWidth(pillBuf)
 
 	pf.cellBuf.Reset()
-	pf.centerLinesInto(pf.cellBuf, pillBuf, pillWidth)
+	centerLinesInto(pf.cellBuf, pillBuf, pillWidth)
 
 	pf.writeStatusLines(pf.cellBuf, data, pillWidth, isSelected)
 
@@ -75,12 +74,12 @@ func (pf *PhaseFlow) buildCellBuf(idx int, data PhaseData, colWidth int, isSelec
 
 	dst := pf.cellBufs[idx]
 	dst.Reset()
-	pf.centerLinesInto(dst, pf.cellBuf, colWidth)
+	centerLinesInto(dst, pf.cellBuf, colWidth)
 
 	return dst
 }
 
-func (pf *PhaseFlow) centerLinesInto(dst *buffer.LinesBuf, src *buffer.LinesBuf, targetWidth int) {
+func centerLinesInto(dst *buffer.LinesBuf, src *buffer.LinesBuf, targetWidth int) {
 	for i := range src.Len() {
 		line := src.Line(i)
 		pad := targetWidth - style.CellWidth(line)
@@ -94,21 +93,13 @@ func (pf *PhaseFlow) centerLinesInto(dst *buffer.LinesBuf, src *buffer.LinesBuf,
 	}
 }
 
-// renderCounts writes non-zero counts styled into pf.statusBuf.
-func (pf *PhaseFlow) renderCounts(data PhaseData, ss StatusStyles) {
-	pf.renderCount(data.Running, ss.Running)
-	pf.renderCount(data.Failed, ss.Failed)
-	pf.renderCount(data.Done, ss.Done)
-}
-
 func (pf *PhaseFlow) renderCount(val int, sty style.Style) {
 	if val <= 0 {
 		return
 	}
 
-	pf.lineBuf.Reset()
-	pf.lineBuf.Set(strconv.AppendInt(pf.lineBuf.Bytes()[:0], int64(val), 10)) //nolint:mnd
-	sty.RenderLineInto(pf.statusBuf, pf.lineBuf.Bytes())
+	pf.countBytes = strconv.AppendInt(pf.countBytes[:0], int64(val), 10) //nolint:mnd
+	sty.RenderLineInto(pf.statusBuf, pf.countBytes)
 }
 
 // joinStatusBuf assembles pf.statusBuf lines into pf.statusLine with separators,
@@ -116,8 +107,9 @@ func (pf *PhaseFlow) renderCount(val int, sty style.Style) {
 // to render background-colored padding spaces.
 func (pf *PhaseFlow) joinStatusBuf(dst *buffer.LinesBuf, sepStyle style.Style, pillWidth int, selBgStyle style.Style) {
 	hasBg := len(selBgStyle.RenderLine(nil)) > 0
+	length := pf.statusBuf.Len()
 
-	if pf.statusBuf.Len() == 0 {
+	if length == 0 {
 		if hasBg && pillWidth > 0 {
 			selBgStyle.RenderLineInto(dst, style.PaddingBytes(pillWidth))
 		} else {
@@ -127,71 +119,72 @@ func (pf *PhaseFlow) joinStatusBuf(dst *buffer.LinesBuf, sepStyle style.Style, p
 		return
 	}
 
-	length := pf.statusBuf.Len()
-
 	pf.statusLine.Reset()
 	pf.statusLine.EmptyLine()
 
+	var (
+		bgSpace []byte
+		pad     int
+	)
+
 	if hasBg {
-		contentWidth := 0
-
-		for i := range length {
-			w := style.CellWidth(pf.statusBuf.Line(i))
-
-			contentWidth += w
-			if i > 0 {
-				contentWidth += 1 + style.CellWidth(sepStyle.RenderLine(slashSep))
-			}
-		}
-
-		pad := pillWidth - contentWidth
-
+		pad = pillWidth - pf.statusWidth(sepStyle)
 		if pad > 0 {
-			left := pad / 2
-
-			bgSpace := selBgStyle.RenderLine([]byte(" "))
-			for range left {
-				pf.statusLine.AppendToLine(bgSpace)
-			}
-
-			pf.appendStatusCounts(sepStyle, length)
-
-			for range pad - left {
-				pf.statusLine.AppendToLine(bgSpace)
-			}
-
-			pf.centerLinesInto(dst, pf.statusLine, pillWidth)
-
-			return
+			bgSpace = selBgStyle.RenderLine([]byte(" "))
 		}
 	}
 
-	pf.appendStatusCounts(sepStyle, length)
-	pf.centerLinesInto(dst, pf.statusLine, pillWidth)
-}
+	left := pad / 2
+	for range left {
+		pf.statusLine.AppendToLine(bgSpace)
+	}
 
-func (pf *PhaseFlow) appendStatusCounts(sepStyle style.Style, n int) {
-	for i := range n {
+	for i := range length {
 		if i > 0 {
 			sepStyle.RenderAppend(pf.statusLine, slashSep)
 		}
 
 		pf.statusLine.AppendToLine(pf.statusBuf.Line(i))
 	}
+
+	for range pad - left {
+		pf.statusLine.AppendToLine(bgSpace)
+	}
+
+	centerLinesInto(dst, pf.statusLine, pillWidth)
+}
+
+func (pf *PhaseFlow) statusWidth(sepStyle style.Style) int {
+	length := pf.statusBuf.Len()
+	width := 0
+
+	if length > 1 {
+		width = (length - 1) * (1 + style.CellWidth(sepStyle.RenderLine(slashSep)))
+	}
+
+	for i := range length {
+		width += style.CellWidth(pf.statusBuf.Line(i))
+	}
+
+	return width
 }
 
 func (pf *PhaseFlow) writeStatusLines(dst *buffer.LinesBuf, data PhaseData, pillWidth int, isSelected bool) {
 	pf.statusBuf.Reset()
 
-	if isSelected {
-		pf.renderCounts(data, pf.styles.StatusSel)
-		pf.joinStatusBuf(dst, pf.styles.SelBgStyle, pillWidth, pf.styles.SelBgStyle)
+	var selBg style.Style
 
-		return
+	status, separator := pf.styles.Status, pf.styles.StatusSeparator
+
+	if isSelected {
+		status = pf.styles.StatusSel
+		separator, selBg = pf.styles.SelBgStyle, pf.styles.SelBgStyle
 	}
 
-	pf.renderCounts(data, pf.styles.Status)
-	pf.joinStatusBuf(dst, pf.styles.StatusSeparator, pillWidth, style.Style{})
+	pf.renderCount(data.Running, status.Running)
+	pf.renderCount(data.Failed, status.Failed)
+	pf.renderCount(data.Done, status.Done)
+	pf.joinStatusBuf(dst, separator, pillWidth, selBg)
 }
 
 func (pf *PhaseFlow) createAnimatedGradientPill(text []byte, state PhaseState) *buffer.LinesBuf {

@@ -1,32 +1,28 @@
 ---
 title: IDE Support
-description: YAML schema for autocompletion and validation in your editor.
+description: Configure nixd to complete Panix options in your editor.
 sidebar:
   order: 8
 ---
 
-## Remote Schema (Recommended)
+## Deployment Configuration
 
-Add this comment at the top of your `panix.yml`:
+`panix.nix` uses the Nix module system. Panix exports its schema's module options as the `lib.options` flake output. To use them in [nixd](https://github.com/nix-community/nixd), pass this settings object through your editor's language server configuration:
 
-```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/mihakrumpestar/panix/main/gen/panix-schema.yaml
+```json
+{
+  "nixd": {
+    "options": {
+      "panix": {
+        "expr": "(builtins.getFlake \"github:mihakrumpestar/panix\").lib.options"
+      }
+    }
+  }
+}
 ```
 
-This always references the latest schema from the repository.
+Use a Panix tag or commit matching your CLI version if you want version-matched options. This setting points at Panix itself; no changes to your deployment target flakes are required.
 
-## Local Schema
+## Custom Themes
 
-Generate the schema locally:
-
-```sh
-panix schema
-```
-
-This writes `panix-schema.yaml` to the current directory. Reference it:
-
-```yaml
-# yaml-language-server: $schema=./panix-schema.yaml
-```
-
-Useful when working offline or when you want the schema to match your exact Panix version.
+`panix-themes.nix` is a plain Nix expression, not a deployment module. Your Nix language server can check its syntax, but `lib.options` only completes deployment options. [`panix config eval`](/cli/other-commands/#config-eval) checks your [themes](/configuration/themes/#theme-fields) as part of project validation.

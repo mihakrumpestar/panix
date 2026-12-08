@@ -21,66 +21,41 @@ func TestSignal(t *testing.T) {
 	t.Parallel()
 
 	hook := NewHook()
-
-	select {
-	case <-hook.WaitForUpdate():
-		require.FailNow(t, "channel should not receive before Signal()")
-	default:
-	}
+	requireNoUpdate(t, hook.WaitForUpdate(), "channel should not receive before Signal()")
 
 	hook.Signal()
-
-	select {
-	case <-hook.WaitForUpdate():
-	case <-time.After(100 * time.Millisecond):
-		require.FailNow(t, "channel should receive after Signal()")
-	}
+	receiveUpdate(t, hook.WaitForUpdate(), 100*time.Millisecond)
 }
 
-func TestBufferedSignal(t *testing.T) {
+func TestUpdatesAfterActions(t *testing.T) {
 	t.Parallel()
 
-	hook := NewHook()
-	hook.Signal()
-	hook.Signal()
+	signal, closeHook := (*Hook).Signal, (*Hook).Close
 
-	select {
-	case <-hook.WaitForUpdate():
-	case <-time.After(100 * time.Millisecond):
-		require.FailNow(t, "channel should receive after Signal()")
+	tests := []struct {
+		name     string
+		actions  []func(*Hook)
+		wantOpen bool
+	}{
+		{"buffered signal", []func(*Hook){signal, signal}, true},
+		{"close", []func(*Hook){closeHook}, false},
+		{"double close", []func(*Hook){closeHook, closeHook}, false},
+		{"signal after close", []func(*Hook){closeHook, signal, signal}, false},
 	}
-}
 
-func TestClose(t *testing.T) {
-	t.Parallel()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	hook := NewHook()
-	hook.Close()
+			hook := NewHook()
 
-	select {
-	case <-hook.WaitForUpdate():
-	case <-time.After(100 * time.Millisecond):
-		require.FailNow(t, "channel should receive after Close()")
+			for _, action := range tt.actions {
+				action(hook)
+			}
+
+			assert.Equal(t, tt.wantOpen, receiveUpdate(t, hook.WaitForUpdate(), 100*time.Millisecond))
+		})
 	}
-}
-
-func TestDoubleClose(t *testing.T) {
-	t.Parallel()
-
-	hook := NewHook()
-
-	hook.Close()
-	hook.Close()
-}
-
-func TestSignalAfterClose(t *testing.T) {
-	t.Parallel()
-
-	hook := NewHook()
-	hook.Close()
-
-	hook.Signal()
-	hook.Signal()
 }
 
 func TestMultipleWaiters(t *testing.T) {
@@ -104,15 +79,6 @@ func TestMultipleWaiters(t *testing.T) {
 	wg.Wait()
 }
 
-func TestWaitForUpdateAfterClose(t *testing.T) {
-	t.Parallel()
-
-	hook := NewHook()
-	hook.Close()
-
-	_ = hook.WaitForUpdate()
-}
-
 func TestConcurrentSignalAndClose(t *testing.T) {
 	t.Parallel()
 
@@ -120,39 +86,19 @@ func TestConcurrentSignalAndClose(t *testing.T) {
 
 	var wg sync.WaitGroup
 
-	wg.Add(2)
-
-	go func() {
-		defer wg.Done()
-
+	wg.Go(func() {
 		for range 100 {
 			hook.Signal()
 		}
-	}()
+	})
 
-	go func() {
-		defer wg.Done()
-
+	wg.Go(func() {
 		for range 100 {
 			hook.Close()
 		}
-	}()
+	})
 
 	wg.Wait()
-}
-
-func TestHookNotifiesAfterSignal(t *testing.T) {
-	t.Parallel()
-
-	hook := NewHook()
-	ch := hook.WaitForUpdate()
-	hook.Signal()
-
-	select {
-	case <-ch:
-	case <-time.After(time.Second):
-		require.FailNow(t, "timed out waiting for notification")
-	}
 }
 
 func TestSignalOnlyNotifiesOnce(t *testing.T) {
@@ -162,16 +108,29 @@ func TestSignalOnlyNotifiesOnce(t *testing.T) {
 	ch := hook.WaitForUpdate()
 	hook.Signal()
 
+	assert.True(t, receiveUpdate(t, ch, time.Second))
+	requireNoUpdate(t, ch, "should not receive again on same channel")
+}
+
+func receiveUpdate(t *testing.T, ch <-chan struct{}, timeout time.Duration) bool {
+	t.Helper()
+
 	select {
-	case _, ok := <-ch:
-		assert.True(t, ok)
-	case <-time.After(time.Second):
+	case _, open := <-ch:
+		return open
+	case <-time.After(timeout):
 		require.FailNow(t, "timed out waiting for notification")
+
+		return false
 	}
+}
+
+func requireNoUpdate(t *testing.T, ch <-chan struct{}, message string) {
+	t.Helper()
 
 	select {
 	case <-ch:
-		require.FailNow(t, "should not receive again on same channel")
+		require.FailNow(t, message)
 	default:
 	}
 }
@@ -180,22 +139,8 @@ func TestConcurrentWaitAndSignal(t *testing.T) {
 	t.Parallel()
 
 	var wg sync.WaitGroup
-
-	wg.Add(2)
-
-	go func() {
-		defer wg.Done()
-
-		hook := NewHook()
-		hook.WaitForUpdate()
-	}()
-
-	go func() {
-		defer wg.Done()
-
-		hook := NewHook()
-		hook.Signal()
-	}()
+	wg.Go(func() { NewHook().WaitForUpdate() })
+	wg.Go(func() { NewHook().Signal() })
 
 	wg.Wait()
 }

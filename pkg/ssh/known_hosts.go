@@ -15,47 +15,9 @@ import (
 // removed by panix.
 type KnownHostsFile string //nolint:recvcheck // Create and RemoveIfTemporary mutate; IsTemporary is read-only.
 
-// knownHostsRegistry records the exact temporary paths panix created. Exact
-// paths are used instead of a temp-directory prefix check so a user-supplied
-// file under a temp-like path is never deleted.
-type knownHostsRegistry struct {
-	mu    sync.Mutex
-	paths map[string]struct{}
-}
-
-// autoKnownHostsFiles is package-level because KnownHostsFile is a string alias
-// and cannot carry ownership state itself.
-var autoKnownHostsFiles = &knownHostsRegistry{paths: make(map[string]struct{})} //nolint:gochecknoglobals // package-level ownership registry
-
-func (r *knownHostsRegistry) add(path string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.paths[path] = struct{}{}
-}
-
-func (r *knownHostsRegistry) owns(path string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	_, ok := r.paths[path]
-
-	return ok
-}
-
-// forget removes path from the registry and reports whether panix owned it.
-func (r *knownHostsRegistry) forget(path string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if _, ok := r.paths[path]; !ok {
-		return false
-	}
-
-	delete(r.paths, path)
-
-	return true
-}
+// autoKnownHostsFiles records exact paths Panix created, not directory
+// prefixes. KnownHostsFile is a string and cannot carry ownership itself.
+var autoKnownHostsFiles sync.Map //nolint:gochecknoglobals // process-wide ownership registry
 
 // Create creates a temporary known_hosts file when the value is empty. A
 // user-provided path is left untouched.
@@ -77,7 +39,7 @@ func (k *KnownHostsFile) Create() error {
 	}
 
 	*k = KnownHostsFile(tmpFile.Name())
-	autoKnownHostsFiles.add(tmpFile.Name())
+	autoKnownHostsFiles.Store(tmpFile.Name(), struct{}{})
 
 	return nil
 }
@@ -89,7 +51,9 @@ func (k KnownHostsFile) IsTemporary() bool {
 		return false
 	}
 
-	return autoKnownHostsFiles.owns(string(k))
+	_, owned := autoKnownHostsFiles.Load(string(k))
+
+	return owned
 }
 
 // RemoveIfTemporary removes the file only when panix created it, then clears
@@ -100,7 +64,9 @@ func (k *KnownHostsFile) RemoveIfTemporary() {
 	}
 
 	path := string(*k)
-	if !autoKnownHostsFiles.forget(path) {
+
+	_, owned := autoKnownHostsFiles.LoadAndDelete(path)
+	if !owned {
 		return
 	}
 

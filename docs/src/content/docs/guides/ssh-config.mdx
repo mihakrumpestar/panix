@@ -1,100 +1,133 @@
 ---
 title: SSH Setup
-description: Set up SSH key authentication and reuse your ~/.ssh/config host aliases in Panix.
+description: Reuse an OpenSSH host alias, set an explicit endpoint, or select a separate SSH config for Panix.
 sidebar:
   order: 7
 ---
 
-Give Panix SSH key access to your machines and reuse your existing `~/.ssh/config` host aliases.
+If `ssh web-prod` already works, use `web-prod` as the machine name in `panix.nix`. Keep the address, login, port, and key in your SSH config instead of entering them twice.
 
-:::caution
-Panix requires SSH key authentication. Password authentication is not supported.
+Panix requires key authentication and cannot answer SSH or sudo password prompts. These examples use an already installed NixOS host. For a fresh install, see [Bootstrap SSH](/guides/bootstrap/ssh/).
+
+## Use an SSH Alias
+
+Suppose your flake exports `nixosConfigurations.web`. On the machine running Panix, add this block to `~/.ssh/config` and replace the address, user, port, and key path with your own:
+
+```text
+Host web-prod
+    HostName 192.0.2.10
+    User deploy
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519_panix
+    IdentitiesOnly yes
+```
+
+Once you've [set up key access and verified the host key](#set-up-key-access), test the alias from the account that runs Panix:
+
+```sh
+ssh -G web-prod | grep -E '^(hostname|user|port|identityfile) '
+ssh -o BatchMode=yes web-prod id -un
+```
+
+The first command shows the effective settings without logging in. The second should print `deploy` without prompting. For NixOS activation, the `deploy` account also needs non-interactive elevation for the required commands.
+
+In `panix.nix`, use the `Host` alias as the machine key. The flake output stays `web`:
+
+```nix
+{
+  fleet.my-infra.nixosConfigurations.web.machines.web-prod = { };
+}
+```
+
+Leave `ssh.hostname`, `ssh.port`, `ssh.username`, and `ssh.identity_file` unset to reuse the alias. Don't put `web-prod` in `ssh.hostname`: that turns off Panix's alias lookup. If the output is **also** named `web-prod`, `fleet.my-infra.nixosConfigurations.web-prod = { };` uses the alias without a `machines` map.
+
+Run `panix config eval` and check that `web-prod` resolves to `192.0.2.10:2222` as `deploy`. This validates the Panix config and flake output without testing the SSH login or deploying.
+
+:::note
+If `ssh web-prod` only works through `ProxyJump` or `ProxyCommand`, Panix can still report that SSH is unreachable. Inspect and the reboot or hook waits probe the target directly from the control machine.
 :::
 
-## From Password to Key Auth
+## Set Up Key Access
 
-If your target machine only has password access, set up a temporary key:
-
-```sh
-# On remote: set a password for root
-sudo passwd
-```
+Use an existing key or create a dedicated one on the control machine. Pick an unused filename so you don't overwrite another key:
 
 ```sh
-export REMOTE=<host>
-
-# Generate key pair (no passphrase)
-ssh-keygen -t ed25519 -f ./temp_key -C "temporary_deployment_key" -N ""
-
-# Copy key to remote
-# SSH_AUTH_SOCK="" prevents trying keys from the agent
-SSH_AUTH_SOCK="" ssh-copy-id -i ./temp_key.pub \
-  -o UserKnownHostsFile=/dev/null \
-  -o StrictHostKeyChecking=no \
-  root@$REMOTE
+mkdir -p -m 700 "$HOME/.ssh"
+ssh-keygen -t ed25519 -f "$HOME/.ssh/id_ed25519_panix"
 ```
 
-Test the connection:
+1. From a trusted console or existing admin session, add the **public** key (`id_ed25519_panix.pub`) to the target account's `~/.ssh/authorized_keys` or to the system configuration that manages it. Keep the private key on the control machine and out of Git.
+2. Obtain the server's SSH host-key fingerprint through a trusted channel. Compare it with the fingerprint shown on your first `ssh web-prod` login before accepting the key. If SSH reports a changed key, verify the new fingerprint before proceeding.
+3. Keep your original admin access open until the new login works. If your private key has a passphrase, load it into the SSH agent available to the account running Panix before testing with `BatchMode`.
+
+Don't enable root password login or disable host-key verification to get a connection working. See [host-key options](/guides/bootstrap/ssh/#ssh-key-checking-options) for regular and installer connections.
+
+## Specify the Endpoint in Panix
+
+If you don't want to maintain an alias, replace the previous `panix.nix` example with the same endpoint written out. `web-prod` is now just the machine key:
+
+```nix
+{
+  fleet.my-infra.nixosConfigurations.web.machines.web-prod.ssh = {
+    hostname = "192.0.2.10";
+    username = "deploy";
+    port = 2222;
+    identity_file = "~/.ssh/id_ed25519_panix";
+  };
+}
+```
+
+The equivalent SSH login check uses the address rather than the alias:
 
 ```sh
-ssh -i ./temp_key -o IdentitiesOnly=yes root@$REMOTE
+ssh -o BatchMode=yes -o IdentitiesOnly=yes \
+  -i "$HOME/.ssh/id_ed25519_panix" -p 2222 deploy@192.0.2.10 id -un
 ```
 
-## SSH Config Integration
+Write `identity_file` as a quoted path. Panix expands `~/`; relative paths start in the directory where you run Panix. See [SSH options](/configuration/options/?query=ssh.) for other connection settings.
 
-Panix reads `~/.ssh/config`. If your machine name matches a host alias, no connection parameters are needed:
+## Use an Alternate SSH Config
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
+To keep deployment aliases separate, put the `Host web-prod` block in `~/.ssh/panix-prod` or whatever path you want instead of `~/.ssh/config`. Use the alias form in `panix.nix`, then select that file with `-F`:
 
-```yaml
-machines:
-  production-server-01:     # Uses SSH config: HostName, Port, User (identity file etc. resolved by ssh via the alias)
+```sh
+ssh -G -F "$HOME/.ssh/panix-prod" web-prod
+NIX_SSHOPTS="-F $HOME/.ssh/panix-prod" panix config eval
 ```
 
-Your SSH config is the source of truth for connection parameters, no duplication.
+Use the same `NIX_SSHOPTS` value when you deploy. Panix shares the selected file across alias lookup, SSH, rsync, and the SSH stores it opens for remote builds and copies. OpenSSH's `-F` replaces the usual config files, so include any settings you still need in the alternate file.
 
-If you don't use SSH config or need to override something temporarily, specify SSH options directly:
+To save the selection for just one installable, set `nix.env.NIX_SSHOPTS` instead. Use an absolute path on the control machine:
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
-
-```yaml
-machines:
-  my-server:
-    ssh:
-      hostname: 192.168.1.100
-      port: 2222
-      username: admin
-      identity_file: ./keys/server.key
-      disable_strict_key_checking: false  # Enable strict host key checking
-      disable_auto_add_host_key: false    # Allow auto-adding host keys
+```nix
+{
+  fleet.my-infra.nixosConfigurations.web = {
+    nix.env.NIX_SSHOPTS = "-F /home/alice/.ssh/panix-prod";
+    machines.web-prod = { };
+  };
+}
 ```
+
+If more than one place selects a file, the first match wins:
+
+1. A connection override such as `ssh.extra_flags = [ "-F" "/home/alice/.ssh/panix-prod" ];` (use `bootstrap.ssh.extra_flags` for the installer).
+2. `nix.env.NIX_SSHOPTS` on the installable.
+3. `NIX_SSHOPTS` in the shell environment.
+
+Put `HostName`, `User`, and `Port` in the selected file or use Panix's explicit `ssh` fields. Don't override the endpoint in `NIX_SSHOPTS` or `ssh.extra_flags`. Other `NIX_SSHOPTS` flags go to Nix, not to Panix's direct SSH or rsync.
+
+The commands above assume a path without spaces. Lix and upstream Nix before 2.26 split `NIX_SSHOPTS` on whitespace. With newer upstream Nix, quote paths containing spaces inside the value.
+
+`panix config eval` reads basic alias settings, including `HostName %h`, without running `ssh -G` or `Match exec`. OpenSSH evaluates the full config when it connects.
 
 ## Local Machine Detection
 
-If the machine name matches the system hostname, Panix skips SSH entirely and executes commands via local shell:
+Panix compares `ssh.hostname` (or the machine key if unset) to the control machine's hostname **before** resolving an SSH alias. If both are `workstation`, this runs locally even if SSH has a `Host workstation` block:
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
-
-```yaml
-# On a machine with hostname "workstation"
-machines:
-  workstation:              # Detected as local, no SSH
+```nix
+{
+  fleet.my-infra.nixosConfigurations.workstation = { };
+}
 ```
 
-To prevent this (or when hostname detection does not work for you), override it:
-
-```yaml
-flags:
-  local_machine_hostname: my-local-machine
-```
-
-### Forcing SSH to Localhost
-
-To avoid passwordless sudo on your local machine (a security risk on desktops), force Panix to always SSH into it. Set `local_machine_hostname` to a value that will never match any real hostname:
-
-```yaml
-flags:
-  local_machine_hostname: never-match-anything
-```
-
-The sentinel matches no real hostname, so Panix always connects via SSH, even when deploying from the machine itself, relying on key authentication instead of local sudo.
+To use SSH instead (eg. your control machine desktop user does not have passwordless sudo, as it should be), even to reach the control machine itself, choose a different alias or set `flags.local_machine_hostname` to a name that won't match the target. That override applies to the whole workflow and doesn't change the privileges required for deployment.

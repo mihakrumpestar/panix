@@ -1,38 +1,22 @@
 package phaseops
 
 import (
-	"context"
 	"os/user"
 	"testing"
-	"time"
 
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
-	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// realExecutionerFor builds a non-dry-run executioner on the local machine, for
-// tests that execute actual commands through the local PTY transport.
 func realExecutionerFor(t *testing.T, mach *machine.Machine) (*executioner.Executioner, *phaselogs.PhaseLog) {
 	t.Helper()
 
-	phaseLog := phaselogs.NewPhaseLog()
-	exc := executioner.NewExecutioner(executioner.ExecutionerConf{
-		Ctx:          context.Background(),
-		Timeout:      10 * time.Second,
-		Xpath:        xpath.New("test"),
-		Machine:      mach,
-		Phase:        phase.Inspect,
-		PhaseLog:     phaseLog,
-		OnUpdateHook: func() {},
-	})
-
-	return exc, phaseLog
+	return testutil.NewRealExecutioner(t, mach, phase.Inspect)
 }
 
 // TestRefreshSuperuser_LocalProbe runs the real probe through the local
@@ -58,37 +42,33 @@ func TestRefreshSuperuser_LocalProbe(t *testing.T) {
 	assert.NotEmpty(t, testutil.CommandLines(t, phaseLog))
 }
 
-// TestRefreshSuperuser_DryRunKeepsInspectedValue pins that a dry-run re-probe
-// must not clobber an IsRoot already probed by a real Inspect.
-func TestRefreshSuperuser_DryRunKeepsInspectedValue(t *testing.T) {
+// A dry run uses a root placeholder only when Inspect has no real answer.
+func TestRefreshSuperuser_DryRun(t *testing.T) {
 	t.Parallel()
 
-	mach := newLocalTransferMachine(t, false)
-	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: false, IsRootProbed: true})
+	for _, tt := range []struct {
+		name        string
+		deployPhase phase.Phase
+		probed      bool
+		root        bool
+	}{
+		{"keep inspected non-root value", phase.Activate, true, false},
+		{"fresh dry run defaults to root", phase.Inspect, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Activate)
-	require.NoError(t, RefreshSuperuser(exc, mach))
+			mach := newLocalTransferMachine(t, false)
+			mach.MetaInspect.Store(&machine.MetaInspect{IsRootProbed: tt.probed})
+			exc, _ := testutil.NewDryRunExecutioner(t, mach, tt.deployPhase)
+			require.NoError(t, RefreshSuperuser(exc, mach))
 
-	mi := mach.MetaInspect.Load()
-	require.NotNil(t, mi)
-	assert.False(t, mi.IsRoot, "dry-run re-probe must not overwrite the real inspected value with true")
-}
-
-// TestRefreshSuperuser_DryRunWithoutProbeDefaultsRoot pins that a fresh dry-run
-// defaults IsRoot to true so previews do not fail elevation-dependent paths.
-func TestRefreshSuperuser_DryRunWithoutProbeDefaultsRoot(t *testing.T) {
-	t.Parallel()
-
-	mach := newLocalTransferMachine(t, false)
-	mach.MetaInspect.Store(&machine.MetaInspect{IsRoot: false, IsRootProbed: false})
-
-	exc, _ := testutil.NewDryRunExecutioner(t, mach, phase.Inspect)
-	require.NoError(t, RefreshSuperuser(exc, mach))
-
-	mi := mach.MetaInspect.Load()
-	require.NotNil(t, mi)
-	assert.True(t, mi.IsRoot, "fresh dry-run defaults to root placeholder")
-	assert.False(t, mi.IsRootProbed)
+			mi := mach.MetaInspect.Load()
+			require.NotNil(t, mi)
+			assert.Equal(t, tt.root, mi.IsRoot)
+			assert.Equal(t, tt.probed, mi.IsRootProbed)
+		})
+	}
 }
 
 func isRunningRoot(t *testing.T) bool {

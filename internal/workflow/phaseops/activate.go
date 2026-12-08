@@ -1,6 +1,7 @@
 package phaseops
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -8,12 +9,17 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
+	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/runtimevars"
 	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/shellquote"
+	"github.com/mihakrumpestar/panix/pkg/tui/style"
 	"github.com/pkg/errors"
 )
+
+// ErrPackageActivationPreflight marks failures before any profile change.
+var ErrPackageActivationPreflight = errors.New("package activation preflight failed")
 
 // SetProfile sets the profile to closure, wrapped as the installable's target
 // user via WrapAsTargetUser.
@@ -26,30 +32,37 @@ func SetProfile(
 	targetUser string,
 	nixCfg *nix.NixConfig,
 ) error {
-	flags, err := runtimevars.Vars{
+	const field = "nix_env_set_default_flags"
+
+	profilePath, err := ResolveProfilePath(mach, preset, targetUser, profilePath)
+	if err != nil {
+		return err
+	}
+
+	flags, err := ExpandFlags(field, nixCfg.NixEnvSetDefaultFlags, runtimevars.Vars{
 		runtimevars.Profile: profilePath,
 		runtimevars.Closure: closure,
-	}.ExpandList(nixCfg.NixEnvSetDefaultFlags)
+	})
 	if err != nil {
-		return errors.Wrap(err, "nix_env_set_default_flags")
+		return err
 	}
 
 	// Without the profile, nix-env --set rewrites the default profile; without
 	// the closure it sets the profile to nothing. Both succeed silently, so the
 	// built-in command refuses the list instead.
 	if CommandInvokes(nixCfg.NixEnvCommand, "nix-env") {
-		err = RequireExpandedOperand("nix_env_set_default_flags", "$PANIX_PROFILE_PATH", flags, profilePath)
+		err = RequireExpandedOperand(field, "$PANIX_PROFILE_PATH", flags, profilePath)
 		if err != nil {
 			return err
 		}
 
-		err = RequireExpandedOperand("nix_env_set_default_flags", "$PANIX_CLOSURE", flags, closure)
+		err = RequireExpandedOperand(field, "$PANIX_CLOSURE", flags, closure)
 		if err != nil {
 			return err
 		}
 	}
 
-	cmd := argv.Argv(nixCfg.NixEnvCommand, nil, flags)
+	cmd := argv.Argv(nixCfg.NixEnvCommand, flags)
 
 	return exc.Exec( //nolint:wrapcheck // error is pre-annotated with statusIfFailed
 		"set profile",
@@ -71,114 +84,101 @@ func Activate(
 	mode string,
 	targetUser string,
 	nixCfg *nix.NixConfig,
-	nixFlavor nixver.Flavor,
 ) error {
-	err := maybeSetProfile(exc, mach, preset, closure, mode, targetUser, nixCfg)
-	if err != nil {
-		return err
-	}
+	status, statusIfFailed := "activating", "activation failed"
+
+	var args []string
 
 	if preset.ActivationPath == "" {
-		return activatePackage(exc, mach, preset, closure, targetUser, nixCfg, nixFlavor)
+		var err error
+
+		args, err = packageActivationArgv(exc, mach, preset, closure, targetUser, nixCfg)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrPackageActivationPreflight, err) //nolint:forbidigo // Preserve the original cause and the preflight sentinel.
+		}
+
+		status, statusIfFailed = "installing package", "package installation failed"
+	} else {
+		args = []string{closure + "/" + preset.ActivationPath}
+		if len(preset.ActivationModes) > 0 {
+			args = append(args, mode)
+		}
 	}
 
-	return activateScript(exc, mach, preset, closure, mode, targetUser)
-}
-
-func maybeSetProfile(
-	exc *executioner.Executioner,
-	mach *machine.Machine,
-	preset installable.Preset,
-	closure string,
-	mode string,
-	targetUser string,
-	nixCfg *nix.NixConfig,
-) error {
-	if preset.ProfilePath == "" || preset.SetProfile == nil || !*preset.SetProfile {
-		return nil
-	}
-
-	// Modes declared as profile-skipping by the preset (for NixOS: test and
-	// dry-activate) evaluate the closure without committing to it, so the
-	// profile keeps pointing at the current generation.
-	if slices.Contains(preset.ProfileSkipModes, mode) {
-		return nil
-	}
-
-	// No wrap: the executioner prefixes errors with the command's statusIfFailed.
-	return SetProfile(exc, mach, preset, preset.ProfilePath, closure, targetUser, nixCfg)
-}
-
-func activatePackage(
-	exc *executioner.Executioner,
-	mach *machine.Machine,
-	preset installable.Preset,
-	closure string,
-	targetUser string,
-	nixCfg *nix.NixConfig,
-	nixFlavor nixver.Flavor,
-) error {
-	// The default subcommand is flavor dependent, so ProfileAddCommand has no
-	// struct-tag default: fall back to the flavor's built-in command.
-	builtinCommand := len(nixCfg.ProfileAddCommand) == 0
-
-	command := nixCfg.ProfileAddCommand
-	if builtinCommand {
-		command = []string{"nix", "profile", profileSubcmdForFlavor(nixFlavor)}
-	}
-
-	flags, err := runtimevars.Vars{runtimevars.Closure: closure}.ExpandList(nixCfg.ProfileAddDefaultFlags)
-	if err != nil {
-		return errors.Wrap(err, "profile_add_default_flags")
-	}
-
-	// Without the closure the built-in command installs the default package of
-	// the working directory and exits 0, so it refuses the list instead.
-	if builtinCommand {
-		err = RequireExpandedOperand("profile_add_default_flags", "$PANIX_CLOSURE", flags, closure)
+	// Resolve and validate package argv before changing the profile. NixOS
+	// test mode instead activates the closure without committing to the profile.
+	if preset.ProfilePath != "" && preset.SetProfile != nil && *preset.SetProfile &&
+		!slices.Contains(preset.ProfileSkipModes, mode) {
+		err := SetProfile(exc, mach, preset, preset.ProfilePath, closure, targetUser, nixCfg)
 		if err != nil {
 			return err
 		}
 	}
 
-	args := argv.Argv(
-		command,
-		nixCfg.ExperimentalFeatures,
-		flags,
-	)
-
-	// Wrap the full argv: system-level package types (custom presets) own
-	// root-owned profiles, so MaybeSudo applies with no target user. The env
-	// prefix stays inside the wrap so the variables survive sudo's env_reset.
-	args = WrapAsTargetUser(mach, preset, targetUser, executioner.WithEnv(nixCfg.GetProfileAddEnv(), args))
-
 	return exc.Exec( //nolint:wrapcheck // error is pre-annotated with statusIfFailed
-		"activate", "installing package", "package installation failed",
-		args,
+		"activate", status, statusIfFailed,
+		WrapAsTargetUser(mach, preset, targetUser, args),
 		executioner.Trim(),
 	)
 }
 
-func activateScript(
+func packageActivationArgv(
 	exc *executioner.Executioner,
 	mach *machine.Machine,
 	preset installable.Preset,
 	closure string,
-	mode string,
 	targetUser string,
-) error {
-	args := []string{closure + "/" + preset.ActivationPath}
-	if len(preset.ActivationModes) > 0 {
-		args = append(args, mode)
+	nixCfg *nix.NixConfig,
+) ([]string, error) {
+	const field = "profile_add_default_flags"
+
+	flags, err := ExpandFlags(field, nixCfg.ProfileAddDefaultFlags, runtimevars.Vars{runtimevars.Closure: closure})
+	if err != nil {
+		return nil, err
 	}
 
-	args = WrapAsTargetUser(mach, preset, targetUser, args)
+	env, command := nixCfg.GetProfileAddEnv(), nixCfg.ProfileAddCommand
+	if len(command) == 0 {
+		// Without the closure the built-in command installs the working
+		// directory's default package. Refuse before probing the target.
+		err = RequireExpandedOperand(field, "$PANIX_CLOSURE", flags, closure)
+		if err != nil {
+			return nil, err
+		}
 
-	return exc.Exec( //nolint:wrapcheck // error is pre-annotated with statusIfFailed
-		"activate", "activating", "activation failed",
-		args,
-		executioner.Trim(),
+		probe := executioner.WithEnv(env, []string{"nix", "--version"})
+
+		subcommand, probeErr := probeProfileInstallSubcommand(exc, WrapAsTargetUser(mach, preset, targetUser, probe))
+		if probeErr != nil {
+			return nil, probeErr
+		}
+
+		command = []string{"nix", "profile", subcommand}
+	}
+
+	// Prefix the env before wrapping privileges so it survives sudo's env_reset.
+	return executioner.WithEnv(env, argv.Argv(command, nixCfg.ExperimentalFeatures, flags)), nil
+}
+
+func probeProfileInstallSubcommand(exc *executioner.Executioner, probe []string) (string, error) {
+	var subcommand string
+
+	err := exc.Exec(
+		"probe profile nix version",
+		"detecting target nix version",
+		"target nix version probe failed",
+		probe,
+		CaptureResult(&subcommand, "<add-or-install>", func(log *command.CommandLog) (string, error) {
+			verb := nixver.ProfileInstallSubcommand(string(style.StripANSI(log.Output.Bytes())))
+			if verb == "" {
+				return "", errors.New("unrecognized output from nix --version")
+			}
+
+			return verb, nil
+		}),
 	)
+
+	return subcommand, errors.Wrap(err, "cannot select package install command; set nix.profile_add_command to override")
 }
 
 // asUser is the quoting core of WrapAsTargetUser: it wraps a command as
@@ -250,13 +250,3 @@ func WrapAsTargetUser(mach *machine.Machine, preset installable.Preset, targetUs
 // xdgRuntimeDirPrefix is the XDG_RUNTIME_DIR assignment asUser prepends;
 // $(id -u) expands in the su login shell.
 const xdgRuntimeDirPrefix = `XDG_RUNTIME_DIR=/run/user/$(id -u) `
-
-// profileSubcmdForFlavor returns "install" for Lix, which never adopted the Nix
-// 2.30 rename of `install` to `add`, and "add" for Nix (the modern default).
-func profileSubcmdForFlavor(flavor nixver.Flavor) string {
-	if flavor == nixver.FlavorLix {
-		return "install"
-	}
-
-	return "add"
-}

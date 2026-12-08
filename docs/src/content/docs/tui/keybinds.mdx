@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-The TUI stacks three views in one scrolling column: a live stats table (one row per machine), phase status, and build logs. Each stats row shows the machine, its status, flake, installable (output type and attribute name), architecture, generation and its date, OS version, and kernel version. Click or navigate (`left`/`right`) to a machine to filter its build logs; this also works for phase status.
+The TUI shows phase status and command logs, plus a stats table when the workflow includes Inspect. Select a row in the stats table to filter logs by target. Select an entry in phase status to filter by phase instead.
 
 ![TUI Showcase](../../../assets/images/tui.png)
 
@@ -13,20 +13,20 @@ The TUI stacks three views in one scrolling column: a live stats table (one row 
 
 | Key | Action |
 |-----|--------|
-| `r` | Retry failed phases (unavailable with `--require-all-success`) |
-| `ctrl+r` | Restart entire workflow (does not reread the yaml config; unavailable with `--require-all-success`) |
-| `m` | Toggle logs fullscreen |
+| `r` | Retry from the failed phase, not just its last command (unavailable with `--require-all-success`) |
+| `ctrl+r` | Restart entire workflow (does not reread the Nix config; unavailable with `--require-all-success`) |
+| `m` | Toggle fullscreen for the selected log viewport |
 | `esc` | Exit fullscreen, or deselect the selected build log viewport |
-| `ctrl+c` | Copy active build logs label or command output to clipboard |
+| `ctrl+c` | Copy the selected log label or command output in a live run or snapshot replay |
 | `c` | Toggle labels between descriptions and raw commands |
-| `h` | Toggle to include `inspect` and `secrets` phases in the build logs |
+| `h` | Expand or collapse Inspect and Secrets logs |
 | `a` | Show only active/errored build logs |
 | `left`/`right` | Navigate between stats table or phase status entries |
 | `mouse click` | Select an entry from stats table, phase status, build logs (selecting selected stats table or phase status deselects them) |
 | `mouse scroll`/`up`/`down`/`j`/`k`/`pgup`/`pgdown` | Scroll main view or inner view when selected |
 | `s` | Take a snapshot of current workflow state (not available in snapshot view; see [Snapshots](/guides/snapshots/)) |
 | `ctrl+t` | Open the theme picker: browse with `up`/`down` (live preview), `enter` apply, `esc` cancel, `q`/`ctrl+q` quit; the footer shows the picker keybinds while it is open (see [Themes](/configuration/themes/)) |
-| `q` | Quit (sends stop signal to commands and waits for them to finish, then exits) |
+| `q` | Quit after stopping commands. While waiting, only `ctrl+q` is available. |
 | `ctrl+q` | Force quit immediately |
 
 ## Large Fleets
@@ -43,4 +43,4 @@ panix deploy --tui.show-active-only --tui.command-output-max-height=2
 
 Both flags can also be set in the config under `flags.tui` (`show_active_only`, `command_output_max_height`).
 
-The most useful keybinds for debugging are `a` (show active only), `h` (show all build logs), and `c` (toggle command labels).
+To troubleshoot, select the failed target or phase, then press `c` to see commands instead of descriptions. Running or failed Inspect and Secrets phases already show their latest command; press `h` for more. If completed logs are still hidden, turn off the active-only filter with `a`.

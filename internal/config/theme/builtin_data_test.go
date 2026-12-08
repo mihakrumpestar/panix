@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +18,7 @@ import (
 // opaque "#rrggbb" (any case, no alpha, no shorthand).
 var opaqueHexRE = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
-// themeColorFields returns every color-bearing field of a theme keyed by YAML
+// themeColorFields returns every color-bearing field of a theme keyed by JSON
 // path, so the opaque-hex and value-pin tests share one enumeration.
 func themeColorFields(theme Theme) map[string]string {
 	return map[string]string{
@@ -63,7 +62,7 @@ func themeColorFields(theme Theme) map[string]string {
 func TestBuiltinThemesColorsAreOpaqueHex(t *testing.T) {
 	t.Parallel()
 
-	for name, theme := range builtinThemes() {
+	for name, theme := range mustEmbeddedThemes() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -109,7 +108,7 @@ func TestBuiltinThemeValuePins(t *testing.T) {
 				assert.Equal(t, "➜", theme.Chars.PhaseArrow)
 				assert.Equal(t, "rounded", theme.Border.Table)
 				assert.Equal(t, "♡", theme.Spinner.Frames[0])
-				assert.Equal(t, yamlx.Duration(150*time.Millisecond), theme.Spinner.Interval)
+				assert.Equal(t, 150*time.Millisecond, theme.Spinner.Interval.Duration())
 			},
 		},
 		{
@@ -134,7 +133,7 @@ func TestBuiltinThemeValuePins(t *testing.T) {
 				assert.Equal(t, "heavy", theme.Border.Table)
 				assert.Equal(t, new(0), theme.PhaseStatus.Pill.PadX)
 				assert.Equal(t, "♪", theme.Spinner.Frames[0])
-				assert.Equal(t, yamlx.Duration(150*time.Millisecond), theme.Spinner.Interval)
+				assert.Equal(t, 150*time.Millisecond, theme.Spinner.Interval.Duration())
 			},
 		},
 		{
@@ -154,7 +153,7 @@ func TestBuiltinThemeValuePins(t *testing.T) {
 				assert.Equal(t, "▸", theme.Chars.PhaseArrow)
 				assert.Equal(t, "double", theme.Border.Overlay)
 				assert.Equal(t, "▂", theme.Spinner.Frames[0])
-				assert.Equal(t, yamlx.Duration(100*time.Millisecond), theme.Spinner.Interval)
+				assert.Equal(t, 100*time.Millisecond, theme.Spinner.Interval.Duration())
 			},
 		},
 	}
@@ -163,7 +162,7 @@ func TestBuiltinThemeValuePins(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			theme, ok := builtinTheme(tt.theme)
+			theme, ok := mustEmbeddedThemes()[tt.theme]
 			require.True(t, ok, "embedded theme %q must exist", tt.theme)
 
 			fields := themeColorFields(theme)
@@ -216,7 +215,7 @@ func TestBuiltinThemeGradientPins(t *testing.T) {
 		t.Run(tt.theme, func(t *testing.T) {
 			t.Parallel()
 
-			theme, ok := builtinTheme(tt.theme)
+			theme, ok := mustEmbeddedThemes()[tt.theme]
 			require.True(t, ok, "embedded theme %q must exist", tt.theme)
 
 			assert.Equal(t, tt.running, theme.PhaseStatus.Running)
@@ -329,7 +328,7 @@ func assertThemeSpinner(t *testing.T, theme Theme) {
 func TestBuiltinThemesAreStructural(t *testing.T) {
 	t.Parallel()
 
-	for name, theme := range builtinThemes() {
+	for name, theme := range mustEmbeddedThemes() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -398,7 +397,7 @@ func TestBuiltinThemeTuplesAreUnique(t *testing.T) {
 
 	seen := map[string]string{}
 
-	for name, theme := range builtinThemes() {
+	for name, theme := range mustEmbeddedThemes() {
 		key := fmt.Sprintf("%#v", signatureOf(theme))
 
 		owner, exists := seen[key]
@@ -433,7 +432,7 @@ func TestBuiltinThemeSpinnersAreUnique(t *testing.T) {
 	t.Parallel()
 
 	spinners := map[string][]string{}
-	for name, theme := range builtinThemes() {
+	for name, theme := range mustEmbeddedThemes() {
 		spinners[name] = theme.Spinner.Frames
 	}
 

@@ -2,11 +2,11 @@ package theme
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
-	"github.com/mihakrumpestar/panix/pkg/yamlx"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,91 +16,60 @@ import (
 // (rose-pine/neovim palette.lua), used by the readability check.
 const rosePineBaseDawn = "#faf4ed"
 
+// rosePineRoles pairs the curated UI roles with their JSON paths and canonical
+// hexes. Gradient pairs are pinned separately.
+var rosePineRoles = []struct {
+	name         string
+	hue          string
+	field        string
+	rosePine     string
+	rosePineDawn string
+}{
+	{"header title", "iris", "header.title.fg", "#c4a7e7", "#907aa9"},
+	{"status ok", "pine", "status.ok.fg", "#31748f", "#286983"},
+	{"status warning", "gold", "status.warning.fg", "#f6c177", "#ea9d34"},
+	{"status failed", "love", "status.failed.fg", "#eb6f92", "#b4637a"},
+	{"status running", "foam", "status.running.fg", "#9ccfd8", "#56949f"},
+	{"table border", "muted", "table.border.fg", "#6e6a86", "#9893a5"},
+	{"table row", "text", "table.row.fg", "#e0def4", "#464261"},
+	{"selection background", "highlight_med", "table.selection_highlight_background.bg", "#403d52", "#dfdad9"},
+	{"selection border", "iris", "table.selection_highlight_border.bg", "#c4a7e7", "#907aa9"},
+	{"pill label", "text", "phase_status.pill.fg", "#e0def4", "#464261"},
+	{"tree enumerator", "muted", "tree.enumerator.fg", "#6e6a86", "#9893a5"},
+	{"footer help key", "text", "footer.help_key.fg", "#e0def4", "#464261"},
+	{"footer help desc", "muted", "footer.help_desc.fg", "#6e6a86", "#9893a5"},
+	{"footer help separator", "muted", "footer.help_separator.fg", "#6e6a86", "#9893a5"},
+	{"footer help selected key", "iris", "footer.help_selected_key.fg", "#c4a7e7", "#907aa9"},
+	{"footer help selected desc", "pine", "footer.help_selected_desc.fg", "#31748f", "#286983"},
+	{"notification", "subtle", "notification.default_fg_color", "#908caa", "#797593"},
+	{"flake", "gold", "flake.color", "#f6c177", "#ea9d34"},
+	{"installable", "gold", "installable.color", "#f6c177", "#ea9d34"},
+	{"output type", "gold", "output_type.color", "#f6c177", "#ea9d34"},
+	{"machine", "foam", "machine.color", "#9ccfd8", "#56949f"},
+	{"phase", "rose", "phase.color", "#ebbcba", "#d7827e"},
+	{"command", "iris", "command.color", "#c4a7e7", "#907aa9"},
+	{"error", "love", "error.color", "#eb6f92", "#b4637a"},
+}
+
 // TestBuiltinThemesRosePineRoleMapping pins the canonical Rosé Pine hexes on the
 // right theme roles, read from the embedded themes: hexes must never be invented
 // or altered.
-//
-//nolint:funlen // large role mapping table
 func TestBuiltinThemesRosePineRoleMapping(t *testing.T) {
 	t.Parallel()
 
-	themes := builtinThemes()
+	themes := mustEmbeddedThemes()
 	require.Contains(t, themes, "rose-pine")
 	require.Contains(t, themes, "rose-pine-dawn")
 
-	tests := []struct {
-		name         string
-		color        func(Theme) string
-		rosePine     string
-		rosePineDawn string
-	}{
-		{name: "header title is iris", color: func(th Theme) string { return string(th.Header.Title.Fg) }, rosePine: "#c4a7e7", rosePineDawn: "#907aa9"},
-		{name: "status ok is pine", color: func(th Theme) string { return string(th.Status.OK.Fg) }, rosePine: "#31748f", rosePineDawn: "#286983"},
-		{name: "status warning is gold", color: func(th Theme) string { return string(th.Status.Warning.Fg) }, rosePine: "#f6c177", rosePineDawn: "#ea9d34"}, //nolint:lll // large role mapping table
-		{name: "status failed is love", color: func(th Theme) string { return string(th.Status.Failed.Fg) }, rosePine: "#eb6f92", rosePineDawn: "#b4637a"},
-		{name: "status running is foam", color: func(th Theme) string { return string(th.Status.Running.Fg) }, rosePine: "#9ccfd8", rosePineDawn: "#56949f"}, //nolint:lll // large role mapping table
-		{name: "table border is muted", color: func(th Theme) string { return string(th.Table.Border.Fg) }, rosePine: "#6e6a86", rosePineDawn: "#9893a5"},
-		{name: "table row is text", color: func(th Theme) string { return string(th.Table.Row.Fg) }, rosePine: "#e0def4", rosePineDawn: "#464261"},
-		{
-			name:         "selection background is highlight_med",
-			color:        func(th Theme) string { return string(th.Table.SelectionHighlightBackground.Bg) },
-			rosePine:     "#403d52",
-			rosePineDawn: "#dfdad9",
-		},
-		{
-			name:         "selection border is iris",
-			color:        func(th Theme) string { return string(th.Table.SelectionHighlightBorder.Bg) },
-			rosePine:     "#c4a7e7",
-			rosePineDawn: "#907aa9",
-		},
-		{name: "pill label is text", color: func(th Theme) string { return string(th.PhaseStatus.Pill.Fg) }, rosePine: "#e0def4", rosePineDawn: "#464261"},
-		{name: "tree enumerator is muted", color: func(th Theme) string { return string(th.Tree.Enumerator.Fg) }, rosePine: "#6e6a86", rosePineDawn: "#9893a5"}, //nolint:lll // large role mapping table
-		{name: "footer help key is text", color: func(th Theme) string { return string(th.Footer.HelpKey.Fg) }, rosePine: "#e0def4", rosePineDawn: "#464261"},   //nolint:lll // large role mapping table
-		{
-			name:         "footer help desc is muted",
-			color:        func(th Theme) string { return string(th.Footer.HelpDesc.Fg) },
-			rosePine:     "#6e6a86",
-			rosePineDawn: "#9893a5",
-		},
-		{
-			name:         "footer help separator is muted",
-			color:        func(th Theme) string { return string(th.Footer.HelpSeparator.Fg) },
-			rosePine:     "#6e6a86",
-			rosePineDawn: "#9893a5",
-		},
-		{
-			name:         "footer help selected key is iris",
-			color:        func(th Theme) string { return string(th.Footer.HelpSelectedKey.Fg) },
-			rosePine:     "#c4a7e7",
-			rosePineDawn: "#907aa9",
-		},
-		{
-			name:         "footer help selected desc is pine",
-			color:        func(th Theme) string { return string(th.Footer.HelpSelectedDesc.Fg) },
-			rosePine:     "#31748f",
-			rosePineDawn: "#286983",
-		},
-		{
-			name:         "notification is subtle",
-			color:        func(th Theme) string { return string(th.Notification.DefaultFgColor) },
-			rosePine:     "#908caa",
-			rosePineDawn: "#797593",
-		},
-		{name: "flake is gold", color: func(th Theme) string { return string(th.Flake.Color) }, rosePine: "#f6c177", rosePineDawn: "#ea9d34"},
-		{name: "installable is gold", color: func(th Theme) string { return string(th.Installable.Color) }, rosePine: "#f6c177", rosePineDawn: "#ea9d34"},
-		{name: "output type is gold", color: func(th Theme) string { return string(th.OutputType.Color) }, rosePine: "#f6c177", rosePineDawn: "#ea9d34"},
-		{name: "machine is foam", color: func(th Theme) string { return string(th.Machine.Color) }, rosePine: "#9ccfd8", rosePineDawn: "#56949f"},
-		{name: "phase is rose", color: func(th Theme) string { return string(th.Phase.Color) }, rosePine: "#ebbcba", rosePineDawn: "#d7827e"},
-		{name: "command is iris", color: func(th Theme) string { return string(th.Command.Color) }, rosePine: "#c4a7e7", rosePineDawn: "#907aa9"},
-		{name: "error is love", color: func(th Theme) string { return string(th.Error.Color) }, rosePine: "#eb6f92", rosePineDawn: "#b4637a"},
-	}
+	rosePine := themeColorFields(themes["rose-pine"])
+	dawn := themeColorFields(themes["rose-pine-dawn"])
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, role := range rosePineRoles {
+		t.Run(role.name+" is "+role.hue, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, tt.rosePine, tt.color(themes["rose-pine"]))
-			assert.Equal(t, tt.rosePineDawn, tt.color(themes["rose-pine-dawn"]))
+			assert.Equal(t, role.rosePine, rosePine[role.field])
+			assert.Equal(t, role.rosePineDawn, dawn[role.field])
 		})
 	}
 }
@@ -110,7 +79,7 @@ func TestBuiltinThemesRosePineRoleMapping(t *testing.T) {
 func TestBuiltinThemesRosePineGradientPairs(t *testing.T) {
 	t.Parallel()
 
-	themes := builtinThemes()
+	themes := mustEmbeddedThemes()
 
 	tests := []struct {
 		name         string
@@ -160,7 +129,8 @@ func TestBuiltinThemesRosePineGradientPairs(t *testing.T) {
 func TestBuiltinThemesRosePineStyle(t *testing.T) {
 	t.Parallel()
 
-	rosePine, ok := builtinTheme("rose-pine")
+	themes := mustEmbeddedThemes()
+	rosePine, ok := themes["rose-pine"]
 	require.True(t, ok)
 
 	assert.Equal(t, ThemeBorder{Table: "rounded", Overlay: "rounded", Viewport: "rounded", Notification: "rounded"}, clearDerived(rosePine.Border))
@@ -176,9 +146,9 @@ func TestBuiltinThemesRosePineStyle(t *testing.T) {
 	assert.Equal(t, new(false), rosePine.Flake.Bold, "the flake bold flag must be explicitly false")
 	assert.Equal(t, new(false), rosePine.Header.Title.Bold, "the header title bold flag must be explicitly false")
 	assert.Equal(t, []string{"◇", "◈", "◆", "◈"}, rosePine.Spinner.Frames)
-	assert.Equal(t, yamlx.Duration(150*time.Millisecond), rosePine.Spinner.Interval)
+	assert.Equal(t, 150*time.Millisecond, rosePine.Spinner.Interval.Duration())
 
-	dawn, ok := builtinTheme("rose-pine-dawn")
+	dawn, ok := themes["rose-pine-dawn"]
 	require.True(t, ok)
 
 	assert.Equal(t, ThemeBorder{Table: "blank", Overlay: "rounded", Viewport: "blank", Notification: "rounded"}, clearDerived(dawn.Border))
@@ -194,7 +164,7 @@ func TestBuiltinThemesRosePineStyle(t *testing.T) {
 	assert.Equal(t, new(false), dawn.Header.Title.Bold, "the header title bold flag must be explicitly false")
 	assert.Equal(t, new(false), dawn.Footer.HelpSelectedKey.Bold, "the footer help selected key bold flag must be explicitly false")
 	assert.Equal(t, []string{"°", "☼", "☀", "☼"}, dawn.Spinner.Frames)
-	assert.Equal(t, yamlx.Duration(170*time.Millisecond), dawn.Spinner.Interval)
+	assert.Equal(t, 170*time.Millisecond, dawn.Spinner.Interval.Duration())
 }
 
 // entityIcons returns the log entity icons in a fixed order (flake, installable,
@@ -217,45 +187,27 @@ func entityIcons(theme Theme) [7]string {
 func TestRosePineDawnForegroundsReadableOnLightBase(t *testing.T) {
 	t.Parallel()
 
-	dawn := defaultTheme().Merge(builtinThemes()["rose-pine-dawn"])
+	dawn := defaultTheme().Merge(mustEmbeddedThemes()["rose-pine-dawn"])
 
 	baseLuminance, err := relativeLuminance(rosePineBaseDawn)
 	require.NoError(t, err)
 
-	foregrounds := map[string]string{
-		"header title":              string(dawn.Header.Title.Fg),
-		"status ok":                 string(dawn.Status.OK.Fg),
-		"status warning":            string(dawn.Status.Warning.Fg),
-		"status failed":             string(dawn.Status.Failed.Fg),
-		"status running":            string(dawn.Status.Running.Fg),
-		"table border":              string(dawn.Table.Border.Fg),
-		"table row":                 string(dawn.Table.Row.Fg),
-		"pill label":                string(dawn.PhaseStatus.Pill.Fg),
-		"tree enumerator":           string(dawn.Tree.Enumerator.Fg),
-		"footer help key":           string(dawn.Footer.HelpKey.Fg),
-		"footer help desc":          string(dawn.Footer.HelpDesc.Fg),
-		"footer help separator":     string(dawn.Footer.HelpSeparator.Fg),
-		"footer help selected key":  string(dawn.Footer.HelpSelectedKey.Fg),
-		"footer help selected desc": string(dawn.Footer.HelpSelectedDesc.Fg),
-		"notification":              string(dawn.Notification.DefaultFgColor),
-		"flake":                     string(dawn.Flake.Color),
-		"installable":               string(dawn.Installable.Color),
-		"output type":               string(dawn.OutputType.Color),
-		"machine":                   string(dawn.Machine.Color),
-		"phase":                     string(dawn.Phase.Color),
-		"command":                   string(dawn.Command.Color),
-		"error":                     string(dawn.Error.Color),
-	}
+	fields := themeColorFields(dawn)
 
-	for role, foreground := range foregrounds {
-		t.Run(role, func(t *testing.T) {
+	for _, role := range rosePineRoles {
+		if strings.HasSuffix(role.field, ".bg") {
+			continue
+		}
+
+		t.Run(role.name, func(t *testing.T) {
 			t.Parallel()
 
+			foreground := fields[role.field]
 			foregroundLuminance, parseErr := relativeLuminance(foreground)
 			require.NoError(t, parseErr)
 
 			assert.Less(t, foregroundLuminance, baseLuminance,
-				"foreground %s (%s) must be darker than the light base %s", role, foreground, rosePineBaseDawn)
+				"foreground %s (%s) must be darker than the light base %s", role.name, foreground, rosePineBaseDawn)
 		})
 	}
 }

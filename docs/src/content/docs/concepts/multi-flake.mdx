@@ -7,36 +7,31 @@ sidebar:
 
 Your infrastructure may span multiple flakes and repositories. A Panix fleet can reference any number of them:
 
-```yaml
-fleet:
-  flakes:
-    infrastructure:
-      url: path:../infra-flake
-      installables:
-        nixosConfigurations:
-          servers:
-            machines:
-              server-01:
-              server-02:
+```nix
+{
+  fleet = {
+    infrastructure = {
+      url = "path:../infra-flake";
+      nixosConfigurations.servers.machines = {
+        server-01 = { };
+        server-02 = { };
+      };
+    };
 
-    monitoring:
-      url: github:myorg/monitoring-flake
-      installables:
-        nixosConfigurations:
-          prometheus:
-            machines:
-              prom-01:
+    monitoring = {
+      url = "github:myorg/monitoring-flake";
+      nixosConfigurations.prometheus.machines.prom-01 = { };
+    };
 
-    secrets-management:
-      url: git+ssh://git@github.com/myorg/vault-nixos
-      installables:
-        nixosConfigurations:
-          vault:
-            machines:
-              vault-01:
+    secrets-management = {
+      url = "git+ssh://git@github.com/myorg/vault-nixos";
+      nixosConfigurations.vault.machines.vault-01 = { };
+    };
+  };
+}
 ```
 
-Each flake builds independently, and each installable deduplicates builds across its machines. See the [configuration model](/concepts/configuration-model/) for how installables and machines relate.
+`infrastructure`, `monitoring`, and `secrets-management` are names in Panix, not flake output names. Each configured [installable](/concepts/configuration-model/#why-installables-are-separate-from-machines) shares its build across its targets. Use `panix deploy --tags monitoring` to select the targets from one flake.
 
 ## Flake URL Schemes
 
@@ -46,9 +41,8 @@ Panix supports several URL schemes for flake references:
 |--------|---------|-------------|
 | `path:` | `path:../infra-flake` | Local filesystem path |
 | `github:` | `github:myorg/repo` | GitHub repository |
-| `github:owner/repo#ref` | `github:myorg/repo#main` | GitHub repo at specific ref |
+| `github:owner/repo/ref` | `github:myorg/repo/main` | GitHub repo at a specific ref |
 | `git+ssh://` | `git+ssh://git@github.com/myorg/repo` | Git over SSH |
-| `ssh:` | `ssh://myorg@host/repo` | A remote flake over SSH |
 | `.` (default) | Omit `url` field | Current directory |
 
-When `url` is omitted, it defaults to `"."` (current directory).
+Write `url` as a quoted string. Relative paths, including the default `"."`, are relative to where you run Panix.

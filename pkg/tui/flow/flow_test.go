@@ -6,6 +6,7 @@ import (
 	"github.com/lucasb-eyer/go-colorful"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
+	"github.com/mihakrumpestar/panix/pkg/tui/zeroterm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -143,4 +144,15 @@ func TestRenderInto_Appends(t *testing.T) {
 	phaseFlow.RenderInto(dst)
 
 	assert.Greater(t, dst.Len(), 1, "RenderInto must append the rendered flow")
+}
+
+func TestHandleMouseClickWithoutFrame(t *testing.T) {
+	t.Parallel()
+
+	flow := New().Width(30).Phases("build").SetZonePrefix("phases")
+	require.True(t, flow.HandleNavigation("right", false))
+	require.NotZero(t, flow.Render().Len())
+
+	assert.False(t, flow.HandleMouseClick(zeroterm.MouseClickMsg{}))
+	assert.Zero(t, flow.SelectedIndex(), "a click without a frame must keep selection")
 }

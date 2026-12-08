@@ -1,6 +1,7 @@
 package buildlogs
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +17,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
 	"github.com/mihakrumpestar/panix/internal/tui/statstable"
-	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomictimeandstate"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/tui/spinners"
@@ -45,10 +45,10 @@ const (
 )
 
 var (
-	hideablePhasesSet = map[phase.Phase]struct{}{
-		phase.Inspect: {},
-		phase.Secrets: {},
-	}
+	orderedPhases   = phase.PhasesInOrder()
+	buildIndex      = slices.Index(orderedPhases, phase.Build)
+	preBuildPhases  = orderedPhases[:buildIndex]
+	postBuildPhases = orderedPhases[buildIndex+1:]
 
 	upperPhaseNames = map[phase.Phase][]byte{
 		phase.Inspect:   []byte("INSPECT"),
@@ -93,7 +93,6 @@ type BuildLogs struct {
 	cmdIconBuf  *buffer.LinesBuf
 	cmdLabelBuf *buffer.LinesBuf
 	cmdDurBuf   *buffer.LinesBuf
-	errBuf      *buffer.LinesBuf
 	durLineBuf  *buffer.LineBuf
 	iconBuf     *buffer.LineBuf
 }
@@ -107,7 +106,6 @@ func New(conf *config.Config, scheme *theme.Theme, statsTable *statstable.StatsT
 		cmdIconBuf:  buffer.NewLinesBuf(),
 		cmdLabelBuf: buffer.NewLinesBuf(),
 		cmdDurBuf:   buffer.NewLinesBuf(),
-		errBuf:      buffer.NewLinesBuf(),
 		durLineBuf:  buffer.NewLineBuf(),
 		iconBuf:     buffer.NewLineBuf(),
 	}
@@ -148,9 +146,10 @@ func (b *BuildLogs) RenderInto(
 		b.widthOffset = uint64(b.contentWidth) << widthShift //nolint:gosec // G115: contentWidth is always positive
 	}
 
-	b.conf.Fleet.Flakes.ForEach(func(_ string, flake *flake.Flake) bool {
+	for _, entry := range b.conf.Fleet.Flakes {
+		flake := entry.Value
 		if flake == nil {
-			return true
+			continue
 		}
 
 		flakeVersion := b.entityVersion(flake.Logs)
@@ -159,38 +158,31 @@ func (b *BuildLogs) RenderInto(
 		})
 
 		b.buildInstallablesTree(flakeNode, flake)
-
-		return true
-	})
+	}
 
 	treeNode.WriteRenderTo(target)
 }
 
 func (b *BuildLogs) buildInstallablesTree(flakeNode *tree.Node, flake *flake.Flake) {
-	flake.Installables.ForEach(func(typeKey string, attrMap *atomicorderedmap.AtomicOrderedMap[string, *installable.Installable]) bool {
-		if attrMap == nil {
-			return true
+	for _, group := range flake.Installables {
+		if group.Value == nil {
+			continue
 		}
+
+		typeKey := group.Key
 
 		// Pre-compute the type's max duration so the grouping node can display it.
 		var maxTypeDuration time.Duration
 
 		typeRunning := false
 
-		attrMap.ForEach(func(_ string, inst *installable.Installable) bool {
+		for _, entry := range group.Value {
+			inst := entry.Value
 			if inst != nil && inst.Logs != nil {
-				dur := inst.Logs.TAS.DurationCache
-				if dur > maxTypeDuration {
-					maxTypeDuration = dur
-				}
-
-				if !inst.Logs.TAS.IsFinished() {
-					typeRunning = true
-				}
+				maxTypeDuration = max(maxTypeDuration, inst.Logs.TAS.DurationCache)
+				typeRunning = typeRunning || !inst.Logs.TAS.IsFinished()
 			}
-
-			return true
-		})
+		}
 
 		// tree.Node.Child is idempotent: the same xpath returns the same node, so
 		// outputs of one type share the type grouping node.
@@ -205,22 +197,19 @@ func (b *BuildLogs) buildInstallablesTree(flakeNode *tree.Node, flake *flake.Fla
 			return b.entityNodeContentWithDuration(depthWidth, b.theme.OutputType, typeKey, maxTypeDuration, old)
 		})
 
-		attrMap.ForEach(func(nameKey string, installable *installable.Installable) bool {
-			if installable == nil {
-				return true
+		for _, entry := range group.Value {
+			inst := entry.Value
+			if inst == nil {
+				continue
 			}
 
-			outVersion := b.entityVersion(installable.Logs)
-			outNode := typeNode.Child(installable.Xpath, outVersion, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
-				return b.entityNodeContent(depthWidth, b.theme.Installable, installable.Name.String(), installable.Logs, old)
+			outVersion := b.entityVersion(inst.Logs)
+			outNode := typeNode.Child(inst.Xpath, outVersion, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
+				return b.entityNodeContent(depthWidth, b.theme.Installable, inst.Name.String(), inst.Logs, old)
 			})
-			b.buildOutputTree(outNode, installable)
-
-			return true
-		})
-
-		return true
-	})
+			b.buildOutputTree(outNode, inst)
+		}
+	}
 }
 
 func (b *BuildLogs) buildOutputTree(outNode *tree.Node, installable *installable.Installable) {
@@ -235,8 +224,8 @@ func (b *BuildLogs) buildOutputTree(outNode *tree.Node, installable *installable
 }
 
 func (b *BuildLogs) buildMachineSelectedTree(outNode *tree.Node, installable *installable.Installable) {
-	for _, mp := range installable.Machines.Pairs() {
-		machine := mp.Value
+	for _, entry := range installable.Machines {
+		machine := entry.Value
 		if machine == nil || machine.Xpath != b.statsTable.SelectedXpath() {
 			continue
 		}
@@ -245,18 +234,12 @@ func (b *BuildLogs) buildMachineSelectedTree(outNode *tree.Node, installable *in
 			return
 		}
 
-		entityVersion := b.entityVersion(machine.Logs)
-		machineNode := outNode.Child(machine.Xpath, entityVersion, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
-			return b.entityNodeContent(depthWidth, b.theme.Machine, machine.Name.String(), machine.Logs, old)
-		})
+		machineNode, entityVersion := b.addMachine(outNode, machine)
 
-		errored := b.addPhases(machineNode, machine.Logs, machine.PhaseXpaths, true, entityVersion, phase.Inspect)
-		if !errored {
-			for _, pm := range phase.PhaseRegistry[1:] {
-				logs_, xps := b.phaseLogsAndXpath(pm, installable, machine)
-				if b.addPhases(machineNode, logs_, xps, true, entityVersion, pm.Phase) {
-					break
-				}
+		for _, p := range orderedPhases {
+			phaseLogs, phaseXpaths := b.phaseLogsAndXpath(p, installable, machine)
+			if b.addPhaseFromLogs(machineNode, phaseLogs, phaseXpaths, p, entityVersion) {
+				break
 			}
 		}
 
@@ -266,110 +249,66 @@ func (b *BuildLogs) buildMachineSelectedTree(outNode *tree.Node, installable *in
 
 func (b *BuildLogs) buildPhaseSelectedTree(outNode *tree.Node, installable *installable.Installable) {
 	phaseI := phase.Phase(b.phaseStatus.Selected.Phase)
-	outVersion := b.entityVersion(installable.Logs)
 
-	if phaseI.GetPhaseScope() == phase.ScopeInstallable {
-		b.addPhases(outNode, installable.Logs, installable.PhaseXpaths, false, outVersion, phaseI)
+	if phaseI == phase.Build {
+		version := b.entityVersion(installable.Logs)
+		b.addPhaseFromLogs(outNode, installable.Logs, installable.PhaseXpaths, phase.Build, version)
 
 		return
 	}
 
-	installable.Machines.ForEach(func(_ string, machine *machine.Machine) bool {
-		if machine == nil || machine.Logs == nil {
-			return true
-		}
-
-		b.addMachineWithPhases(outNode, machine, map[phase.Phase]struct{}{phaseI: {}})
-
-		return true
-	})
+	b.addMachinesWithPhases(outNode, installable, []phase.Phase{phaseI})
 }
 
 func (b *BuildLogs) buildDefaultTree(outNode *tree.Node, installable *installable.Installable) {
 	outVersion := b.entityVersion(installable.Logs)
-
-	var machinePhases []phase.Phase
-
-	flush := func() {
-		if len(machinePhases) == 0 {
-			return
-		}
-
-		allowedSet := makeAllowedSet(machinePhases)
-
-		installable.Machines.ForEach(func(_ string, machine *machine.Machine) bool {
-			if machine == nil || machine.Logs == nil {
-				return true
-			}
-
-			b.addMachineWithPhases(outNode, machine, allowedSet)
-
-			return true
-		})
-
-		machinePhases = nil
-	}
-
-	for _, phaseMetadata := range phase.PhaseRegistry {
-		if phaseMetadata.Scope == phase.ScopeInstallable {
-			flush()
-			b.addPhases(outNode, installable.Logs, installable.PhaseXpaths, false, outVersion, phaseMetadata.Phase)
-		} else {
-			machinePhases = append(machinePhases, phaseMetadata.Phase)
-		}
-	}
-
-	flush()
+	b.addMachinesWithPhases(outNode, installable, preBuildPhases)
+	b.addPhaseFromLogs(outNode, installable.Logs, installable.PhaseXpaths, phase.Build, outVersion)
+	b.addMachinesWithPhases(outNode, installable, postBuildPhases)
 }
 
-func (b *BuildLogs) addMachineWithPhases(parent *tree.Node, machine *machine.Machine, allowedSet map[phase.Phase]struct{}) {
-	if machine == nil || machine.Logs == nil {
-		return
-	}
+func (b *BuildLogs) addMachinesWithPhases(parent *tree.Node, inst *installable.Installable, allowed []phase.Phase) {
+	for _, entry := range inst.Machines {
+		mach := entry.Value
+		if mach == nil || !b.hasVisiblePhases(mach.Logs, allowed) {
+			continue
+		}
 
-	if !b.hasVisiblePhases(machine.Logs, allowedSet) {
-		return
-	}
+		machineNode, entityVersion := b.addMachine(parent, mach)
 
-	entityVersion := b.entityVersion(machine.Logs)
-	machineNode := parent.Child(machine.Xpath, entityVersion, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
-		return b.entityNodeContent(depthWidth, b.theme.Machine, machine.Name.String(), machine.Logs, old)
+		for _, p := range orderedPhases {
+			if slices.Contains(allowed, p) {
+				b.addPhaseFromLogs(machineNode, mach.Logs, mach.PhaseXpaths, p, entityVersion)
+			}
+		}
+	}
+}
+
+func (b *BuildLogs) addMachine(parent *tree.Node, mach *machine.Machine) (*tree.Node, uint64) {
+	version := b.entityVersion(mach.Logs)
+	node := parent.Child(mach.Xpath, version, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
+		return b.entityNodeContent(depthWidth, b.theme.Machine, mach.Name.String(), mach.Logs, old)
 	})
 
-	b.addPhasesMulti(machineNode, machine.Logs, machine.PhaseXpaths, false, entityVersion, allowedSet)
+	return node, version
 }
 
-func (b *BuildLogs) hasVisiblePhases(logNode *logs.Logs, allowedSet map[phase.Phase]struct{}) bool {
+func (b *BuildLogs) hasVisiblePhases(logNode *logs.Logs, allowed []phase.Phase) bool {
 	if logNode == nil || logNode.PhaseLogs == nil {
 		return false
 	}
 
-	hasVisible := false
-
-	logNode.PhaseLogs.ForEach(func(phaseKey phase.Phase, phaseValue *phaselogs.PhaseLog) bool {
-		_, ok := allowedSet[phaseKey]
-		if !ok {
-			return true
-		}
-
-		if !b.shouldHidePhase(phaseKey, phaseValue) {
-			hasVisible = true
-
-			return false
-		}
-
-		return true
+	return !logNode.PhaseLogs.ForEach(func(p phase.Phase, phaseLog *phaselogs.PhaseLog) bool {
+		return !slices.Contains(allowed, p) || b.shouldHidePhase(p, phaseLog)
 	})
-
-	return hasVisible
 }
 
 func (b *BuildLogs) phaseLogsAndXpath(
-	pm phase.PhaseMetadata,
+	p phase.Phase,
 	installable *installable.Installable,
 	mach *machine.Machine,
 ) (*logs.Logs, map[phase.Phase]xpath.Xpath) {
-	if pm.Scope == phase.ScopeInstallable {
+	if p == phase.Build {
 		return installable.Logs, installable.PhaseXpaths
 	}
 
@@ -377,9 +316,7 @@ func (b *BuildLogs) phaseLogsAndXpath(
 }
 
 func (b *BuildLogs) isHideable(p phase.Phase) bool {
-	_, ok := hideablePhasesSet[p]
-
-	return ok
+	return p == phase.Inspect || p == phase.Secrets
 }
 
 func (b *BuildLogs) shouldHidePhase(p phase.Phase, phaseLog *phaselogs.PhaseLog) bool {
@@ -389,90 +326,22 @@ func (b *BuildLogs) shouldHidePhase(p phase.Phase, phaseLog *phaselogs.PhaseLog)
 	return shouldHide && tas.IsFinished() && tas.EndError == nil
 }
 
-func makeAllowedSet(allowed []phase.Phase) map[phase.Phase]struct{} {
-	s := make(map[phase.Phase]struct{}, len(allowed))
-	for _, p := range allowed {
-		s[p] = struct{}{}
-	}
-
-	return s
-}
-
-func (b *BuildLogs) addPhases(
+// addPhaseFromLogs returns whether the emitted phase has an error. Only the
+// selected-machine traversal uses that result to stop displaying later phases.
+func (b *BuildLogs) addPhaseFromLogs(
 	parent *tree.Node,
 	logNode *logs.Logs,
 	phaseXpaths map[phase.Phase]xpath.Xpath,
-	stopAtError bool,
+	targetPhase phase.Phase,
 	entityVersion uint64,
-	allowed ...phase.Phase,
 ) bool {
-	if logNode == nil || logNode.PhaseLogs == nil {
+	if logNode == nil || logNode.PhaseLogs == nil || logNode.PhaseLogs.AtomicOrderedMap == nil {
 		return false
 	}
 
-	if len(allowed) == 1 {
-		return b.addPhasesSingle(parent, logNode, phaseXpaths, stopAtError, entityVersion, allowed[0])
-	}
+	phaseLog, _ := logNode.PhaseLogs.Get(targetPhase)
 
-	return b.addPhasesMulti(parent, logNode, phaseXpaths, stopAtError, entityVersion, makeAllowedSet(allowed))
-}
-
-func (b *BuildLogs) addPhasesSingle(
-	parent *tree.Node,
-	logNode *logs.Logs,
-	phaseXpaths map[phase.Phase]xpath.Xpath,
-	stopAtError bool,
-	entityVersion uint64,
-	allowedPhase phase.Phase,
-) bool {
-	stopped := false
-
-	logNode.PhaseLogs.ForEach(func(phaseKey phase.Phase, phaseValue *phaselogs.PhaseLog) bool {
-		if phaseKey != allowedPhase {
-			return true
-		}
-
-		phaseXpath := phaseXpaths[phaseKey]
-
-		if b.addPhase(parent, phaseXpath, phaseKey, phaseValue, entityVersion) && stopAtError {
-			stopped = true
-
-			return false
-		}
-
-		return true
-	})
-
-	return stopped
-}
-
-func (b *BuildLogs) addPhasesMulti(
-	parent *tree.Node,
-	logNode *logs.Logs,
-	phaseXpaths map[phase.Phase]xpath.Xpath,
-	stopAtError bool,
-	entityVersion uint64,
-	allowedSet map[phase.Phase]struct{},
-) bool {
-	for _, phaseMetadata := range phase.PhaseRegistry {
-		_, ok := allowedSet[phaseMetadata.Phase]
-		if !ok {
-			continue
-		}
-
-		phaseLog, ok := logNode.PhaseLogs.Get(phaseMetadata.Phase)
-		if !ok || phaseLog == nil {
-			continue
-		}
-
-		phaseXpath := phaseXpaths[phaseMetadata.Phase]
-
-		if b.addPhase(parent, phaseXpath, phaseMetadata.Phase, phaseLog, entityVersion) && stopAtError {
-			return true
-		}
-	}
-
-	return false
+	return b.addPhase(parent, phaseXpaths[targetPhase], targetPhase, phaseLog, entityVersion)
 }
 
 func (b *BuildLogs) addPhase(
@@ -515,42 +384,39 @@ func (b *BuildLogs) addPhase(
 func (b *BuildLogs) addCommands(
 	phaseNode *tree.Node,
 	phaseLog *phaselogs.PhaseLog,
-	p phase.Phase,
+	phaseI phase.Phase,
 	entityVersion uint64,
 ) bool {
-	hideable := b.isHideable(p)
 	cmds := phaseLog.CommandLogs
+	hasError := phaseLog.TimeAndState.Load().EndError != nil
 
-	tasLoaded := phaseLog.TimeAndState.Load()
 	if cmds == nil {
-		return tasLoaded.EndError != nil
+		return hasError
 	}
 
-	hasError := tasLoaded.EndError != nil
-
-	cmdLen := cmds.Length()
-	lastIdx := cmdLen - 1
-
-	cmds.ForEach(func(idx int, cmd *command.CommandLog) bool {
+	emit := func(idx int, cmd *command.CommandLog) bool {
 		if cmd == nil {
-			return true
-		}
-
-		if !b.conf.Flags.Tui.ShowAllBuildLogs && hideable && idx != lastIdx {
 			return true
 		}
 
 		b.addCommand(phaseNode, cmd, idx, entityVersion)
 
 		if cmd.TimeAndState != nil {
-			t := cmd.TimeAndState.Load()
-			if t != nil && t.EndError != nil {
-				hasError = true
-			}
+			tas := cmd.TimeAndState.Load()
+			hasError = hasError || (tas != nil && tas.EndError != nil)
 		}
 
 		return true
-	})
+	}
+
+	if !b.conf.Flags.Tui.ShowAllBuildLogs && b.isHideable(phaseI) {
+		// Keep the sampled slot even if the command list grows before Get.
+		lastIdx := cmds.Length() - 1
+		cmd, _ := cmds.Get(lastIdx)
+		emit(lastIdx, cmd)
+	} else {
+		cmds.ForEach(emit)
+	}
 
 	return hasError
 }
@@ -561,8 +427,6 @@ func (b *BuildLogs) addCommand(parent *tree.Node, cmd *command.CommandLog, idx i
 	}
 
 	cmdXpath := cmd.Xpath
-	labelXpath := cmd.LabelXpath
-	labelContent, labelVersion := b.commandLabelContent(cmd)
 
 	displayVersion := commandVersion(cmd.Epoch(), entityVersion, cmd.TimeAndState.StateVersion())
 
@@ -580,15 +444,14 @@ func (b *BuildLogs) addCommand(parent *tree.Node, cmd *command.CommandLog, idx i
 
 		iconWidth := style.CellWidth(b.cmdIconBuf.Line(0))
 
-		labelCopy := make([]byte, len(labelContent))
-		copy(labelCopy, labelContent)
-
+		// Command text and descriptions are immutable; the label toggle invalidates the tree.
+		labelContent, labelVersion := b.commandLabelContent(cmd)
 		labelBuf := buffer.NewLinesBuf()
-		labelBuf.WriteLine(labelCopy)
+		labelBuf.WriteLine1(labelContent)
 
 		labelWidth := depthWidth + iconWidth + durWidth
 
-		labelResult := b.viewports.RenderLabelViewport(labelXpath, labelBuf, labelVersion, labelWidth)
+		labelResult := b.viewports.RenderLabelViewport(cmd.LabelXpath, labelBuf, labelVersion, labelWidth)
 
 		if cmd.Output.Len() > 0 {
 			for range labelResult.Len() - 1 {
@@ -674,25 +537,12 @@ func (b *BuildLogs) addCommandChildren(
 		cmdNode.Child(errXpath, errVersion, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
 			b.viewports.AllowShrink(errXpath)
 
-			errMsg := buffer.NewLineBufPooled()
-			errMsg.Write(b.theme.Chars.ErrorIconBytes)
-			errMsg.WriteString(" Command failed: ")
-			errMsg.WriteString(err.Error())
-
-			errMsgCopy := make([]byte, errMsg.Len())
-			copy(errMsgCopy, errMsg.Bytes())
-
 			errBuf := buffer.NewLinesBuf()
-			errBuf.WriteLine(errMsgCopy)
+			errBuf.WriteLine3(b.theme.Chars.ErrorIconBytes, []byte(" Command failed: "), []byte(err.Error()))
 			errResult := b.viewports.RenderLabelViewport(errXpath, errBuf, 0, depthWidth)
 
-			errMsg.Release()
-
-			b.errBuf.Reset()
-			b.theme.Error.Style.RenderIntoBuf(b.errBuf, errResult)
-
 			errNodeBuf := reuseBuf(old)
-			errNodeBuf.AppendFrom(b.errBuf)
+			b.theme.Error.Style.RenderIntoBuf(errNodeBuf, errResult)
 
 			return errNodeBuf
 		})
@@ -783,17 +633,12 @@ func (b *BuildLogs) spinnerOrIcon(xpathVal xpath.Xpath, icon []byte, tas *atomic
 		return nil
 	}
 
-	if tas.IsFinished() {
-		b.iconBuf.Reset()
-		b.iconBuf.Write(icon)
-		b.iconBuf.WriteByte(' ')
-
-		return b.iconBuf.Bytes()
+	if !tas.IsFinished() {
+		icon = b.spinners.Render(xpathVal)
 	}
 
-	frame := b.spinners.Render(xpathVal)
 	b.iconBuf.Reset()
-	b.iconBuf.Write(frame)
+	b.iconBuf.Write(icon)
 	b.iconBuf.WriteByte(' ')
 
 	return b.iconBuf.Bytes()

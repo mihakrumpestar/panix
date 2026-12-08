@@ -3,7 +3,7 @@ name: Docs Deploy
 on:
   push:
     branches: [main]
-    paths: [docs/**, gen/VERSION]
+    paths: [docs/**, examples/panix.demo.nix, gen/VERSION, nix/config/**, nix/options-reference.nix, flake.nix, flake.lock, Taskfile.yml]
   schedule:
     # Weekly rebuild so build-time GitHub star lookups
     # (docs/src/lib/fetch-repo-stars.ts) stay current.

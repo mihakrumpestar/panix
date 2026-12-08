@@ -10,7 +10,7 @@ import (
 // ActivationMode holds per-installable-type activation mode overrides.
 // Supports two input formats:
 //   - Bare value: "test" applies to all installable types
-//   - Key=value pairs: "nixosConfigurations=test;homeConfigurations=switch"
+//   - Key=value pairs: "nixosConfigurations=test;mySystems=switch" for a custom type that supports switch
 //
 // When a bare value is set, it overrides all types.
 // When key=value pairs are set, only specified types are overridden.

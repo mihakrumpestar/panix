@@ -7,291 +7,209 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func lb(s string) *buffer.LinesBuf {
-	buf := buffer.NewLinesBuf()
-	buf.WriteLine([]byte(s))
+const testStep = 3
+
+func newTestTree() *Node {
+	return NewTree(style.NewStyle(), testStep, DefaultGlyphs())
+}
+
+func testLines(buf *buffer.LinesBuf, lines ...string) *buffer.LinesBuf {
+	if len(lines) == 0 {
+		return nil
+	}
+
+	if buf == nil {
+		buf = buffer.NewLinesBuf()
+	} else {
+		buf.Reset()
+	}
+
+	for _, line := range lines {
+		buf.WriteLine1([]byte(line))
+	}
 
 	return buf
 }
 
-const testStep = 3
-
-func addChild(parent *Node, xp string, content string, version uint64) *Node {
-	return parent.Child(xpath.New(xp), version, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
-		return lb(content)
+func addChild(parent *Node, path string, lines ...string) *Node {
+	return parent.Child(xpath.New(path), 1, func(_ int, old *buffer.LinesBuf) *buffer.LinesBuf {
+		return testLines(old, lines...)
 	})
 }
 
 func viewString(n *Node) string {
-	buf := n.Render()
-
-	return buffer.LinesBufToStringForTests(buf)
+	return buffer.LinesBufToStringForTests(n.Render())
 }
 
-func TestNewTree(t *testing.T) {
+func TestChild(t *testing.T) {
 	t.Parallel()
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-
-	assert.Equal(t, 0, root.depth)
+	root := newTestTree()
 	assert.Nil(t, root.content)
 	assert.Empty(t, root.children)
-}
 
-func TestChild_Add(t *testing.T) {
-	t.Parallel()
+	flake := addChild(root, "a", "a")
+	branch := addChild(flake, "a/b", "b")
+	leaf := addChild(branch, "a/b/c", "c")
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	child := addChild(root, "a", "content-a", 1)
-
-	assert.Equal(t, 1, child.depth)
-	assert.Equal(t, xpath.New("a"), child.xpath)
-	assert.Equal(t, uint64(1), child.contentVersion)
+	assert.Equal(t, xpath.New("a"), flake.xpath)
+	assert.Equal(t, uint64(1), flake.contentVersion)
 	assert.Len(t, root.children, 1)
+
+	require.NotNil(t, root.state)
+
+	for depth, node := range []*Node{root, flake, branch, leaf} {
+		assert.Equal(t, depth, node.depth)
+		assert.Same(t, root.state, node.state)
+	}
 }
 
-func TestChild_Update(t *testing.T) {
+func TestRenderFlakes(t *testing.T) {
 	t.Parallel()
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	child1 := addChild(root, "a", "v1", 1)
+	root := newTestTree()
+	empty := root.Render()
+	require.NotNil(t, empty)
+	assert.Zero(t, empty.Len())
+
+	addChild(root, "a", "leaf-content")
+	assert.Equal(t, "leaf-content", viewString(root))
 
 	root.BeginFrame()
-	child2 := addChild(root, "a", "v2", 2)
+	addChild(root, "a", "ignored")
+	assert.Equal(t, 1, root.Len())
 
-	assert.Same(t, child1, child2)
-	assert.Equal(t, uint64(2), child2.contentVersion)
+	addChild(root, "b")
+	addChild(root, "c", "c")
+
+	assert.Equal(t, 3, root.Len())
+	assert.Equal(t, "leaf-content\n\nc", viewString(root))
 }
 
-func TestChild_UpdateSameVersion(t *testing.T) {
-	t.Parallel()
+func assertFrameRows(t *testing.T, root *Node, expected, frame string) {
+	t.Helper()
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "v1", 1)
+	assert.Equal(t, expected, viewString(root), frame)
 
-	root.BeginFrame()
-	addChild(root, "a", "v1", 1)
-
-	assert.Len(t, root.children, 1)
+	target := buffer.NewLinesBuf()
+	target.WriteLine1([]byte("before"))
+	root.WriteRenderTo(target)
+	assert.Equal(t, "before\n"+expected, buffer.LinesBufToStringForTests(target), frame)
 }
 
-func TestChild_Multiple(t *testing.T) {
+func TestRenderFrames(t *testing.T) {
 	t.Parallel()
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "a", 1)
-	addChild(root, "b", "b", 1)
-	addChild(root, "c", "c", 1)
+	const (
+		midRows    = "flake\n├──branch\n│  more\n│  ╰──leaf\n│     detail\n╰──"
+		lastPrefix = "flake\n╰──branch\n   more\n   ╰──"
+	)
 
-	assert.Len(t, root.children, 3)
-}
+	root := newTestTree()
+	calls := 0
 
-func TestChild_Depth(t *testing.T) {
-	t.Parallel()
+	var firstLeaf *Node
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	a := addChild(root, "a", "a", 1)
-	b := addChild(a, "a/b", "b", 1)
-	c := addChild(b, "a/b/c", "c", 1)
+	for _, tt := range []struct {
+		name, text, rows    string
+		version             uint64
+		calls               int
+		sibling, invalidate bool
+	}{
+		{name: "cold", text: "leaf", rows: midRows, version: 1, calls: 1, sibling: true},
+		{name: "warm", text: "ignored", rows: midRows, version: 1, calls: 1, sibling: true},
+		{name: "prefix change", rows: lastPrefix + "leaf\n      detail\n      edited", version: 1, calls: 1},
+		{name: "version change", text: "updated", rows: lastPrefix + "updated\n      detail", version: 2, calls: 2},
+		{name: "invalidation", text: "fresh", rows: lastPrefix + "fresh\n      detail", version: 2, calls: 3, invalidate: true},
+	} {
+		if tt.invalidate {
+			root.InvalidateCache()
+		}
 
-	assert.Equal(t, 1, a.depth)
-	assert.Equal(t, 2, b.depth)
-	assert.Equal(t, 3, c.depth)
-}
+		root.BeginFrame()
+		flake := addChild(root, "f", "flake")
+		branch := addChild(flake, "f/a", "branch", "more")
 
-func TestRender_Empty(t *testing.T) {
-	t.Parallel()
+		leaf := branch.Child(xpath.New("f/a/leaf"), tt.version, func(depthWidth int, old *buffer.LinesBuf) *buffer.LinesBuf {
+			calls++
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	result := viewString(root)
+			assert.Equal(t, 2*testStep, depthWidth)
 
-	assert.Empty(t, result)
-}
+			return testLines(old, tt.text, "detail")
+		})
+		if tt.sibling {
+			addChild(flake, "f/b")
+		}
 
-func TestRender_SingleChild(t *testing.T) {
-	t.Parallel()
+		other := addChild(root, "g", "second")
+		addChild(other, "g/a", "other")
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "hello", 1)
+		assertFrameRows(t, root, tt.rows+"\nsecond\n╰──other", tt.name)
+		assert.Equal(t, tt.calls, calls, tt.name)
+		assert.Equal(t, tt.version, leaf.contentVersion, tt.name)
+		assert.Nil(t, branch.cacheEntry, tt.name)
 
-	result := viewString(root)
-	assert.Contains(t, result, "hello")
-}
+		if firstLeaf == nil {
+			firstLeaf = leaf
 
-func TestRender_MultipleChildren(t *testing.T) {
-	t.Parallel()
+			// An unchanged key hides this edit; a prefix miss picks it up.
+			require.NotNil(t, leaf.content)
+			leaf.content.WriteLine1([]byte("edited"))
+		}
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "a", 1)
-	addChild(root, "b", "b", 1)
-	addChild(root, "c", "c", 1)
-
-	result := viewString(root)
-	assert.Contains(t, result, "a")
-	assert.Contains(t, result, "b")
-	assert.Contains(t, result, "c")
-}
-
-func TestRender_Nested(t *testing.T) {
-	t.Parallel()
-
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	a := addChild(root, "a", "a", 1)
-	addChild(a, "a/x", "x", 1)
-	addChild(a, "a/y", "y", 1)
-	b := addChild(root, "b", "b", 1)
-	addChild(b, "b/z", "z", 1)
-
-	result := viewString(root)
-	assert.Contains(t, result, "a")
-	assert.Contains(t, result, "x")
-	assert.Contains(t, result, "y")
-	assert.Contains(t, result, "b")
-	assert.Contains(t, result, "z")
-}
-
-func TestRender_CacheHit(t *testing.T) {
-	t.Parallel()
-
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "hello", 1)
-
-	result1 := viewString(root)
-	result2 := viewString(root)
-
-	assert.Equal(t, result1, result2)
-}
-
-func TestRender_CacheMiss_VersionChange(t *testing.T) {
-	t.Parallel()
-
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "v1", 1)
-
-	result1 := viewString(root)
-
-	root.BeginFrame()
-	addChild(root, "a", "v2", 2)
-	result2 := viewString(root)
-
-	assert.NotEqual(t, result1, result2)
-	assert.Contains(t, result2, "v2")
-}
-
-func TestRender_CacheMiss_SiblingChange(t *testing.T) {
-	t.Parallel()
-
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "a", 1)
-
-	viewString(root)
-
-	root.BeginFrame()
-	addChild(root, "a", "a", 1)
-	addChild(root, "b", "b", 1)
-	result2 := viewString(root)
-
-	assert.Contains(t, result2, "a")
-	assert.Contains(t, result2, "b")
-}
-
-func TestRender_ConnectorChange(t *testing.T) {
-	t.Parallel()
-
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "flake", 1)
-
-	viewString(root)
-
-	root.BeginFrame()
-	addChild(root, "a", "flake", 1)
-	addChild(root, "b", "flake2", 1)
-	result2 := viewString(root)
-
-	// Root children (flakes) render without prefix: no connectors at this level.
-	assert.Contains(t, result2, "flake")
-	assert.Contains(t, result2, "flake2")
-}
-
-func TestRender_ConnectorsOnChildren(t *testing.T) {
-	t.Parallel()
-
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	flake := addChild(root, "f", "flake", 1)
-	addChild(flake, "f/a", "child-a", 1)
-	addChild(flake, "f/b", "child-b", 1)
-
-	result := viewString(root)
-
-	assert.Contains(t, result, "├──")
-	assert.Contains(t, result, "╰──")
-	assert.Contains(t, result, "child-a")
-	assert.Contains(t, result, "child-b")
+		assert.Same(t, firstLeaf, leaf, tt.name)
+	}
 }
 
 func TestReset(t *testing.T) {
 	t.Parallel()
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "a", 1)
-	addChild(root, "b", "b", 1)
+	root := newTestTree()
+	flake := addChild(root, "a", "a")
+	leaf := addChild(flake, "a/b", "b")
+	addChild(root, "c", "c")
+
+	rendered := root.Render()
+
+	require.NotNil(t, leaf.cacheEntry)
 
 	root.Reset()
 
 	assert.Empty(t, root.children)
+	assert.Same(t, rendered, root.Render())
+	assert.Zero(t, rendered.Len())
+	assert.Nil(t, leaf.content)
+	assert.Nil(t, leaf.cacheEntry)
 }
 
 func TestInvalidateCache(t *testing.T) {
 	t.Parallel()
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "a", 1)
+	cachedNode := func() *Node { return &Node{cacheEntry: &CacheEntry{}} }
+	active, activeChild, activePrev := cachedNode(), cachedNode(), cachedNode()
+	dormant, dormantChild, dormantPrev := cachedNode(), cachedNode(), cachedNode()
+	active.children, active.prevChildren = []*Node{activeChild}, []*Node{activePrev}
+	dormant.children, dormant.prevChildren = []*Node{dormantChild}, []*Node{nil, dormantPrev}
 
-	viewString(root)
+	// A dormant node's current children are still walked as active.
+	dormantChildPrev := cachedNode()
+	dormantChild.prevChildren = []*Node{dormantChildPrev}
+
+	root := newTestTree()
+	root.children, root.prevChildren = []*Node{active}, []*Node{nil, dormant}
+	gen := root.state.invalidateGen
 	root.InvalidateCache()
-	result := viewString(root)
 
-	assert.Contains(t, result, "a")
-}
+	assert.Equal(t, gen+1, root.state.invalidateGen)
+	assert.NotNil(t, activePrev.cacheEntry)
+	assert.NotNil(t, dormantChildPrev.cacheEntry)
 
-func TestRender_LeafCacheContent(t *testing.T) {
-	t.Parallel()
-
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "leaf-content", 1)
-
-	result := viewString(root)
-	assert.Contains(t, result, "leaf-content")
-}
-
-func TestRender_NonLeafNotCached(t *testing.T) {
-	t.Parallel()
-
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	a := addChild(root, "a", "parent", 1)
-	addChild(a, "a/x", "child", 1)
-
-	result1 := viewString(root)
-	result2 := viewString(root)
-
-	assert.Equal(t, result1, result2)
-	assert.Contains(t, result2, "parent")
-	assert.Contains(t, result2, "child")
-}
-
-func TestChild_PropagatesState(t *testing.T) {
-	t.Parallel()
-
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	a := addChild(root, "a", "a", 1)
-	b := addChild(a, "a/b", "b", 1)
-
-	assert.NotNil(t, a.state)
-	assert.NotNil(t, b.state)
-	assert.Same(t, root.state, a.state)
-	assert.Same(t, root.state, b.state)
+	for _, node := range []*Node{active, activeChild, dormant, dormantChild, dormantPrev} {
+		assert.Nil(t, node.cacheEntry)
+	}
 }
 
 func TestReset_NilSafe(t *testing.T) {
@@ -326,17 +244,25 @@ func TestApplyTheme_NonPositiveStepTreatedAsOne(t *testing.T) {
 func TestDrainFreeList_ReleasesUnreusedNodes(t *testing.T) {
 	t.Parallel()
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
-	addChild(root, "a", "a", 1)
-	addChild(root, "b", "b", 1)
+	root := newTestTree()
+	addChild(root, "a", "a")
+	dropped := addChild(root, "b", "b")
+	leaf := addChild(dropped, "b/c", "c")
+
+	root.Render()
+
+	entry := leaf.cacheEntry
+	require.NotNil(t, entry)
 
 	// Rebuild only one child: the other becomes an unreused prevChild.
 	root.BeginFrame()
-	addChild(root, "a", "a", 1)
+	addChild(root, "a", "a")
 
 	root.DrainFreeList()
 
 	assert.Empty(t, root.prevChildren, "DrainFreeList must release unreused nodes")
+	assert.Nil(t, entry.content)
+	assert.Equal(t, "a", viewString(root))
 }
 
 // TestNewTreeResetsPooledNodeState pins that a root node taken from nodePool
@@ -357,7 +283,7 @@ func TestNewTreeResetsPooledNodeState(t *testing.T) {
 	stale.prevChildren = append(stale.prevChildren, &Node{depth: 4})
 	nodePool.Put(stale)
 
-	root := NewTree(style.NewStyle(), testStep, DefaultGlyphs())
+	root := newTestTree()
 
 	assert.Equal(t, 0, root.depth)
 	assert.Equal(t, 0, root.depthWidth)
@@ -369,7 +295,19 @@ func TestNewTreeResetsPooledNodeState(t *testing.T) {
 	assert.Empty(t, root.prevChildren)
 	assert.Equal(t, xpath.New(""), root.xpath)
 
-	child := addChild(root, "a", "a", 1)
+	child := addChild(root, "a", "a")
 
 	assert.Equal(t, 1, child.depth)
+}
+
+func TestResetForReuseKeepsSliceCapacity(t *testing.T) {
+	t.Parallel()
+
+	node := &Node{children: []*Node{{}}, prevChildren: []*Node{{}, {}}}
+	node.resetForReuse()
+
+	assert.Empty(t, node.children)
+	assert.Empty(t, node.prevChildren)
+	assert.Equal(t, 1, cap(node.children))
+	assert.Equal(t, 2, cap(node.prevChildren))
 }

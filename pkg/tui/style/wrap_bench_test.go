@@ -8,132 +8,78 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 )
 
+const (
+	benchWrapShortLine        = "hello world foo bar"
+	benchWrapMultiLine        = "line1\nline2 word line3 more text here that needs wrapping"
+	benchWrapParagraphRepeats = 20
+	benchWrapNarrowWidth      = 20
+	benchWrapParagraphWidth   = 80
+	benchWrapANSIWidth        = 40
+	benchWrapANSIPrefix       = "📋 flake1 "
+	benchWrapANSIText         = "nix build .#nixosConfigurations.machine "
+	benchWrapANSISuffix       = "(1.23s)"
+)
+
+var benchWrapLongParagraph = strings.Repeat("hello world foo bar baz ", benchWrapParagraphRepeats)
+
 func Benchmark__Wrap_ShortLine(b *testing.B) {
-	input := "hello world foo bar"
-	contentBuf := buffer.NewLinesBuf()
-	contentBuf.WriteLine([]byte(input))
-
-	buf := buffer.NewLinesBuf()
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		WrapBuf(buf, contentBuf, 20, "")
-	}
-
-	buf.Release()
-	contentBuf.Release()
+	benchmarkWrap(b, benchWrapShortLine, benchWrapNarrowWidth)
 }
 
 func Benchmark_Lipgloss__Wrap_ShortLine(b *testing.B) {
-	input := "hello world foo bar"
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		_ = lipgloss.Wrap(input, 20, "")
-	}
+	benchmarkLipglossWrap(b, benchWrapShortLine, benchWrapNarrowWidth)
 }
 
 func Benchmark__Wrap_LongParagraph(b *testing.B) {
-	input := strings.Repeat("hello world foo bar baz ", 20)
-	contentBuf := buffer.NewLinesBuf()
-	contentBuf.WriteLine([]byte(input))
-
-	buf := buffer.NewLinesBuf()
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		WrapBuf(buf, contentBuf, 80, "")
-	}
-
-	buf.Release()
-	contentBuf.Release()
+	benchmarkWrap(b, benchWrapLongParagraph, benchWrapParagraphWidth)
 }
 
 func Benchmark_Lipgloss__Wrap_LongParagraph(b *testing.B) {
-	input := strings.Repeat("hello world foo bar baz ", 20)
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		_ = lipgloss.Wrap(input, 80, "")
-	}
+	benchmarkLipglossWrap(b, benchWrapLongParagraph, benchWrapParagraphWidth)
 }
 
 func Benchmark__Wrap_WithANSI(b *testing.B) {
-	sty := NewStyle().Foreground(Color("#8BE9FD"))
-	ansi := newANSIStyle(sty)
+	sty := NewStyle().Foreground(Color(benchCyan))
+	input := string(sty.RenderLine([]byte(benchWrapANSIPrefix))) + benchWrapANSIText +
+		string(sty.RenderLine([]byte(benchWrapANSISuffix)))
 
-	renderBuf := buffer.NewLinesBuf()
-	ansi.render(renderBuf, [][]byte{[]byte("📋 flake1 ")})
-	rendered0 := make([]byte, len(renderBuf.Line(0)))
-	copy(rendered0, renderBuf.Line(0))
-
-	ansi.render(renderBuf, [][]byte{[]byte("(1.23s)")})
-	rendered1 := make([]byte, len(renderBuf.Line(0)))
-	copy(rendered1, renderBuf.Line(0))
-	renderBuf.Release()
-
-	input := make([]byte, 0, len(rendered0)+len([]byte("nix build .#nixosConfigurations.machine "))+len(rendered1))
-	input = append(input, rendered0...)
-	input = append(input, []byte("nix build .#nixosConfigurations.machine ")...)
-	input = append(input, rendered1...)
-
-	contentBuf := buffer.NewLinesBuf()
-	contentBuf.WriteLine(input)
-
-	buf := buffer.NewLinesBuf()
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		WrapBuf(buf, contentBuf, 40, "")
-	}
-
-	buf.Release()
-	contentBuf.Release()
+	benchmarkWrap(b, input, benchWrapANSIWidth)
 }
 
 func Benchmark_Lipgloss__Wrap_WithANSI(b *testing.B) {
-	ls := lipgloss.NewStyle().Foreground(lipgloss.Color("#8BE9FD"))
-	input := ls.Render("📋 flake1 ") + "nix build .#nixosConfigurations.machine " + ls.Render("(1.23s)")
+	sty := lipgloss.NewStyle().Foreground(lipgloss.Color(benchCyan))
+	input := sty.Render(benchWrapANSIPrefix) + benchWrapANSIText + sty.Render(benchWrapANSISuffix)
 
-	b.ResetTimer()
-
-	for b.Loop() {
-		_ = lipgloss.Wrap(input, 40, "")
-	}
+	benchmarkLipglossWrap(b, input, benchWrapANSIWidth)
 }
 
 func Benchmark__Wrap_MultiLine(b *testing.B) {
-	input := "line1\nline2 word line3 more text here that needs wrapping"
-	lines := strings.Split(input, "\n")
+	benchmarkWrap(b, benchWrapMultiLine, benchWrapNarrowWidth)
+}
 
-	contentBuf := buffer.NewLinesBuf()
-	for _, l := range lines {
-		contentBuf.WriteLine([]byte(l))
-	}
+func Benchmark_Lipgloss__Wrap_MultiLine(b *testing.B) {
+	benchmarkLipglossWrap(b, benchWrapMultiLine, benchWrapNarrowWidth)
+}
+
+func benchmarkWrap(b *testing.B, input string, width int) {
+	b.Helper()
+
+	contentBuf := testTextBuf(input)
 
 	buf := buffer.NewLinesBuf()
 
-	b.ResetTimer()
-
 	for b.Loop() {
-		WrapBuf(buf, contentBuf, 20, "")
+		WrapBuf(buf, contentBuf, width, "")
 	}
 
 	buf.Release()
 	contentBuf.Release()
 }
 
-func Benchmark_Lipgloss__Wrap_MultiLine(b *testing.B) {
-	input := "line1\nline2 word line3 more text here that needs wrapping"
-
-	b.ResetTimer()
+func benchmarkLipglossWrap(b *testing.B, input string, width int) {
+	b.Helper()
 
 	for b.Loop() {
-		_ = lipgloss.Wrap(input, 20, "")
+		_ = lipgloss.Wrap(input, width, "")
 	}
 }

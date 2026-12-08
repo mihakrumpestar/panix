@@ -22,19 +22,16 @@ func main() {
 // installable.OutputTypeTable in DocOrder, and Deploys/Activation print
 // as-is (Deploys already holds its markdown link).
 func printTable() error {
+	const header = "| Type | Deploys | Activation |\n" +
+		"|------|---------|------------|\n"
+
 	out := os.Stdout
-
-	if _, err := fmt.Fprintln(out, "| Type | Deploys | Activation |"); err != nil {
-		return err
-	}
-
-	if _, err := fmt.Fprintln(out, "|------|---------|------------|"); err != nil {
+	if _, err := fmt.Fprint(out, header); err != nil {
 		return err
 	}
 
 	for _, row := range installable.OutputTypeTable() {
-		line := fmt.Sprintf("| `%s` | %s | %s |", row.Type, row.Deploys, row.Activation)
-		if _, err := fmt.Fprintln(out, line); err != nil {
+		if _, err := fmt.Fprintf(out, "| `%s` | %s | %s |\n", row.Type, row.Deploys, row.Activation); err != nil {
 			return err
 		}
 	}

@@ -5,7 +5,16 @@ sidebar:
   order: 1
 ---
 
-Every panix invocation follows `panix <command> [flags]`. The generated help below lists all commands; each reference page covers one command in depth.
+Use `panix <command> --help` for that command's flags, or `panix` for the command list. If you haven't installed Panix, substitute `nix run github:mihakrumpestar/panix --` for `panix` in these examples.
+
+| What you want to do | Command |
+|---------------------|---------|
+| Write a starting `panix.nix` | [`panix init`](/cli/other-commands/#init) |
+| Validate settings and review selected targets | [`panix config eval`](/cli/other-commands/#config-eval) |
+| Find derivation paths without building | [`panix eval`](/cli/other-commands/#eval) |
+| Build without transferring or activating | [`panix build`](/cli/other-commands/#build) |
+| Preview phases without connecting to hosts | [`panix deploy --dry-run`](/cli/deploy/#dry-run) |
+| Deploy to the selected targets | [`panix deploy`](/cli/deploy/) |
 
 {/* CLI_HELP_START */}
 ```sh
@@ -22,15 +31,11 @@ Commands:
   init [flags]
     Initialize a new panix configuration file
 
-  schema [flags]
-    Generate YAML schema for configuration files
-
-  template [flags]
-    Process templates and anchors, output the result
+  config eval [flags]
+    Validate the project config and output the resolved JSON
 
   eval [flags]
-    Fully evaluate and validate configuration (including templating) for
-    execution, output the result
+    Evaluate selected derivations without building them
 
   snapshot --path=STRING [flags]
     View snapshot in TUI
@@ -66,5 +71,5 @@ Run "panix <command> --help" for more information on a command.
 
 - [Deploy Flags](/cli/deploy/): full `panix deploy` flag reference, including dry run
 - [Output Modes](/cli/output-modes/): `--output-mode tui/console/json`, file logging, and CI flags
-- [Other Commands](/cli/other-commands/): init, schema, template, eval, inspect, build, hardware-config, secrets, rollback, snapshot
+- [Other Commands](/cli/other-commands/): init, config eval, eval, inspect, build, hardware-config, secrets, rollback, snapshot
 - [Shell Completion](/cli/shell-completion/): tab completion for bash, zsh, and fish

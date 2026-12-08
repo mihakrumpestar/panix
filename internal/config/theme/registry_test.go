@@ -2,6 +2,7 @@ package theme
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -73,20 +74,17 @@ func TestBuiltinThemeNames(t *testing.T) {
 
 func TestRegistryUserThemeShadowsBuiltin(t *testing.T) {
 	t.Parallel()
+	requireNix(t)
 
-	path := writeThemesFile(t, `
-themes:
-  panix:
-    status:
-      ok:
-        fg: "#123456"
-  custom:
-    chars:
-      phase_arrow: "=>"
-`)
+	path := writeNixThemesFile(t, `{
+  themes.panix.status.ok.fg = "#123456";
+  themes.custom.chars.phase_arrow = "=>";
+}`)
 
 	reg := NewRegistry()
-	require.NoError(t, reg.LoadThemesFiles(path, ""))
+	untouched := NewRegistry()
+
+	require.NoError(t, reg.loadThemesFiles(path, ""))
 
 	assert.Equal(t, sortedBuiltinNamesPlus("custom"), reg.Names(), "names must be sorted and deduped")
 
@@ -96,6 +94,12 @@ themes:
 	assert.Equal(t, "builtin", reg.Source("rose-pine"))
 	assert.Equal(t, path, reg.Source("panix"), "shadowing theme provenance is the user file")
 	assert.Equal(t, path, reg.Source("custom"))
+
+	custom, ok := reg.Build("custom")
+	require.True(t, ok)
+	assert.Equal(t, style.Color("#50FA7B"), custom.Status.OK.Style.GetForeground(), "partial themes inherit the embedded default, not its user shadow")
+	assert.False(t, untouched.Has("custom"), "user entries must stay in the registry that loaded them")
+	assert.Equal(t, SourceBuiltin, untouched.Source(DefaultName), "built-in provenance in another registry must not change")
 }
 
 func TestRegistryBuildUnknownName(t *testing.T) {
@@ -134,34 +138,33 @@ func TestRegistryBuildIsAlwaysFresh(t *testing.T) {
 
 	assert.NotSame(t, first, second)
 
-	// Deep-mutate the first instance: the spinner frame slice and pointer fields
-	// must be independent copies.
-	first.Spinner.Frames[0] = "X"
-
 	require.NotNil(t, first.PhaseStatus.Pill.Bold)
+
+	first.Spinner.Frames[0] = "X"
+	first.Spinner.FrameBytes[0][0] = 'X'
 	*first.PhaseStatus.Pill.Bold = false
 
 	third, ok := reg.Build("panix")
 	require.True(t, ok)
 
-	assert.Equal(t, "⣾", third.Spinner.Frames[0])
-	assert.Equal(t, "⣾", second.Spinner.Frames[0], "earlier instances must be independent")
-	assert.True(t, derefBool(third.PhaseStatus.Pill.Bold))
+	other, ok := NewRegistry().Build("panix")
+	require.True(t, ok)
+
+	for _, theme := range []*Theme{second, third, other, DefaultTheme()} {
+		assert.Equal(t, "⣾", theme.Spinner.Frames[0], "each theme must own its raw frames")
+		assert.Equal(t, []byte("⣾"), theme.Spinner.FrameBytes[0], "each theme must own its derived frames")
+		assert.Equal(t, new(true), theme.PhaseStatus.Pill.Bold, "each theme must own its bold pointer")
+	}
 }
 
 func TestRegistryBuildPartialMergesOntoDefault(t *testing.T) {
 	t.Parallel()
+	requireNix(t)
 
-	path := writeThemesFile(t, `
-themes:
-  custom:
-    status:
-      ok:
-        fg: "#31748f"
-`)
+	path := writeNixThemesFile(t, `{ themes.custom.status.ok.fg = "#31748f"; }`)
 
 	reg := NewRegistry()
-	require.NoError(t, reg.LoadThemesFiles(path, ""))
+	require.NoError(t, reg.loadThemesFiles(path, ""))
 
 	scheme, ok := reg.Build("custom")
 	require.True(t, ok)
@@ -174,31 +177,42 @@ themes:
 
 func TestRegistryLoadThemesFileInvalidFails(t *testing.T) {
 	t.Parallel()
+	requireNix(t)
 
-	path := writeThemesFile(t, "themes: [this is: not a map\n")
+	path := writeNixThemesFile(t, "{ themes = [")
 
 	reg := NewRegistry()
-	err := reg.LoadThemesFiles(path, "")
+	err := reg.loadThemesFiles(path, "")
 
 	require.Error(t, err, "an invalid themes file is a hard error")
 	assert.Contains(t, err.Error(), strconv.Quote(path))
+	require.ErrorContains(t, err, "syntax error")
 	assert.Equal(t, NewRegistry().Names(), reg.Names(), "a failed load must not extend the registry")
 }
 
 func TestRegistryLoadThemesFileMissingFails(t *testing.T) {
 	t.Parallel()
 
-	missing := filepath.Join(t.TempDir(), "nope.yml")
+	missing := filepath.Join(t.TempDir(), "missing-themes.nix")
 
 	reg := NewRegistry()
-	err := reg.LoadThemesFiles(missing, "")
+	err := reg.loadThemesFiles(missing, "")
 
 	require.Error(t, err, "a missing themes file is a hard error")
 	assert.Contains(t, err.Error(), strconv.Quote(missing))
 	assert.Equal(t, NewRegistry().Names(), reg.Names(), "a failed load must not extend the registry")
 }
 
-func writeThemesFile(t *testing.T, content string) string {
+func requireNix(t *testing.T) {
+	t.Helper()
+
+	_, err := exec.LookPath("nix")
+	if err != nil {
+		t.Skip("requires nix on PATH")
+	}
+}
+
+func writeNixThemesFile(t *testing.T, content string) string {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), ThemesFileName)

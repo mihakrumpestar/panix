@@ -2,14 +2,14 @@ package atomictimeandstate
 
 import (
 	"encoding/json"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/mihakrumpestar/panix/pkg/jsonerror"
 	"github.com/pkg/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -57,18 +57,15 @@ func TestTimeAndState_Duration(t *testing.T) {
 	t.Parallel()
 
 	tas := &TimeAndState{}
-
 	_, err := tas.Duration()
 	require.Error(t, err, "Duration() on unstarted timer should return error")
 
 	tas.StartTime = time.Now()
-
 	_, err = tas.Duration()
 	require.Error(t, err, "Duration() on unfinished timer should return error")
 
 	tas.EndTime = time.Now()
 	tas.DurationCache = 5 * time.Second
-
 	dur, err := tas.Duration()
 	require.NoError(t, err)
 	assert.Equal(t, 5*time.Second, dur, "Duration()")
@@ -83,35 +80,28 @@ func TestStartTimer(t *testing.T) {
 	loaded := tas.Load()
 	assert.True(t, loaded.HasStarted(), "StartTimer() should set StartTime")
 	assert.True(t, loaded.live, "StartTimer() should set live=true")
-}
 
-func TestStartTimerIdempotent(t *testing.T) {
-	t.Parallel()
-
-	tas := New()
-	tas.StartTimer()
-
-	firstStart := tas.Load().StartTime
+	firstStart := loaded.StartTime
 
 	time.Sleep(1 * time.Millisecond)
 
 	tas.StartTimer()
 
-	secondStart := tas.Load().StartTime
+	assert.True(t, firstStart.Equal(tas.Load().StartTime), "StartTime changed on second StartTimer() call")
+}
 
-	assert.True(t, firstStart.Equal(secondStart), "StartTimer() should be idempotent, StartTime changed on second call")
+func newFinishedTimer(endErr error) *AtomicTimeAndState {
+	tas := New()
+	tas.StartTimer()
+	tas.EndTimerWithError(endErr)
+
+	return tas
 }
 
 func TestEndTimerWithError(t *testing.T) {
 	t.Parallel()
 
-	tas := New()
-	tas.StartTimer()
-
-	testErr := errTest
-	tas.EndTimerWithError(testErr)
-
-	loaded := tas.Load()
+	loaded := newFinishedTimer(errTest).Load()
 	assert.True(t, loaded.IsFinished(), "EndTimerWithError() should set EndTime")
 	assert.Positive(t, loaded.DurationCache, "EndTimerWithError() should set DurationCache > 0")
 	require.NotNil(t, loaded.EndError, "EndTimerWithError() should set EndError")
@@ -121,11 +111,7 @@ func TestEndTimerWithError(t *testing.T) {
 func TestEndTimerWithErrorNil(t *testing.T) {
 	t.Parallel()
 
-	tas := New()
-	tas.StartTimer()
-	tas.EndTimerWithError(nil)
-
-	loaded := tas.Load()
+	loaded := newFinishedTimer(nil).Load()
 	assert.True(t, loaded.IsFinished(), "EndTimerWithError(nil) should still set EndTime")
 	assert.Nil(t, loaded.EndError, "EndTimerWithError(nil) should set EndError to nil")
 }
@@ -133,22 +119,18 @@ func TestEndTimerWithErrorNil(t *testing.T) {
 func TestEndTimerWithErrorIdempotent(t *testing.T) {
 	t.Parallel()
 
-	tas := New()
-	tas.StartTimer()
-	tas.EndTimerWithError(errFirst)
-
-	firstEnd := tas.Load().EndTime
-	firstErr := tas.Load().EndError.Error()
+	tas := newFinishedTimer(errFirst)
+	before := tas.Load()
+	firstEnd := before.EndTime
+	firstErr := before.EndError.Error()
 
 	time.Sleep(1 * time.Millisecond)
 
 	tas.EndTimerWithError(errSecond)
 
-	secondEnd := tas.Load().EndTime
-	secondErr := tas.Load().EndError.Error()
-
-	assert.True(t, firstEnd.Equal(secondEnd), "EndTimerWithError() should be idempotent, EndTime changed on second call")
-	assert.Equal(t, firstErr, secondErr, "EndError changed on second call")
+	after := tas.Load()
+	assert.True(t, firstEnd.Equal(after.EndTime), "EndTime changed on second EndTimerWithError() call")
+	assert.Equal(t, firstErr, after.EndError.Error(), "EndError changed on second call")
 }
 
 func TestDurationOrElapsedTime(t *testing.T) {
@@ -169,15 +151,11 @@ func TestDurationOrElapsedTime(t *testing.T) {
 func TestDurationOrElapsedTimeAfterEnd(t *testing.T) {
 	t.Parallel()
 
-	tas := New()
-	tas.StartTimer()
-	tas.EndTimerWithError(nil)
-
+	tas := newFinishedTimer(nil)
 	dur, err := tas.DurationOrElapsedTime()
 	require.NoError(t, err, "DurationOrElapsedTime() after EndTimer")
 
-	loaded := tas.Load()
-	assert.Equal(t, loaded.DurationCache, dur, "DurationOrElapsedTime()")
+	assert.Equal(t, tas.Load().DurationCache, dur, "DurationOrElapsedTime()")
 }
 
 func TestDurationOrElapsedTimeNotLive(t *testing.T) {
@@ -207,8 +185,7 @@ func TestMarshalJSON(t *testing.T) {
 
 	var result map[string]any
 
-	err = json.Unmarshal(data, &result)
-	require.NoError(t, err, "unmarshal result error")
+	require.NoError(t, json.Unmarshal(data, &result), "unmarshal result error")
 
 	assert.Contains(t, result, "start_time", "MarshalJSON() missing start_time field")
 }
@@ -216,52 +193,46 @@ func TestMarshalJSON(t *testing.T) {
 func TestUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 
-	startTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	endTime := time.Date(2024, 1, 1, 0, 0, 5, 0, time.UTC)
+	for _, tt := range []struct {
+		name        string
+		expectedErr string
+	}{
+		{name: "without end error"},
+		{name: "with end error", expectedErr: "something went wrong"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	data := map[string]any{
-		"start_time": startTime.Format(time.RFC3339Nano),
-		"end_time":   endTime.Format(time.RFC3339Nano),
-		"duration":   5_000_000_000,
+			startTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+			endTime := time.Date(2024, 1, 1, 0, 0, 5, 0, time.UTC)
+			data := map[string]any{
+				"start_time": startTime.Format(time.RFC3339Nano),
+				"end_time":   endTime.Format(time.RFC3339Nano),
+				"duration":   5_000_000_000,
+			}
+
+			if tt.expectedErr != "" {
+				data["end_error"] = tt.expectedErr
+			}
+
+			jsonData, err := json.Marshal(data)
+			require.NoError(t, err, "marshal test data error")
+
+			tas := New()
+			require.NoError(t, json.Unmarshal(jsonData, tas), "UnmarshalJSON() error")
+
+			loaded := tas.Load()
+			assert.True(t, loaded.HasStarted(), "UnmarshalJSON() should set StartTime")
+			assert.True(t, loaded.IsFinished(), "UnmarshalJSON() should set EndTime")
+
+			if tt.expectedErr == "" {
+				assert.Nil(t, loaded.EndError, "EndError without end_error in JSON")
+			} else {
+				require.NotNil(t, loaded.EndError, "UnmarshalJSON() should set EndError")
+				assert.Equal(t, tt.expectedErr, loaded.EndError.Error(), "EndError.Error()")
+			}
+		})
 	}
-
-	jsonData, err := json.Marshal(data)
-	require.NoError(t, err, "marshal test data error")
-
-	tas := New()
-
-	err = json.Unmarshal(jsonData, tas)
-	require.NoError(t, err, "UnmarshalJSON() error")
-
-	loaded := tas.Load()
-	assert.True(t, loaded.HasStarted(), "UnmarshalJSON() should set StartTime")
-	assert.True(t, loaded.IsFinished(), "UnmarshalJSON() should set EndTime")
-}
-
-func TestUnmarshalJSONWithEndError(t *testing.T) {
-	t.Parallel()
-
-	startTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	endTime := time.Date(2024, 1, 1, 0, 0, 5, 0, time.UTC)
-
-	data := map[string]any{
-		"start_time": startTime.Format(time.RFC3339Nano),
-		"end_time":   endTime.Format(time.RFC3339Nano),
-		"duration":   5_000_000_000,
-		"end_error":  "something went wrong",
-	}
-
-	jsonData, err := json.Marshal(data)
-	require.NoError(t, err, "marshal test data error")
-
-	tas := New()
-
-	err = json.Unmarshal(jsonData, tas)
-	require.NoError(t, err, "UnmarshalJSON() error")
-
-	loaded := tas.Load()
-	require.NotNil(t, loaded.EndError, "UnmarshalJSON() should set EndError")
-	assert.Equal(t, "something went wrong", loaded.EndError.Error(), "EndError.Error()")
 }
 
 func TestUnmarshalJSONNilReceiver(t *testing.T) {
@@ -276,17 +247,12 @@ func TestUnmarshalJSONNilReceiver(t *testing.T) {
 func TestJSONRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	tas := New()
-	tas.StartTimer()
-	tas.EndTimerWithError(errRoundTrip)
-
+	tas := newFinishedTimer(errRoundTrip)
 	data, err := json.Marshal(tas)
 	require.NoError(t, err, "MarshalJSON() error")
 
 	tas2 := New()
-
-	err = json.Unmarshal(data, tas2)
-	require.NoError(t, err, "UnmarshalJSON() error")
+	require.NoError(t, json.Unmarshal(data, tas2), "UnmarshalJSON() error")
 
 	original := tas.Load()
 	restored := tas2.Load()
@@ -353,116 +319,85 @@ func TestJSONErrorNewNil(t *testing.T) {
 	assert.Nil(t, je, "jsonerror.New(nil) should return nil")
 }
 
-func TestMarkRunningFromFinished(t *testing.T) {
-	t.Parallel()
-
+func newStartedState(finished bool, endErr error) *TimeAndState {
 	tas := &TimeAndState{}
 	tas.SetStarted(time.Now())
-	tas.SetFinished(time.Now(), nil)
 
-	require.True(t, tas.IsFinished(), "precondition: should be finished")
+	if finished {
+		tas.SetFinished(time.Now(), endErr)
+	}
 
-	versionBefore := tas.StateVersion()
-
-	tas.MarkRunning()
-
-	assert.False(t, tas.IsFinished(), "MarkRunning() should clear EndTime")
-	assert.True(t, tas.EndTime.IsZero(), "MarkRunning() should zero EndTime")
-	assert.Equal(t, versionBefore+1, tas.StateVersion(), "MarkRunning() should bump stateVersion")
+	return tas
 }
 
-func TestMarkRunningNoOpWhenRunning(t *testing.T) {
+func TestMarkRunning(t *testing.T) {
 	t.Parallel()
 
-	tas := &TimeAndState{}
-	tas.SetStarted(time.Now())
+	for _, tt := range []struct {
+		name                string
+		finished            bool
+		expectedVersionBump uint64
+	}{
+		{name: "from finished", finished: true, expectedVersionBump: 1},
+		{name: "already running"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	require.False(t, tas.IsFinished(), "precondition: should not be finished")
+			tas := newStartedState(tt.finished, nil)
+			require.Equal(t, tt.finished, tas.IsFinished(), "finish state before MarkRunning()")
 
-	versionBefore := tas.StateVersion()
+			versionBefore := tas.StateVersion()
 
-	tas.MarkRunning()
+			tas.MarkRunning()
 
-	assert.False(t, tas.IsFinished(), "should still not be finished")
-	assert.Equal(t, versionBefore, tas.StateVersion(), "MarkRunning() should not bump stateVersion when already running")
+			assert.False(t, tas.IsFinished(), "finish state after MarkRunning()")
+			assert.True(t, tas.EndTime.IsZero(), "EndTime after MarkRunning()")
+			assert.Equal(t, versionBefore+tt.expectedVersionBump, tas.StateVersion(), "StateVersion after MarkRunning()")
+		})
+	}
 }
 
-func TestSyncFromBackwardTransition(t *testing.T) {
+func TestSyncFrom(t *testing.T) {
 	t.Parallel()
 
-	// tas is finished (simulating post-workflow state).
-	tas := &TimeAndState{}
-	tas.SetStarted(time.Now())
-	tas.SetFinished(time.Now(), errTest)
-	require.True(t, tas.IsFinished(), "precondition: tas should be finished")
-	require.NotNil(t, tas.EndError, "precondition: tas should have EndError")
+	for _, tt := range []struct {
+		name                string
+		targetFinished      bool
+		endErr              error
+		otherFinished       bool
+		expectedVersionBump uint64
+	}{
+		{name: "finished to running", targetFinished: true, endErr: errTest, expectedVersionBump: 1},
+		{name: "both running"},
+		{name: "both finished", targetFinished: true, otherFinished: true},
+		{name: "running to finished", otherFinished: true, expectedVersionBump: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	// other is running (simulating post-retry state).
-	other := &TimeAndState{}
-	other.SetStarted(time.Now())
-	require.False(t, other.IsFinished(), "precondition: other should not be finished")
+			tas := newStartedState(tt.targetFinished, tt.endErr)
+			require.Equal(t, tt.targetFinished, tas.IsFinished(), "target finish state before SyncFrom()")
 
-	versionBefore := tas.StateVersion()
+			if tt.endErr != nil {
+				require.NotNil(t, tas.EndError, "target EndError before SyncFrom()")
+			}
 
-	tas.SyncFrom(other)
+			other := newStartedState(tt.otherFinished, nil)
+			require.Equal(t, tt.otherFinished, other.IsFinished(), "source finish state before SyncFrom()")
 
-	assert.False(t, tas.IsFinished(), "SyncFrom should transition finished→running")
-	assert.True(t, tas.EndTime.IsZero(), "SyncFrom should clear EndTime on backward transition")
-	assert.Equal(t, versionBefore+1, tas.StateVersion(), "SyncFrom should bump stateVersion on backward transition")
-	assert.Nil(t, tas.EndError, "SyncFrom should clear EndError when other has none")
-}
+			versionBefore := tas.StateVersion()
 
-func TestSyncFromNoBackwardWhenBothRunning(t *testing.T) {
-	t.Parallel()
+			tas.SyncFrom(other)
 
-	tas := &TimeAndState{}
-	tas.SetStarted(time.Now())
+			assert.Equal(t, tt.otherFinished, tas.IsFinished(), "target finish state after SyncFrom()")
 
-	other := &TimeAndState{}
-	other.SetStarted(time.Now())
+			if !tt.otherFinished {
+				assert.True(t, tas.EndTime.IsZero(), "EndTime should be zero when the source is running")
+			}
 
-	versionBefore := tas.StateVersion()
-
-	tas.SyncFrom(other)
-
-	assert.False(t, tas.IsFinished(), "should still not be finished")
-	assert.Equal(t, versionBefore, tas.StateVersion(), "no transition should not bump stateVersion")
-}
-
-func TestSyncFromNoBackwardWhenBothFinished(t *testing.T) {
-	t.Parallel()
-
-	tas := &TimeAndState{}
-	tas.SetStarted(time.Now())
-	tas.SetFinished(time.Now(), nil)
-
-	other := &TimeAndState{}
-	other.SetStarted(time.Now())
-	other.SetFinished(time.Now(), nil)
-
-	versionBefore := tas.StateVersion()
-
-	tas.SyncFrom(other)
-
-	assert.True(t, tas.IsFinished(), "should still be finished")
-	assert.Equal(t, versionBefore, tas.StateVersion(), "no transition should not bump stateVersion")
-}
-
-func TestSyncFromForwardFinished(t *testing.T) {
-	t.Parallel()
-
-	tas := &TimeAndState{}
-	tas.SetStarted(time.Now())
-	require.False(t, tas.IsFinished(), "precondition: tas should not be finished")
-
-	other := &TimeAndState{}
-	other.SetStarted(time.Now())
-	other.SetFinished(time.Now(), nil)
-
-	versionBefore := tas.StateVersion()
-
-	tas.SyncFrom(other)
-
-	assert.True(t, tas.IsFinished(), "SyncFrom should transition running→finished")
-	assert.Equal(t, versionBefore+1, tas.StateVersion(), "SyncFrom should bump stateVersion on forward transition")
+			assert.Nil(t, tas.EndError, "SyncFrom() should clear EndError when the source has none")
+			assert.Equal(t, versionBefore+tt.expectedVersionBump, tas.StateVersion(), "StateVersion after SyncFrom()")
+		})
+	}
 }

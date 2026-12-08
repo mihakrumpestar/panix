@@ -1,40 +1,21 @@
-// Full-pipeline TUI benchmarks comparing zeroterm, Bubbletea, and cview.
+// Composite TUI benchmarks using zeroterm's line renderer, Bubbles/Lipgloss
+// with Ultraviolet (Bubble Tea's renderer), and cview with tcell.
 //
-// Each benchmark measures the steady-state per-frame cost of rendering a
-// composite TUI layout through the complete production pipeline:
+// The shared terminal fits 15 and 6 viewport rows, 12 tree rows, and a table
+// with its header and all 10 data rows visible, separated by styled rules.
+// Table contents and row order match; borders, spacing, and other cosmetics
+// stay native to each renderer.
 //
-//	Zeroterm:  Render(into LinesBufDiff) → Diff → RenderLines → terminal bytes
-//	Bubbletea: View() → ultraviolet StyledString → ScreenBuffer → TerminalRenderer → Flush
-//	Cview:     widget state update → Draw(tcell.Screen) → Show() → VT emulator write
-//
-// Layout (top to bottom within a 200×50 terminal):
-//
-//	Large viewport  (80-100 ANSI content lines, 15 visible)
-//	Styled separator
-//	Small viewport  (20 ANSI content lines, 6 visible)
-//	Styled separator
-//	Tree  (depth 3, breadth 4)
-//	Styled separator
-//	Table  (4 cols × 10 rows, styled headers)
-//
-// Three update scenarios:
-//   - NoChange:          no updates between frames (cache/diff hit)
-//   - EveryFrameUpdate:  every frame re-randomizes all viewport content
-//     (80-100 lines, random line count and content via
-//     seeded math/rand) + toggles one table cell status
-//   - QuarterFrameUpdate: every 4th frame appends 3 viewport lines (until
-//     the viewport reaches 100 lines, then stops) +
-//     toggles one table cell status
-//
-
+// After an untimed first draw, each iteration applies any scheduled update,
+// composes the frame, and runs its native renderer. The same kind of mock VT
+// consumes terminal bytes for all three renderers.
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	bubbles "charm.land/bubbles/v2/viewport"
@@ -46,7 +27,6 @@ import (
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/color"
 	"github.com/gdamore/tcell/v3/vt"
-	zone "github.com/lrstanley/bubblezone/v2"
 
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
@@ -57,1014 +37,762 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 )
 
-// ────────────────────────────────────────────────────────────────────────────
-// Constants
-// ────────────────────────────────────────────────────────────────────────────
-
 const (
 	benchWidth  = 200
-	benchHeight = 50
+	benchHeight = tableTop + tableFitHeight
 
 	largeVPContentLines = 80
 	largeVPVisibleLines = 15
 	smallVPContentLines = 20
 	smallVPVisibleLines = 6
 
-	treeDepth   = 3
-	treeBreadth = 4
-	tableRows   = 10
-	tableWidth  = 80
+	treeDepth        = 3
+	treeBreadth      = 4
+	treeVisibleLines = 12
+	tableTop         = largeVPVisibleLines + smallVPVisibleLines + treeVisibleLines + 3
+	tableRows        = 10
+	tableWidth       = 80
+	statusColumn     = 1
+	separatorText    = "─── output ───"
 
-	separatorText   = "─── output ───"
-	maxLargeVPLines = 100
-	linesPerUpdate  = 3
-	benchRandSeed   = 42
-	randomPoolSize  = 64 // pre-generated random line sets to cycle through
+	// Cview's table needs a border line before each row (header + data)
+	// and one after the last row. Reserve that height for all adapters.
+	tableFitHeight = 2*(tableRows+1) + 1
+
+	separatorColor = "#6272A4"
+	accentColor    = "#8BE9FD"
+	doneColor      = "#50FA7B"
+	runningColor   = "#F1FA8C"
+
+	linesPerUpdate = 3
+	randomPoolSize = 64
+	benchRandSeed  = 42
 )
 
 var (
-	tcellColorCyan   = color.XTerm6
-	tcellColorGreen  = color.XTerm2
-	tcellColorYellow = color.XTerm11
-
-	cviewColorNames = []string{"black", "red", "green", "yellow", "blue", "magenta"}
-
-	// Pre-allocated byte slices to avoid string→[]byte conversion per frame.
-	separatorTextBytes = []byte(separatorText)
-	statusDoneBytes    = []byte("\x1b[32mdone\x1b[0m")
-	statusRunningBytes = []byte("\x1b[33mrunning\x1b[0m")
-
-	// Pre-allocated line parts for pushIntf (avoids string→[]byte per frame).
-	linePrefix = []byte("\x1b[32mnew line ")
-	lineSuffix = []byte("\x1b[0m appended content here")
+	tableHeaders = []string{"Name", "Status", "Time", "Arch"}
+	statusTexts  = [...]string{"done", "running"}
+	cviewColors  = [...]string{"black", "red", "green", "yellow", "blue", "magenta"}
 )
 
-// Pre-generated random line pools (lazy-init on first use).
-// Same random seed ensures identical random values across all pools.
-// Each pool is in the framework's native format for fair comparison.
-var (
-	randomZerotermPool  [][][]byte
-	randomBubbleteaPool [][]string
-	randomCviewPool     [][][]byte
-	randomCviewJoined   [][]byte
-	randomPoolOnce      sync.Once
+type updateCadence int
+
+const (
+	updateNone         updateCadence = 0
+	updateEveryFrame   updateCadence = 1
+	updateQuarterFrame updateCadence = 4
 )
 
-func ensureRandomPools() {
-	randomPoolOnce.Do(func() {
-		rng := newBenchRNG()
+type pipelineWorkload struct {
+	cadence     updateCadence
+	largeFrames [][]int
+}
 
-		randomZerotermPool = make([][][]byte, randomPoolSize)
-		randomBubbleteaPool = make([][]string, randomPoolSize)
-		randomCviewPool = make([][][]byte, randomPoolSize)
-		randomCviewJoined = make([][]byte, randomPoolSize)
+// Generate one shared set of line numbers. Framework adapters encode the same
+// visible text and styling in their native formats before the timer starts.
+func newPipelineWorkload(cadence updateCadence) pipelineWorkload {
+	base := sequentialLines(largeVPContentLines)
+	frames := [][]int{base}
 
-		for idx := range randomPoolSize {
-			ansiLines := makeRandomBenchANSILines(rng, largeVPContentLines)
-			randomZerotermPool[idx] = ansiLines
+	switch cadence {
+	case updateEveryFrame:
+		rng := rand.New(rand.NewPCG(benchRandSeed, benchRandSeed)) //nolint:gosec // Deterministic benchmark fixture.
 
-			strs := make([]string, len(ansiLines))
-			for j, b := range ansiLines {
-				strs[j] = string(b)
+		for i := 1; i < randomPoolSize; i++ {
+			rows := make([]int, largeVPContentLines)
+			for y := range rows {
+				rows[y] = rng.IntN(10000)
 			}
 
-			randomBubbleteaPool[idx] = strs
-
-			cviewLines := makeRandomCviewColorLines(rng, largeVPContentLines)
-			randomCviewPool[idx] = cviewLines
-			randomCviewJoined[idx] = joinLines(cviewLines)
+			frames = append(frames, rows)
 		}
-	})
+	case updateQuarterFrame:
+		// Alternate two fixed-size frames. Only the bottom three rows of the
+		// bottom-aligned viewport differ, even after long benchmark runs.
+		alternate := append([]int(nil), base...)
+		for y := len(alternate) - linesPerUpdate; y < len(alternate); y++ {
+			alternate[y] += 10000
+		}
+
+		frames = append(frames, alternate)
+	}
+
+	return pipelineWorkload{cadence: cadence, largeFrames: frames}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// Shared data generators
-// ────────────────────────────────────────────────────────────────────────────
+type framePipeline struct {
+	setFrame func(viewportFrame, status int)
+	render   func()
+}
 
-func makeBenchANSILines(lineCount int) [][]byte {
-	lines := make([][]byte, lineCount)
-	for idx := range lineCount {
+type pipelineFactory func(testing.TB, pipelineWorkload, vt.MockTerm) framePipeline
+
+func (w pipelineWorkload) warm(pipe framePipeline) {
+	pipe.setFrame(0, 0)
+	pipe.render()
+}
+
+func (w pipelineWorkload) draw(pipe framePipeline, frame int) {
+	if w.cadence != updateNone && frame%int(w.cadence) == 0 {
+		update := frame/int(w.cadence) + 1
+		pipe.setFrame(update%len(w.largeFrames), update%len(statusTexts))
+	}
+
+	pipe.render()
+}
+
+func sequentialLines(n int) []int {
+	lines := make([]int, n)
+	for i := range lines {
+		lines[i] = i
+	}
+
+	return lines
+}
+
+func benchLogLines(numbers []int, tagged bool) []string {
+	lines := make([]string, len(numbers))
+	for row, number := range numbers {
 		switch {
-		case idx%10 == 0:
-			lines[idx] = fmt.Appendf(nil, "\x1b[1;34msrc/pkg%-4d\x1b[0m \x1b[32mOK\x1b[0m package with a longer description that fills the line", idx)
-		case idx%3 == 0:
-			lines[idx] = fmt.Appendf(nil, "\x1b[3%dmline %d: colored text with escape sequences\x1b[0m and plain suffix to fill width", idx%6, idx)
+		case number%10 == 0:
+			pkg := fmt.Sprintf("src/pkg%-4d", number)
+			prefix := "\x1b[1;34m" + pkg + "\x1b[0m \x1b[32mOK\x1b[0m"
+
+			if tagged {
+				prefix = "[blue::b]" + pkg + "[-] [green]OK[-]"
+			}
+
+			lines[row] = prefix + " package with a longer description that fills the line"
+		case number%3 == 0:
+			msg := fmt.Sprintf("line %d: colored text with escape sequences", number)
+			prefix := fmt.Sprintf("\x1b[3%dm%s\x1b[0m", number%6, msg)
+
+			if tagged {
+				prefix = "[" + cviewColors[number%6] + "]" + msg + "[-]"
+			}
+
+			lines[row] = prefix + " and plain suffix to fill width"
 		default:
-			lines[idx] = fmt.Appendf(nil, "line %d: plain text with some content that is reasonably long for testing purposes here  ", idx)
+			lines[row] = fmt.Sprintf("line %d: plain text with some content that is reasonably long for testing purposes here  ", number)
 		}
 	}
 
 	return lines
 }
 
-func makeBenchANSIContentString(lineCount int) string {
-	var builder strings.Builder
-
-	for idx := range lineCount {
-		switch {
-		case idx%10 == 0:
-			fmt.Fprintf(&builder, "\x1b[1;34msrc/pkg%-4d\x1b[0m \x1b[32mOK\x1b[0m package with a longer description that fills the line", idx)
-		case idx%3 == 0:
-			fmt.Fprintf(&builder, "\x1b[3%dmline %d: colored text with escape sequences\x1b[0m and plain suffix to fill width", idx%6, idx)
-		default:
-			fmt.Fprintf(&builder, "line %d: plain text with some content that is reasonably long for testing purposes here  ", idx)
-		}
-
-		if idx < lineCount-1 {
-			builder.WriteByte('\n')
-		}
+func benchTableRows(status string) [][]string {
+	rows := make([][]string, tableRows)
+	for i := range rows {
+		rows[i] = []string{fmt.Sprintf("item-%d", i), statusTexts[0], "1.23s", "x86_64"}
 	}
 
-	return builder.String()
-}
-
-func makeCviewColorLines(lineCount int) [][]byte {
-	lines := make([][]byte, lineCount)
-	for idx := range lineCount {
-		switch {
-		case idx%10 == 0:
-			lines[idx] = fmt.Appendf(nil, "[blue::b]src/pkg%-4d[-] [green]OK[-] package with a longer description that fills the line", idx)
-		case idx%3 == 0:
-			lines[idx] = fmt.Appendf(nil, "[%s]line %d: colored text with escape sequences[-] and plain suffix to fill width", cviewColorNames[idx%6], idx)
-		default:
-			lines[idx] = fmt.Appendf(nil, "line %d: plain text with some content that is reasonably long for testing purposes here  ", idx)
-		}
-	}
-
-	return lines
-}
-
-func makeBenchTableRows() [][][]byte {
-	rows := make([][][]byte, tableRows)
-	for idx := range tableRows {
-		rows[idx] = [][]byte{
-			fmt.Appendf(nil, "item-%d", idx),
-			statusDoneBytes,
-			[]byte("1.23s"),
-			[]byte("x86_64"),
-		}
-	}
+	rows[0][statusColumn] = status
 
 	return rows
 }
 
-func joinLines(lines [][]byte) []byte {
-	if len(lines) == 0 {
-		return nil
-	}
+// Build the same topology and labels through each library's node API.
+func populateBenchTree[T any](root T, addChild func(parent T, path, label string, accent bool) T) {
+	var addLevel func(parent T, path string, depth int)
 
-	totalLen := 0
-	for _, line := range lines {
-		totalLen += len(line) + 1
-	}
+	addLevel = func(parent T, path string, depth int) {
+		if depth > treeDepth {
+			return
+		}
 
-	result := make([]byte, 0, totalLen)
-	for i, line := range lines {
-		result = append(result, line...)
-		if i < len(lines)-1 {
-			result = append(result, '\n')
+		label := fmt.Sprintf("node-d%d", depth)
+
+		for i := range treeBreadth {
+			childPath := fmt.Sprintf("%s/%d", path, i)
+			child := addChild(parent, childPath, label, depth%2 == 1)
+			addLevel(child, childPath, depth+1)
 		}
 	}
-
-	return result
+	addLevel(root, "root", 1)
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// Update modes
-// ────────────────────────────────────────────────────────────────────────────
+func newZerotermPipeline(tb testing.TB, workload pipelineWorkload, terminal vt.MockTerm) framePipeline {
+	tb.Helper()
+	startPipelineTerminal(tb, terminal)
 
-const (
-	updateNone         = 0
-	updateEveryFrame   = 1
-	updateQuarterFrame = 2
-)
+	largeVP := viewport.New(viewport.WithWidth(benchWidth), viewport.WithHeight(largeVPVisibleLines), viewport.WithMain())
+	smallVP := viewport.New(viewport.WithWidth(benchWidth), viewport.WithHeight(smallVPVisibleLines), viewport.WithMain())
+	small := buffer.NewLinesBuf()
+	fillZerotermBenchLines(small, sequentialLines(smallVPContentLines))
+	_ = smallVP.SetContentBuf(small)
 
-// ────────────────────────────────────────────────────────────────────────────
-// Random line generators (for EveryFrameUpdate: full content randomization)
-// ────────────────────────────────────────────────────────────────────────────
-
-func makeRandomBenchANSILines(rng *rand.Rand, lineCount int) [][]byte {
-	lines := make([][]byte, lineCount)
-
-	for idx := range lineCount {
-		val := rng.IntN(10000)
-		switch {
-		case val%10 == 0:
-			lines[idx] = fmt.Appendf(nil, "\x1b[1;34msrc/pkg%-4d\x1b[0m \x1b[32mOK\x1b[0m package with a longer description that fills the line", val)
-		case val%3 == 0:
-			lines[idx] = fmt.Appendf(nil, "\x1b[3%dmline %d: colored text with escape sequences\x1b[0m and plain suffix to fill width", val%6, val)
-		default:
-			lines[idx] = fmt.Appendf(nil, "line %d: plain text with some content that is reasonably long for testing purposes here  ", val)
-		}
+	largeFrames := make([]buffer.LinesBuf, len(workload.largeFrames))
+	for i, numbers := range workload.largeFrames {
+		fillZerotermBenchLines(&largeFrames[i], numbers)
 	}
 
-	return lines
-}
+	sep := style.NewStyle().Foreground(style.Color(separatorColor)).Bold(true)
+	sepText := []byte(separatorText)
+	root := benchZerotermTree()
+	tb.Cleanup(root.Reset)
 
-func makeRandomCviewColorLines(rng *rand.Rand, lineCount int) [][]byte {
-	lines := make([][]byte, lineCount)
+	tbl, tables := newZerotermBenchTable()
+	cur, prev := buffer.NewLinesBufDiff(), buffer.NewLinesBufDiff()
+	tb.Cleanup(cur.Release)
+	tb.Cleanup(prev.Release)
 
-	for idx := range lineCount {
-		val := rng.IntN(10000)
-		switch {
-		case val%10 == 0:
-			lines[idx] = fmt.Appendf(nil, "[blue::b]src/pkg%-4d[-] [green]OK[-] package with a longer description that fills the line", val)
-		case val%3 == 0:
-			lines[idx] = fmt.Appendf(nil, "[%s]line %d: colored text with escape sequences[-] and plain suffix to fill width", cviewColorNames[val%6], val)
-		default:
-			lines[idx] = fmt.Appendf(nil, "line %d: plain text with some content that is reasonably long for testing purposes here  ", val)
-		}
-	}
+	out := make([]byte, 0, 32768)
 
-	return lines
-}
-
-//nolint:gosec // G404: intentional seeded PRNG for deterministic benchmark results
-func newBenchRNG() *rand.Rand {
-	return rand.New(rand.NewPCG(benchRandSeed, benchRandSeed))
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// Zeroterm (Ours) pipeline
-// ────────────────────────────────────────────────────────────────────────────
-
-type zerotermPipeline struct {
-	largeVP  viewport.Viewport
-	smallVP  viewport.Viewport
-	treeRoot *tree.Node
-	tbl      *table.Table
-	sepStyle style.Style
-
-	largeLines [][]byte
-	smallLines [][]byte
-	tblRows    [][][]byte
-
-	randomPoolIdx int
-}
-
-func newZerotermPipeline() *zerotermPipeline {
-	ensureRandomPools()
-
-	sepStyle := style.NewStyle().Foreground(style.Color("#6272A4")).Bold(true)
-
-	largeVP := viewport.New(viewport.WithWidth(benchWidth), viewport.WithHeight(largeVPVisibleLines))
-	smallVP := viewport.New(viewport.WithWidth(benchWidth), viewport.WithHeight(smallVPVisibleLines))
-
-	largeLines := makeBenchANSILines(largeVPContentLines)
-	smallLines := makeBenchANSILines(smallVPContentLines)
-
-	largeVP.SetContentLines(largeLines)
-	largeVP.GotoBottom()
-	smallVP.SetContentLines(smallLines)
-
-	tbl := table.New(table.Config{
-		Width:  tableWidth,
-		Border: style.NormalBorder(),
-		Headers: [][]byte{
-			[]byte("Name"), []byte("Status"), []byte("Time"), []byte("Arch"),
+	return framePipeline{
+		setFrame: func(frame, status int) {
+			// A main viewport owns its pre-wrapped input, so it gets a copy.
+			content := buffer.NewLinesBuf()
+			content.CopyFrom(&largeFrames[frame])
+			_ = largeVP.SetContentBuf(content)
+			largeVP.GotoBottom()
+			tbl.SetRows(tables[status])
 		},
-		ColumnStyles: []style.Style{
-			style.NewStyle().Foreground(style.Color("#8BE9FD")),
-			style.NewStyle().Foreground(style.Color("#50FA7B")),
-			{},
-			{},
-		},
-	})
-	tbl.SetRows(makeBenchTableRows())
+		render: func() {
+			cur.Reset()
+			cur.AppendFrom(largeVP.Render())
+			sep.RenderLineInto(cur.LinesBuf, sepText)
+			cur.AppendFrom(smallVP.Render())
+			sep.RenderLineInto(cur.LinesBuf, sepText)
+			writeZerotermBenchTree(cur, root)
+			sep.RenderLineInto(cur.LinesBuf, sepText)
+			cur.AppendFrom(tbl.Render())
 
-	return &zerotermPipeline{
-		largeVP:    largeVP,
-		smallVP:    smallVP,
-		treeRoot:   buildZerotermTree(),
-		tbl:        tbl,
-		sepStyle:   sepStyle,
-		largeLines: largeLines,
-		smallLines: smallLines,
-		tblRows:    makeBenchTableRows(),
-	}
-}
+			prevCount := prev.Len()
 
-func buildZerotermTree() *tree.Node {
-	treeStyle := style.NewStyle().Foreground(style.Color("#6272A4"))
-	root := tree.NewTree(treeStyle, 3, tree.DefaultGlyphs())
+			diffs := cur.Diff(prev)
+			if len(diffs) != 0 || cur.Len() < prevCount {
+				out = zeroterm.RenderLines(out[:0], diffs, cur, prevCount, benchHeight)
 
-	var build func(depth int, parent *tree.Node, parentXp string) *tree.Node
-
-	build = func(depth int, parent *tree.Node, parentXp string) *tree.Node {
-		nodeXp := parentXp + "/node"
-
-		child := parent.Child(xpath.New(nodeXp), 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
-			nodeBuf := buffer.NewLinesBuf()
-			if depth%2 == 0 {
-				nodeBuf.WriteString(fmt.Sprintf("\x1b[1;36mnode-d%d\x1b[0m", treeDepth-depth))
-			} else {
-				nodeBuf.WriteString(fmt.Sprintf("node-d%d", treeDepth-depth))
+				_, err := terminal.Write(out)
+				if err != nil {
+					tb.Fatal(err)
+				}
 			}
 
-			return nodeBuf
+			cur, prev = prev, cur
+		},
+	}
+}
+
+func fillZerotermBenchLines(dst *buffer.LinesBuf, numbers []int) {
+	for _, line := range benchLogLines(numbers, false) {
+		dst.WriteString(line)
+	}
+}
+
+func benchZerotermTree() *tree.Node {
+	root := tree.NewTree(style.NewStyle().Foreground(style.Color(separatorColor)), 3, tree.DefaultGlyphs())
+	populateBenchTree(root, func(parent *tree.Node, path, label string, accent bool) *tree.Node {
+		if accent {
+			label = "\x1b[1;36m" + label + "\x1b[0m"
+		}
+
+		return parent.Child(xpath.New(path), 1, func(_ int, _ *buffer.LinesBuf) *buffer.LinesBuf {
+			node := buffer.NewLinesBuf()
+			node.WriteString(label)
+
+			return node
 		})
-
-		if depth > 0 {
-			for i := range treeBreadth {
-				build(depth-1, child, fmt.Sprintf("%s/%d", nodeXp, i))
-			}
-		}
-
-		return child
-	}
-
-	for i := range treeBreadth {
-		build(treeDepth-1, root, fmt.Sprintf("root/%d", i))
-	}
+	})
 
 	return root
 }
 
-func (pipe *zerotermPipeline) renderInto(buf *buffer.LinesBufDiff) {
-	buf.AppendFrom(pipe.largeVP.Render())
-	pipe.sepStyle.RenderLineInto(buf.LinesBuf, separatorTextBytes)
-
-	buf.AppendFrom(pipe.smallVP.Render())
-	pipe.sepStyle.RenderLineInto(buf.LinesBuf, separatorTextBytes)
-
-	pipe.treeRoot.WriteRenderTo(buf.LinesBuf)
-	pipe.sepStyle.RenderLineInto(buf.LinesBuf, separatorTextBytes)
-
-	buf.AppendFrom(pipe.tbl.Render())
+// Clip the tree before composition so the table is on screen.
+func writeZerotermBenchTree(dst *buffer.LinesBufDiff, root *tree.Node) {
+	rows := root.Render()
+	for y := range min(rows.Len(), treeVisibleLines) {
+		dst.Write(rows.Line(y))
+	}
 }
 
-func (pipe *zerotermPipeline) randomizeLargeViewport() {
-	pipe.largeLines = randomZerotermPool[pipe.randomPoolIdx%randomPoolSize]
-	pipe.randomPoolIdx++
-	pipe.largeVP.SetContentLines(pipe.largeLines)
-	pipe.largeVP.GotoBottom()
-}
-
-func (pipe *zerotermPipeline) appendLargeViewport(frameCount int) {
-	if len(pipe.largeLines) >= maxLargeVPLines {
-		return
+func newZerotermBenchTable() (*table.Table, [2][][][]byte) {
+	headers := make([][]byte, len(tableHeaders))
+	for i, header := range tableHeaders {
+		headers[i] = []byte(header)
 	}
 
-	base := frameCount * 3
+	tbl := table.New(table.Config{
+		Width:   tableWidth,
+		Border:  style.NormalBorder(),
+		Headers: headers,
+		ColumnStyles: []style.Style{
+			style.NewStyle().Foreground(style.Color(accentColor)),
+		},
+	})
 
-	for i := range linesPerUpdate {
-		var line []byte
-
-		line = append(line, linePrefix...)
-		line = buffer.AppendInt(line, base+i)
-		line = append(line, lineSuffix...)
-		pipe.largeLines = append(pipe.largeLines, line)
+	// SetRows retains its input, so give each status its own rows.
+	statusStyles := [2]style.Style{
+		style.NewStyle().Foreground(style.Color(doneColor)),
+		style.NewStyle().Foreground(style.Color(runningColor)),
 	}
 
-	pipe.largeVP.SetContentLines(pipe.largeLines)
-	pipe.largeVP.GotoBottom()
-}
+	var tables [2][][][]byte
 
-func (pipe *zerotermPipeline) toggleTableStatus(frameCount int) {
-	rowIdx := frameCount % tableRows
-
-	if frameCount%2 == 0 {
-		pipe.tblRows[rowIdx][1] = statusDoneBytes
-	} else {
-		pipe.tblRows[rowIdx][1] = statusRunningBytes
-	}
-
-	pipe.tbl.SetRows(pipe.tblRows)
-}
-
-func benchZerotermPipeline(b *testing.B, updateMode int) {
-	b.Helper()
-	b.ReportAllocs()
-
-	pipe := newZerotermPipeline()
-
-	frames := [2]*buffer.LinesBufDiff{
-		buffer.NewLinesBufDiff(),
-		buffer.NewLinesBufDiff(),
-	}
-	curFrame := 0
-
-	// Pre-fill both buffers for steady-state start.
-	for i := range 2 {
-		frames[i].Reset()
-		pipe.renderInto(frames[i])
-	}
-
-	outBuf := make([]byte, 0, 32768)
-	frameCount := 0
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		switch updateMode {
-		case updateNone:
-		case updateEveryFrame:
-			pipe.randomizeLargeViewport()
-			pipe.toggleTableStatus(frameCount)
-		case updateQuarterFrame:
-			if frameCount%4 == 0 {
-				pipe.appendLargeViewport(frameCount)
-				pipe.toggleTableStatus(frameCount)
+	for phase, status := range statusTexts {
+		for rowIndex, row := range benchTableRows(status) {
+			cells := make([][]byte, len(row))
+			for j, text := range row {
+				cells[j] = []byte(text)
 			}
+
+			cellStyle := statusStyles[0]
+
+			if rowIndex == 0 {
+				cellStyle = statusStyles[phase]
+			}
+
+			cells[statusColumn] = cellStyle.RenderLine(cells[statusColumn])
+			tables[phase] = append(tables[phase], cells)
 		}
-
-		cur := frames[curFrame]
-		cur.Reset()
-		pipe.renderInto(cur)
-
-		prev := frames[1-curFrame]
-
-		prevCount := prev.Len()
-		diffs := cur.Diff(prev)
-
-		if len(diffs) == 0 && cur.Len() >= prevCount {
-			curFrame = 1 - curFrame
-			frameCount++
-
-			continue
-		}
-
-		outBuf = outBuf[:0]
-		outBuf = zeroterm.RenderLines(outBuf, diffs, cur, prevCount, benchHeight)
-
-		curFrame = 1 - curFrame
-		frameCount++
 	}
+
+	return tbl, tables
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// Bubbletea pipeline
-// ────────────────────────────────────────────────────────────────────────────
-
-type bubbleteaPipeline struct {
-	largeVP         bubbles.Model
-	smallVP         bubbles.Model
-	tbl             *lipglosstable.Table
-	largeLines      []string
-	smallContent    string
-	sepStyle        lipgloss.Style
-	treeStr         string
-	lastViewContent string
-	randomPoolIdx   int
-}
-
-func newBubbleteaPipeline() *bubbleteaPipeline {
-	ensureRandomPools()
-	zone.NewGlobal()
+func newBubbleteaPipeline(tb testing.TB, workload pipelineWorkload, terminal vt.MockTerm) framePipeline {
+	tb.Helper()
+	startPipelineTerminal(tb, terminal)
 
 	largeVP := bubbles.New(bubbles.WithWidth(benchWidth), bubbles.WithHeight(largeVPVisibleLines))
-	smallVP := bubbles.New(bubbles.WithWidth(benchWidth), bubbles.WithHeight(smallVPContentLines))
+	smallVP := bubbles.New(bubbles.WithWidth(benchWidth), bubbles.WithHeight(smallVPVisibleLines))
+	smallVP.SetContentLines(benchLogLines(sequentialLines(smallVPContentLines), false))
 
-	largeContent := makeBenchANSIContentString(largeVPContentLines)
-	smallContent := makeBenchANSIContentString(smallVPContentLines)
-
-	largeLines := strings.Split(largeContent, "\n")
-
-	largeVP.SetContentLines(largeLines)
-	largeVP.GotoBottom()
-	smallVP.SetContentLines(strings.Split(smallContent, "\n"))
-
-	pipe := &bubbleteaPipeline{
-		largeVP:      largeVP,
-		smallVP:      smallVP,
-		largeLines:   largeLines,
-		smallContent: smallContent,
-		sepStyle:     lipgloss.NewStyle().Foreground(lipgloss.Color("#6272A4")).Bold(true),
-		treeStr:      buildLipglossTree(),
+	largeFrames := make([][]string, len(workload.largeFrames))
+	for i, numbers := range workload.largeFrames {
+		largeFrames[i] = benchLogLines(numbers, false)
 	}
 
-	pipe.tbl = pipe.buildLipglossTable()
-
-	return pipe
-}
-
-func (pipe *bubbleteaPipeline) buildLipglossTable() *lipglosstable.Table {
-	nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#8BE9FD"))
-	doneStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B"))
-
-	tbl := lipglosstable.New().
-		Width(tableWidth).
-		Border(lipgloss.NormalBorder()).
-		Headers("Name", "Status", "Time", "Arch").
-		StyleFunc(func(_, col int) lipgloss.Style {
-			switch col {
-			case 0:
-				return nameStyle
-			case 1:
-				return doneStyle
-			default:
-				return lipgloss.NewStyle()
-			}
-		})
-
-	for rowIdx := range tableRows {
-		tbl.Row(fmt.Sprintf("item-%d", rowIdx), "done", "1.23s", "x86_64")
-	}
-
-	return tbl
-}
-
-func (pipe *bubbleteaPipeline) view() string {
-	var builder strings.Builder
-
-	builder.WriteString(pipe.largeVP.View())
-	builder.WriteByte('\n')
-
-	builder.WriteString(pipe.sepStyle.Render(separatorText))
-	builder.WriteByte('\n')
-
-	builder.WriteString(pipe.smallVP.View())
-	builder.WriteByte('\n')
-
-	builder.WriteString(pipe.sepStyle.Render(separatorText))
-	builder.WriteByte('\n')
-
-	builder.WriteString(pipe.treeStr)
-	builder.WriteByte('\n')
-
-	builder.WriteString(pipe.sepStyle.Render(separatorText))
-	builder.WriteByte('\n')
-
-	builder.WriteString(pipe.tbl.String())
-
-	return builder.String()
-}
-
-func buildLipglossTree() string {
-	connStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#6272A4"))
-
-	var build func(depth int) *lipglosstree.Tree
-
-	build = func(depth int) *lipglosstree.Tree {
-		label := fmt.Sprintf("node-d%d", treeDepth-depth)
-		if depth%2 == 0 {
-			label = lipgloss.NewStyle().Foreground(lipgloss.Color("#8BE9FD")).Bold(true).Render(label)
-		}
-
-		node := lipglosstree.Root(label).
-			EnumeratorStyle(connStyle).
-			IndenterStyle(connStyle)
-
-		if depth > 0 {
-			for range treeBreadth {
-				node.Child(build(depth - 1))
-			}
-		}
-
-		return node
-	}
-
-	root := lipglosstree.Root("").
-		EnumeratorStyle(connStyle).
-		IndenterStyle(connStyle)
-
-	for range treeBreadth {
-		root.Child(build(treeDepth - 1))
-	}
-
-	return root.String()
-}
-
-func (pipe *bubbleteaPipeline) randomizeLargeViewport() {
-	pipe.largeLines = randomBubbleteaPool[pipe.randomPoolIdx%randomPoolSize]
-	pipe.randomPoolIdx++
-	pipe.largeVP.SetContentLines(pipe.largeLines)
-	pipe.largeVP.GotoBottom()
-}
-
-func (pipe *bubbleteaPipeline) appendLargeViewport(frameCount int) {
-	if len(pipe.largeLines) >= maxLargeVPLines {
-		return
-	}
-
-	base := frameCount * 3
-	pipe.largeLines = append(pipe.largeLines,
-		fmt.Sprintf("\x1b[32mnew line %d\x1b[0m appended content here", base),
-		fmt.Sprintf("\x1b[32mnew line %d\x1b[0m appended content here", base+1),
-		fmt.Sprintf("\x1b[32mnew line %d\x1b[0m appended content here", base+2),
-	)
-
-	pipe.largeVP.SetContentLines(pipe.largeLines)
-	pipe.largeVP.GotoBottom()
-}
-
-func (pipe *bubbleteaPipeline) toggleTableStatus(frameCount int) {
-	rowIdx := frameCount % tableRows
-
-	newStatus := "running"
-	if frameCount%2 == 0 {
-		newStatus = "done"
-	}
-
-	pipe.tbl = pipe.buildLipglossTableWithUpdate(rowIdx, newStatus)
-}
-
-func (pipe *bubbleteaPipeline) buildLipglossTableWithUpdate(changedRow int, status string) *lipglosstable.Table {
-	nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#8BE9FD"))
-	doneStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#50FA7B"))
-	runningStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#F1FA8C"))
-
-	// Store row statuses for StyleFunc dispatch
-	rowStatuses := make([]string, tableRows)
-	for rowIdx := range tableRows {
-		rowStatuses[rowIdx] = "done"
-	}
-
-	rowStatuses[changedRow] = status
-
-	tbl := lipglosstable.New().
-		Width(tableWidth).
-		Border(lipgloss.NormalBorder()).
-		Headers("Name", "Status", "Time", "Arch").
-		StyleFunc(func(row, col int) lipgloss.Style {
-			switch col {
-			case 0:
-				return nameStyle
-			case 1:
-				if row >= 0 && row < len(rowStatuses) && rowStatuses[row] == "running" {
-					return runningStyle
-				}
-
-				return doneStyle
-			default:
-				return lipgloss.NewStyle()
-			}
-		})
-
-	for rowIdx := range tableRows {
-		tbl.Row(fmt.Sprintf("item-%d", rowIdx), rowStatuses[rowIdx], "1.23s", "x86_64")
-	}
-
-	return tbl
-}
-
-func benchBubbleteaPipeline(b *testing.B, updateMode int) {
-	b.Helper()
-	b.ReportAllocs()
-
-	pipe := newBubbleteaPipeline()
-
-	var termBuf bytes.Buffer
-
-	renderer := uv.NewTerminalRenderer(&termBuf, []string{"TERM=xterm-256color"})
+	sepStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(separatorColor)).Bold(true)
+	treeText := benchLipglossTree()
+	tbl, setStatus := newLipglossBenchTable()
+	renderer := uv.NewTerminalRenderer(terminal, []string{"TERM=xterm-256color"})
 	renderer.SetScrollOptim(true)
 
 	screen := uv.NewScreenBuffer(benchWidth, benchHeight)
 
-	// Pre-render first frame, matching cursedRenderer.flush() pipeline
-	content := pipe.view()
-	pipe.lastViewContent = content
+	var lastView string
 
-	screen.Clear()
+	return framePipeline{
+		setFrame: func(frame, status int) {
+			largeVP.SetContentLines(largeFrames[frame])
+			largeVP.GotoBottom()
 
-	styledStr := uv.NewStyledString(content)
-	styledStr.Draw(screen, screen.Bounds())
-	renderer.Render(screen.RenderBuffer)
-	_ = renderer.Flush()
-
-	frameCount := 0
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		switch updateMode {
-		case updateNone:
-		case updateEveryFrame:
-			pipe.randomizeLargeViewport()
-			pipe.toggleTableStatus(frameCount)
-		case updateQuarterFrame:
-			if frameCount%4 == 0 {
-				pipe.appendLargeViewport(frameCount)
-				pipe.toggleTableStatus(frameCount)
+			setStatus(status)
+		},
+		render: func() {
+			sep := sepStyle.Render(separatorText)
+			view := strings.Join([]string{
+				largeVP.View(), sep, smallVP.View(), sep, treeText, sep, tbl.String(),
+			}, "\n")
+			// Bubble Tea skips terminal rendering when the view is unchanged.
+			if view == lastView {
+				return
 			}
-		}
 
-		content = pipe.view()
+			lastView = view
 
-		// viewEquals optimization: cursedRenderer.flush() skips rendering
-		// entirely when the view Content string is identical to last frame.
-		if content == pipe.lastViewContent {
-			frameCount++
+			screen.Clear()
+			uv.NewStyledString(view).Draw(screen, screen.Bounds())
+			renderer.Render(screen.RenderBuffer)
 
-			continue
-		}
-
-		pipe.lastViewContent = content
-
-		// Clear screen buffer before Draw, matching cursedRenderer.flush():
-		// "Clear our screen buffer before copying the new frame into it
-		// to ensure we erase any old content."
-		screen.Clear()
-
-		styledStr = uv.NewStyledString(content)
-		styledStr.Draw(screen, screen.Bounds())
-		renderer.Render(screen.RenderBuffer)
-		_ = renderer.Flush()
-
-		termBuf.Reset()
-
-		frameCount++
+			err := renderer.Flush()
+			if err != nil {
+				tb.Fatal(err)
+			}
+		},
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// cview pipeline
-// ────────────────────────────────────────────────────────────────────────────
+func newLipglossBenchTable() (*lipglosstable.Table, func(status int)) {
+	nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(accentColor))
+	statusStyles := [2]lipgloss.Style{
+		lipgloss.NewStyle().Foreground(lipgloss.Color(doneColor)),
+		lipgloss.NewStyle().Foreground(lipgloss.Color(runningColor)),
+	}
 
-type cviewPipeline struct {
-	flex          *cview.Flex
-	largeTV       *cview.TextView
-	smallTV       *cview.TextView
-	treeView      *cview.TreeView
-	tbl           *cview.Table
-	largeLines    [][]byte
-	screen        tcell.Screen
-	randomPoolIdx int
+	var data [2]*lipglosstable.StringData
+
+	for i, status := range statusTexts {
+		data[i] = lipglosstable.NewStringData(benchTableRows(status)...)
+	}
+
+	status := 0
+	tbl := lipglosstable.New().
+		Width(tableWidth).
+		Border(lipgloss.NormalBorder()).
+		Headers(tableHeaders...).
+		StyleFunc(func(row, col int) lipgloss.Style {
+			switch col {
+			case 0:
+				return nameStyle
+			case statusColumn:
+				if row == 0 {
+					return statusStyles[status]
+				}
+
+				return statusStyles[0]
+			default:
+				return lipgloss.NewStyle()
+			}
+		})
+
+	return tbl, func(nextStatus int) {
+		status = nextStatus
+		tbl.Data(data[status])
+	}
 }
 
-func newCviewSepTV() *cview.TextView {
-	tv := cview.NewTextView()
-	tv.SetText("[blue::b]" + separatorText + "[-]")
-	tv.SetRect(0, 0, benchWidth, 1)
+func benchLipglossTree() string {
+	conn := lipgloss.NewStyle().Foreground(lipgloss.Color(separatorColor))
+	accentStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(accentColor)).Bold(true)
+	styledNode := func(label string) *lipglosstree.Tree {
+		return lipglosstree.Root(label).EnumeratorStyle(conn).IndenterStyle(conn)
+	}
+	root := styledNode("")
+	populateBenchTree(root, func(parent *lipglosstree.Tree, _, label string, accent bool) *lipglosstree.Tree {
+		if accent {
+			label = accentStyle.Render(label)
+		}
 
-	return tv
+		child := styledNode(label)
+		parent.Child(child)
+
+		return child
+	})
+
+	// A static tree can be cached in a Bubble Tea model between View calls.
+	rows := strings.SplitN(root.String(), "\n", treeVisibleLines+1)
+
+	return strings.Join(rows[:min(len(rows), treeVisibleLines)], "\n")
 }
 
-func newCviewPipeline() *cviewPipeline {
-	ensureRandomPools()
+func newCviewPipeline(tb testing.TB, workload pipelineWorkload, terminal vt.MockTerm) framePipeline {
+	tb.Helper()
+
+	screen, err := tcell.NewTerminfoScreenFromTty(terminal)
+	if err != nil {
+		tb.Fatalf("create screen from mock TTY: %v", err)
+	}
+
+	err = screen.Init()
+	if err != nil {
+		tb.Fatalf("init screen: %v", err)
+	}
+
+	tb.Cleanup(screen.Fini)
+
+	logView := func() *cview.TextView {
+		view := cview.NewTextView()
+		view.SetScrollBarVisibility(cview.ScrollBarNever)
+		view.SetDynamicColors(true)
+
+		return view
+	}
+	largeTV, smallTV := logView(), logView()
+
+	largeFrames := make([][]byte, len(workload.largeFrames))
+	for i, numbers := range workload.largeFrames {
+		largeFrames[i] = []byte(strings.Join(benchLogLines(numbers, true), "\n"))
+	}
+
+	smallTV.SetText(strings.Join(benchLogLines(sequentialLines(smallVPContentLines), true), "\n"))
+
+	tbl := newCviewBenchTable()
+	flex := newCviewBenchLayout(largeTV, smallTV, tbl)
+	statusColors := [2]tcell.Color{color.XTerm2, color.XTerm11}
+
+	return framePipeline{
+		setFrame: func(frame, status int) {
+			largeTV.SetBytes(largeFrames[frame])
+			largeTV.ScrollToEnd()
+
+			cell := tbl.GetCell(1, statusColumn)
+			cell.SetText(statusTexts[status])
+			cell.SetTextColor(statusColors[status])
+			tbl.SetCell(1, statusColumn, cell)
+		},
+		render: func() {
+			flex.Draw(screen)
+			screen.Show()
+		},
+	}
+}
+
+func newCviewBenchLayout(largeTV, smallTV *cview.TextView, tbl *cview.Table) *cview.Flex {
+	separator := func() *cview.TextView {
+		tv := cview.NewTextView()
+		tv.SetText("[blue::b]" + separatorText + "[-]")
+
+		return tv
+	}
+
+	tableLayout := cview.NewFlex()
+	tableLayout.SetDirection(cview.FlexColumn)
+	tableLayout.AddItem(tbl, tableWidth, 0, false)
 
 	flex := cview.NewFlex()
 	flex.SetDirection(cview.FlexRow)
-
-	// Large viewport
-	largeTV := cview.NewTextView()
-	largeTV.SetScrollBarVisibility(cview.ScrollBarNever)
-	largeTV.SetDynamicColors(true)
-
-	largeLines := makeCviewColorLines(largeVPContentLines)
-
-	largeTV.SetBytes(joinLines(largeLines))
-	largeTV.ScrollToEnd()
-	largeTV.SetRect(0, 0, benchWidth, largeVPVisibleLines)
 	flex.AddItem(largeTV, largeVPVisibleLines, 0, false)
-
-	flex.AddItem(newCviewSepTV(), 1, 0, false)
-
-	// Small viewport
-	smallTV := cview.NewTextView()
-	smallTV.SetScrollBarVisibility(cview.ScrollBarNever)
-	smallTV.SetDynamicColors(true)
-
-	smallLines := makeCviewColorLines(smallVPContentLines)
-	smallTV.SetBytes(joinLines(smallLines))
-	smallTV.SetRect(0, 0, benchWidth, smallVPVisibleLines)
+	flex.AddItem(separator(), 1, 0, false)
 	flex.AddItem(smallTV, smallVPVisibleLines, 0, false)
-
-	flex.AddItem(newCviewSepTV(), 1, 0, false)
-
-	// Tree
-	treeView := buildCviewTree()
-	treeView.SetRect(0, 0, benchWidth, 12)
-	flex.AddItem(treeView, 12, 0, false)
-
-	flex.AddItem(newCviewSepTV(), 1, 0, false)
-
-	// Table
-	tbl := buildCviewTable()
-	tbl.SetRect(0, 0, tableWidth, tableRows+2)
-	flex.AddItem(tbl, tableRows+2, 0, false)
-
-	screen := mustInitPipelineScreen(benchHeight)
+	flex.AddItem(separator(), 1, 0, false)
+	flex.AddItem(benchCviewTree(), treeVisibleLines, 0, false)
+	flex.AddItem(separator(), 1, 0, false)
+	flex.AddItem(tableLayout, benchHeight-tableTop, 0, false)
 	flex.SetRect(0, 0, benchWidth, benchHeight)
 
-	pipe := &cviewPipeline{
-		flex:       flex,
-		largeTV:    largeTV,
-		smallTV:    smallTV,
-		treeView:   treeView,
-		tbl:        tbl,
-		largeLines: largeLines,
-		screen:     screen,
-	}
-
-	return pipe
+	return flex
 }
 
-func buildCviewTree() *cview.TreeView {
+func benchCviewTree() *cview.TreeView {
 	root := cview.NewTreeNode("")
 	root.SetExpanded(true)
+	populateBenchTree(root, func(parent *cview.TreeNode, _, label string, accent bool) *cview.TreeNode {
+		child := cview.NewTreeNode(label)
+		child.SetExpanded(true)
 
-	var build func(depth int) *cview.TreeNode
-
-	build = func(depth int) *cview.TreeNode {
-		label := fmt.Sprintf("node-d%d", treeDepth-depth)
-		node := cview.NewTreeNode(label)
-		node.SetExpanded(true)
-
-		if depth%2 == 0 {
-			node.SetColor(tcellColorCyan)
+		if accent {
+			child.SetColor(color.XTerm6)
 		}
 
-		if depth > 0 {
-			for range treeBreadth {
-				node.AddChild(build(depth - 1))
-			}
-		}
+		parent.AddChild(child)
 
-		return node
-	}
+		return child
+	})
 
-	for range treeBreadth {
-		root.AddChild(build(treeDepth - 1))
-	}
+	view := cview.NewTreeView()
+	view.SetRoot(root)
+	view.SetCurrentNode(root)
+	view.SetGraphics(true)
+	view.SetGraphicsColor(color.XTerm6)
+	view.SetTopLevel(1)
 
-	treeView := cview.NewTreeView()
-	treeView.SetRoot(root)
-	treeView.SetCurrentNode(root)
-	treeView.SetGraphics(true)
-	treeView.SetGraphicsColor(tcellColorCyan)
-	treeView.SetTopLevel(1)
-
-	return treeView
+	return view
 }
 
-func buildCviewTable() *cview.Table {
+func newCviewBenchTable() *cview.Table {
 	tbl := cview.NewTable()
 	tbl.SetBorders(true)
 	tbl.SetFixed(1, 0)
 
-	headers := []string{"Name", "Status", "Time", "Arch"}
-	for col, header := range headers {
-		cell := cview.NewTableCell(header)
-		cell.SetTextColor(tcellColorCyan)
-		cell.SetExpansion(1)
-		tbl.SetCell(0, col, cell)
-	}
-
-	for rowIdx := range tableRows {
-		cells := []string{
-			fmt.Sprintf("item-%d", rowIdx),
-			"done",
-			"1.23s",
-			"x86_64",
-		}
-
-		for col, text := range cells {
+	for row, texts := range append([][]string{tableHeaders}, benchTableRows(statusTexts[0])...) {
+		for col, text := range texts {
 			cell := cview.NewTableCell(text)
 			cell.SetExpansion(1)
 
-			if col == 1 {
-				cell.SetTextColor(tcellColorGreen)
+			switch {
+			case row == 0 || col == 0:
+				cell.SetTextColor(color.XTerm6)
+			case col == statusColumn:
+				cell.SetTextColor(color.XTerm2)
 			}
 
-			tbl.SetCell(rowIdx+1, col, cell)
+			tbl.SetCell(row, col, cell)
 		}
 	}
 
 	return tbl
 }
 
-func (pipe *cviewPipeline) randomizeLargeViewport() {
-	pipe.largeLines = randomCviewPool[pipe.randomPoolIdx%randomPoolSize]
-	pipe.largeTV.SetBytes(randomCviewJoined[pipe.randomPoolIdx%randomPoolSize])
-	pipe.randomPoolIdx++
-	pipe.largeTV.ScrollToEnd()
+func newPipelineTerminal() vt.MockTerm {
+	return vt.NewMockTerm(vt.MockOptSize{X: vt.Col(benchWidth), Y: vt.Row(benchHeight)})
 }
 
-func (pipe *cviewPipeline) appendLargeViewport(frameCount int) {
-	if len(pipe.largeLines) >= maxLargeVPLines {
-		return
-	}
+// tcell manages its own TTY; the other renderers write to a VT we start here.
+func startPipelineTerminal(tb testing.TB, terminal vt.MockTerm) {
+	tb.Helper()
 
-	base := frameCount * 3
-	for i := range linesPerUpdate {
-		line := fmt.Appendf(nil, "[green]new line %d[-] appended content here", base+i)
-		pipe.largeLines = append(pipe.largeLines, line)
-	}
-
-	pipe.largeTV.SetBytes(joinLines(pipe.largeLines))
-	pipe.largeTV.ScrollToEnd()
-}
-
-func (pipe *cviewPipeline) toggleTableStatus(frameCount int) {
-	rowIdx := frameCount%tableRows + 1 // +1 for header row
-
-	newStatus := "running"
-	if frameCount%2 == 0 {
-		newStatus = "done"
-	}
-
-	cell := pipe.tbl.GetCell(rowIdx, 1)
-	cell.SetText(newStatus)
-
-	if newStatus == "running" {
-		cell.SetTextColor(tcellColorYellow)
-	} else {
-		cell.SetTextColor(tcellColorGreen)
-	}
-
-	pipe.tbl.SetCell(rowIdx, 1, cell)
-}
-
-func mustInitPipelineScreen(height int) tcell.Screen {
-	mt := vt.NewMockTerm(vt.MockOptSize{X: vt.Col(benchWidth), Y: vt.Row(height)})
-
-	scr, err := tcell.NewTerminfoScreenFromTty(mt)
+	err := terminal.Start()
 	if err != nil {
-		panic(fmt.Sprintf("create screen from mock tty: %v", err))
+		tb.Fatal(err)
 	}
 
-	err = scr.Init()
-	if err != nil {
-		panic(fmt.Sprintf("init screen: %v", err))
-	}
-
-	return scr
+	tb.Cleanup(func() { _ = terminal.Stop() })
 }
 
-func benchCviewPipeline(b *testing.B, updateMode int) {
+func benchPipeline(b *testing.B, cadence updateCadence, newPipeline pipelineFactory) {
 	b.Helper()
 	b.ReportAllocs()
 
-	pipe := newCviewPipeline()
-	defer pipe.screen.Fini()
+	w := newPipelineWorkload(cadence)
+	pipe := newPipeline(b, w, newPipelineTerminal())
+	w.warm(pipe)
 
-	// Initial draw + Show to populate tcell's cell buffer and dirty flags
-	pipe.flex.Draw(pipe.screen)
-	pipe.screen.Show()
-
-	frameCount := 0
-
-	b.ResetTimer()
-
-	for b.Loop() {
-		switch updateMode {
-		case updateNone:
-		case updateEveryFrame:
-			pipe.randomizeLargeViewport()
-			pipe.toggleTableStatus(frameCount)
-		case updateQuarterFrame:
-			if frameCount%4 == 0 {
-				pipe.appendLargeViewport(frameCount)
-				pipe.toggleTableStatus(frameCount)
-			}
-		}
-
-		// Draw writes cells into tcell's in-memory buffer.
-		pipe.flex.Draw(pipe.screen)
-
-		// Show triggers tcell's draw() which iterates all cells, diffs against
-		// previous state (dirty flag per cell), and emits terminal bytes.
-		// This is the cview equivalent of zeroterm's RenderLines and
-		// bubbletea's TerminalRenderer.Render.
-		pipe.screen.Show()
-
-		frameCount++
+	for frame := 0; b.Loop(); frame++ {
+		w.draw(pipe, frame)
 	}
 }
 
-// ────────────────────────────────────────────────────────────────────────────
-// Benchmark entry points
-// ────────────────────────────────────────────────────────────────────────────
-
-// --- NoChange (no updates between frames, cache/diff hit) ---
-
 func Benchmark__Pipeline_NoChange(b *testing.B) {
-	benchZerotermPipeline(b, updateNone)
+	benchPipeline(b, updateNone, newZerotermPipeline)
 }
 
 func Benchmark_Bubbletea__Pipeline_NoChange(b *testing.B) {
-	benchBubbleteaPipeline(b, updateNone)
+	benchPipeline(b, updateNone, newBubbleteaPipeline)
 }
 
 func Benchmark_Cview__Pipeline_NoChange(b *testing.B) {
-	benchCviewPipeline(b, updateNone)
+	benchPipeline(b, updateNone, newCviewPipeline)
 }
 
-// --- EveryFrameUpdate (every frame: viewport re-randomized + table status toggle) ---
-
 func Benchmark__Pipeline_EveryFrameUpdate(b *testing.B) {
-	benchZerotermPipeline(b, updateEveryFrame)
+	benchPipeline(b, updateEveryFrame, newZerotermPipeline)
 }
 
 func Benchmark_Bubbletea__Pipeline_EveryFrameUpdate(b *testing.B) {
-	benchBubbleteaPipeline(b, updateEveryFrame)
+	benchPipeline(b, updateEveryFrame, newBubbleteaPipeline)
 }
 
 func Benchmark_Cview__Pipeline_EveryFrameUpdate(b *testing.B) {
-	benchCviewPipeline(b, updateEveryFrame)
+	benchPipeline(b, updateEveryFrame, newCviewPipeline)
 }
 
-// --- QuarterFrameUpdate (1/4 frames: viewport append + table status toggle) ---
-
 func Benchmark__Pipeline_QuarterFrameUpdate(b *testing.B) {
-	benchZerotermPipeline(b, updateQuarterFrame)
+	benchPipeline(b, updateQuarterFrame, newZerotermPipeline)
 }
 
 func Benchmark_Bubbletea__Pipeline_QuarterFrameUpdate(b *testing.B) {
-	benchBubbleteaPipeline(b, updateQuarterFrame)
+	benchPipeline(b, updateQuarterFrame, newBubbleteaPipeline)
 }
 
 func Benchmark_Cview__Pipeline_QuarterFrameUpdate(b *testing.B) {
-	benchCviewPipeline(b, updateQuarterFrame)
+	benchPipeline(b, updateQuarterFrame, newCviewPipeline)
+}
+
+// Observe real rendered cells for each native path, including past frame 24
+// where the old quarter-frame workload stopped changing.
+func TestPipelineFrameCadence(t *testing.T) {
+	t.Parallel()
+
+	for _, framework := range []struct {
+		name        string
+		newPipeline pipelineFactory
+	}{
+		{"Zeroterm", newZerotermPipeline},
+		{"Bubbletea", newBubbleteaPipeline},
+		{"Cview", newCviewPipeline},
+	} {
+		t.Run(framework.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, scenario := range []struct {
+				name    string
+				cadence updateCadence
+				frames  int
+			}{
+				{"NoChange", updateNone, 3},
+				{"EveryFrameUpdate", updateEveryFrame, randomPoolSize + 1},
+				{"QuarterFrameUpdate", updateQuarterFrame, 33},
+			} {
+				t.Run(scenario.name, func(t *testing.T) {
+					t.Parallel()
+
+					w := newPipelineWorkload(scenario.cadence)
+					term := newPipelineTerminal()
+					pipe := framework.newPipeline(t, w, term)
+					checkPipelineFrames(t, w, pipe, term, scenario.frames)
+				})
+			}
+		})
+	}
+}
+
+func checkPipelineFrames(t *testing.T, workload pipelineWorkload, pipe framePipeline, term vt.MockTerm, frames int) {
+	t.Helper()
+
+	workload.warm(pipe)
+	checkPipelineTable(t, term, -1, "done")
+
+	var viewportRows [largeVPVisibleLines]string
+
+	for y := range viewportRows {
+		viewportRows[y] = terminalRow(term, y)
+	}
+
+	for frame := range frames {
+		workload.draw(pipe, frame)
+
+		changed := 0
+
+		for rowIndex, prev := range viewportRows {
+			row := terminalRow(term, rowIndex)
+			if row != prev {
+				changed++
+			}
+
+			viewportRows[rowIndex] = row
+		}
+
+		checkPipelineUpdate(t, term, workload.cadence, frame, changed)
+	}
+}
+
+func checkPipelineUpdate(t *testing.T, term vt.MockTerm, cadence updateCadence, frame, changed int) {
+	t.Helper()
+
+	wantRows, status := 0, "done"
+
+	switch cadence {
+	case updateEveryFrame:
+		if changed == 0 {
+			t.Fatalf("frame %d: every-frame viewport did not change", frame)
+		}
+
+		if frame%2 == 0 {
+			status = "running"
+		}
+	case updateQuarterFrame:
+		if frame%4 == 0 {
+			wantRows = linesPerUpdate
+		}
+
+		if (frame/4)%2 == 0 {
+			status = "running"
+		}
+	}
+
+	if cadence != updateEveryFrame && changed != wantRows {
+		t.Fatalf("frame %d: changed %d visible viewport rows, want %d", frame, changed, wantRows)
+	}
+
+	checkPipelineTable(t, term, frame, status)
+}
+
+func checkPipelineTable(t *testing.T, term vt.MockTerm, frame int, status string) {
+	t.Helper()
+
+	var got []string
+
+	for screenRow := tableTop; screenRow < benchHeight; screenRow++ {
+		// Treat box-drawing and block characters (borders and scrollbars) as spacing.
+		row := strings.Map(func(r rune) rune {
+			if '\u2500' <= r && r <= '\u259f' {
+				return ' '
+			}
+
+			return r
+		}, terminalRow(term, screenRow))
+		if cells := strings.Fields(row); len(cells) > 0 {
+			got = append(got, strings.Join(cells, " "))
+		}
+	}
+
+	want := []string{strings.Join(tableHeaders, " ")}
+	for _, row := range benchTableRows(status) {
+		want = append(want, strings.Join(row, " "))
+	}
+
+	if !slices.Equal(got, want) {
+		t.Fatalf("frame %d: visible table rows:\n got %q\nwant %q", frame, got, want)
+	}
+}
+
+func terminalRow(term vt.MockTerm, y int) string {
+	var row strings.Builder
+	for x := range benchWidth {
+		row.WriteString(term.GetCell(vt.Coord{X: vt.Col(x), Y: vt.Row(y)}).C)
+	}
+
+	return row.String()
 }

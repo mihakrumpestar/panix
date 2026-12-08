@@ -6,18 +6,52 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
+	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
+	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
 )
 
-// disableNixInstallWithHooks opts the bootstrap out of the nix install step
-// and declares post_bootstrap_hooks: without any other keep trigger the phase
-// is dropped, the hooks alone never create a bootstrap.
-func disableNixInstallWithHooks(bootstrap *attributes.Bootstrap) {
-	bootstrap.DisableNixInstall = true
-	bootstrap.PostBootstrapHooks = []attributes.HookCommand{"echo hook-ran"}
+type phaseMachine struct {
+	secretCount       int
+	bootstrapSSH      bool
+	forceBootstrap    bool
+	disableNixInstall bool
+	postBootstrapHook bool
+}
+
+// buildPhaseFleet creates one installable per flake, including empty groups.
+func buildPhaseFleet(mode installable.BootstrapMode, groups ...[]phaseMachine) *fleet.Fleet {
+	faker := testutil.NewFaker()
+	flakes := make([]*flake.Flake, len(groups))
+
+	for groupIndex, group := range groups {
+		machines := make([]*machine.Machine, len(group))
+		for machineIndex, input := range group {
+			mach := faker.MachineWithSecrets(input.secretCount)
+			mach.Bootstrap.ForceBootstrap = input.forceBootstrap
+			mach.Bootstrap.AllowDestructiveActions = input.forceBootstrap
+			mach.Bootstrap.DisableNixInstall = input.disableNixInstall
+
+			if input.bootstrapSSH {
+				mach.Bootstrap.SSH = faker.SSHClient()
+			}
+
+			if input.postBootstrapHook {
+				mach.Bootstrap.PostBootstrapHooks = []attributes.HookCommand{"echo hook-ran"}
+			}
+
+			machines[machineIndex] = mach
+		}
+
+		inst := faker.Installable(machines...)
+		inst.Preset.Bootstrap = mode
+		flakes[groupIndex] = faker.Flake(inst)
+	}
+
+	return faker.Fleet(flakes...)
 }
 
 //nolint:funlen
@@ -25,134 +59,76 @@ func TestHasRequiredPhases(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name          string
-		buildFleet    func() *fleet.Fleet
-		wantSecrets   bool
-		wantBootstrap bool
+		name  string
+		fleet *fleet.Fleet
+		want  optionalPhases
 	}{
 		{
-			"no secrets no bootstrap",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.Machine(), fk.Machine())))
-			},
-			false, false,
+			name:  "no secrets no bootstrap",
+			fleet: buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{}, {}}),
+			want:  optionalPhases{},
 		},
 		{
-			"machine with secrets",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.Machine(), fk.MachineWithSecrets(2))))
-			},
-			true, false,
+			name:  "machine with secrets",
+			fleet: buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{}, {secretCount: 2}}),
+			want:  optionalPhases{Secrets: true},
 		},
 		{
-			"machine with bootstrap ssh",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.Machine(), fk.MachineWithBootstrapSSH())))
-			},
-			false, true,
+			name:  "machine with bootstrap ssh",
+			fleet: buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{}, {bootstrapSSH: true}}),
+			want:  optionalPhases{Bootstrap: true},
 		},
 		{
-			"machine with force bootstrap",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.MachineWithForceBootstrap())))
-			},
-			false, true,
+			name:  "machine with force bootstrap",
+			fleet: buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{forceBootstrap: true}}),
+			want:  optionalPhases{Bootstrap: true},
 		},
 		{
-			"both secrets and bootstrap",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.MachineWithSecrets(1), fk.MachineWithBootstrapSSH())))
-			},
-			true, true,
+			name:  "both secrets and bootstrap",
+			fleet: buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{secretCount: 1}, {bootstrapSSH: true}}),
+			want:  optionalPhases{Secrets: true, Bootstrap: true},
 		},
 		{
-			"secrets in different flake",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(
-					fk.Flake(fk.Installable(fk.MachineWithSecrets(1))),
-					fk.Flake(fk.Installable(fk.MachineWithBootstrapSSH())),
-				)
-			},
-			true, true,
+			name: "secrets in different flake",
+			fleet: buildPhaseFleet(
+				installable.BootstrapNixOS,
+				[]phaseMachine{{secretCount: 1}},
+				[]phaseMachine{{bootstrapSSH: true}},
+			),
+			want: optionalPhases{Secrets: true, Bootstrap: true},
 		},
 		{
-			"empty fleet",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable()))
-			},
-			false, false,
+			name:  "empty fleet",
+			fleet: buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{}),
+			want:  optionalPhases{},
 		},
 		{
-			"nix-install preset without any bootstrap config",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-				inst := fk.Installable(fk.Machine())
-				inst.Preset.Bootstrap = installable.BootstrapNixInstall
-
-				return fk.Fleet(fk.Flake(inst))
-			},
-			false, true,
+			name:  "nix-install preset without any bootstrap config",
+			fleet: buildPhaseFleet(installable.BootstrapNixInstall, []phaseMachine{{}}),
+			want:  optionalPhases{Bootstrap: true},
 		},
 		{
-			"nix-install preset with disable_nix_install",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-				inst := fk.Installable(fk.Machine())
-				inst.Preset.Bootstrap = installable.BootstrapNixInstall
-				inst.Machines.Pairs()[0].Value.Bootstrap.DisableNixInstall = true
-
-				return fk.Fleet(fk.Flake(inst))
-			},
-			false, false,
+			name:  "nix-install preset with disable_nix_install",
+			fleet: buildPhaseFleet(installable.BootstrapNixInstall, []phaseMachine{{disableNixInstall: true}}),
+			want:  optionalPhases{},
 		},
 		{
-			"post_bootstrap_hooks with disable_nix_install",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-				inst := fk.Installable(fk.Machine())
-				inst.Preset.Bootstrap = installable.BootstrapNixInstall
-				disableNixInstallWithHooks(&inst.Machines.Pairs()[0].Value.Bootstrap)
-
-				return fk.Fleet(fk.Flake(inst))
-			},
-			false, false,
+			name: "post_bootstrap_hooks with disable_nix_install",
+			fleet: buildPhaseFleet(
+				installable.BootstrapNixInstall,
+				[]phaseMachine{{disableNixInstall: true, postBootstrapHook: true}},
+			),
+			want: optionalPhases{},
 		},
 		{
-			"bootstrap-none type with hooks and force_bootstrap",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-				inst := fk.Installable(fk.MachineWithForceBootstrap())
-				inst.Preset.Bootstrap = installable.BootstrapNone
-				inst.Machines.Pairs()[0].Value.Bootstrap.PostBootstrapHooks = []attributes.HookCommand{"echo hook-ran"}
-
-				return fk.Fleet(fk.Flake(inst))
-			},
-			false, false,
+			name:  "bootstrap-none type with hooks and force_bootstrap",
+			fleet: buildPhaseFleet(installable.BootstrapNone, []phaseMachine{{forceBootstrap: true, postBootstrapHook: true}}),
+			want:  optionalPhases{},
 		},
 		{
-			"nixos preset without any bootstrap config",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-				inst := fk.Installable(fk.Machine())
-				inst.Preset.Bootstrap = installable.BootstrapNixOS
-
-				return fk.Fleet(fk.Flake(inst))
-			},
-			false, false,
+			name:  "nixos preset without any bootstrap config",
+			fleet: buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{}}),
+			want:  optionalPhases{},
 		},
 	}
 
@@ -161,9 +137,9 @@ func TestHasRequiredPhases(t *testing.T) {
 			t.Parallel()
 
 			assertion := assert.New(t)
-			result := hasRequiredPhases(test.buildFleet())
-			assertion.Equal(test.wantSecrets, result.Secrets)
-			assertion.Equal(test.wantBootstrap, result.Bootstrap)
+			result := hasRequiredPhases(test.fleet)
+			assertion.Equal(test.want.Secrets, result.Secrets)
+			assertion.Equal(test.want.Bootstrap, result.Bootstrap)
 		})
 	}
 }
@@ -174,130 +150,78 @@ func TestFilterOutUnusedPhases(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		buildFleet  func() *fleet.Fleet
+		fleet       *fleet.Fleet
 		inputPhases []phase.Phase
 		wantPhases  []phase.Phase
 	}{
 		{
-			"removes secrets when no secrets",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.Machine())))
-			},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Secrets, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Build, phase.Activate},
+			name:        "removes secrets when no secrets",
+			fleet:       buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{}}),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Secrets, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Build, phase.Activate},
 		},
 		{
-			"removes bootstrap when no bootstrap",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.Machine())))
-			},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Build, phase.Activate},
+			name:        "removes bootstrap when no bootstrap",
+			fleet:       buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{}}),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Build, phase.Activate},
 		},
 		{
-			"removes both unused phases",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.Machine())))
-			},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Secrets, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Build, phase.Activate},
+			name:        "removes both unused phases",
+			fleet:       buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{}}),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Secrets, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Build, phase.Activate},
 		},
 		{
-			"keeps secrets when machine has secrets",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.MachineWithSecrets(1))))
-			},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Secrets, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Build, phase.Secrets, phase.Activate},
+			name:        "keeps secrets when machine has secrets",
+			fleet:       buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{secretCount: 1}}),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Secrets, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Build, phase.Secrets, phase.Activate},
 		},
 		{
-			"keeps bootstrap when machine has bootstrap",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.MachineWithBootstrapSSH())))
-			},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
+			name:        "keeps bootstrap when machine has bootstrap",
+			fleet:       buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{bootstrapSSH: true}}),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
 		},
 		{
-			"keeps all phases when both needed",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.MachineWithSecrets(1), fk.MachineWithBootstrapSSH())))
-			},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Secrets, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Secrets, phase.Activate},
+			name:        "keeps all phases when both needed",
+			fleet:       buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{secretCount: 1}, {bootstrapSSH: true}}),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Secrets, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Secrets, phase.Activate},
 		},
 		{
-			"does not remove phases not in list",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-
-				return fk.Fleet(fk.Flake(fk.Installable(fk.Machine())))
-			},
-			[]phase.Phase{phase.Inspect, phase.Build, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Build, phase.Activate},
+			name:        "does not remove phases not in list",
+			fleet:       buildPhaseFleet(installable.BootstrapNixOS, []phaseMachine{{}}),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Build, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Build, phase.Activate},
 		},
 		{
-			"keeps bootstrap for nix-install preset without any bootstrap config",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-				inst := fk.Installable(fk.Machine())
-				inst.Preset.Bootstrap = installable.BootstrapNixInstall
-
-				return fk.Fleet(fk.Flake(inst))
-			},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
+			name:        "keeps bootstrap for nix-install preset without any bootstrap config",
+			fleet:       buildPhaseFleet(installable.BootstrapNixInstall, []phaseMachine{{}}),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
 		},
 		{
-			"drops bootstrap for nix-install preset with disable_nix_install",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-				inst := fk.Installable(fk.Machine())
-				inst.Preset.Bootstrap = installable.BootstrapNixInstall
-				inst.Machines.Pairs()[0].Value.Bootstrap.DisableNixInstall = true
-
-				return fk.Fleet(fk.Flake(inst))
-			},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Build, phase.Activate},
+			name:        "drops bootstrap for nix-install preset with disable_nix_install",
+			fleet:       buildPhaseFleet(installable.BootstrapNixInstall, []phaseMachine{{disableNixInstall: true}}),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Build, phase.Activate},
 		},
 		{
-			"drops bootstrap for post_bootstrap_hooks with disable_nix_install",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-				inst := fk.Installable(fk.Machine())
-				inst.Preset.Bootstrap = installable.BootstrapNixInstall
-				disableNixInstallWithHooks(&inst.Machines.Pairs()[0].Value.Bootstrap)
-
-				return fk.Fleet(fk.Flake(inst))
-			},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Build, phase.Activate},
+			name: "drops bootstrap for post_bootstrap_hooks with disable_nix_install",
+			fleet: buildPhaseFleet(
+				installable.BootstrapNixInstall,
+				[]phaseMachine{{disableNixInstall: true, postBootstrapHook: true}},
+			),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Build, phase.Activate},
 		},
 		{
-			"drops bootstrap for bootstrap-none type with hooks and force_bootstrap",
-			func() *fleet.Fleet {
-				fk := testutil.NewFaker()
-				inst := fk.Installable(fk.MachineWithForceBootstrap())
-				inst.Preset.Bootstrap = installable.BootstrapNone
-				inst.Machines.Pairs()[0].Value.Bootstrap.PostBootstrapHooks = []attributes.HookCommand{"echo hook-ran"}
-
-				return fk.Fleet(fk.Flake(inst))
-			},
-			[]phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
-			[]phase.Phase{phase.Inspect, phase.Build, phase.Activate},
+			name:        "drops bootstrap for bootstrap-none type with hooks and force_bootstrap",
+			fleet:       buildPhaseFleet(installable.BootstrapNone, []phaseMachine{{forceBootstrap: true, postBootstrapHook: true}}),
+			inputPhases: []phase.Phase{phase.Inspect, phase.Bootstrap, phase.Build, phase.Activate},
+			wantPhases:  []phase.Phase{phase.Inspect, phase.Build, phase.Activate},
 		},
 	}
 
@@ -308,7 +232,7 @@ func TestFilterOutUnusedPhases(t *testing.T) {
 			assertion := assert.New(t)
 
 			c := &Config{
-				Fleet:  test.buildFleet(),
+				Fleet:  test.fleet,
 				Phases: test.inputPhases,
 			}
 			c.FilterOutUnusedPhases()

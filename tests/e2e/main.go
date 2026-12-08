@@ -51,80 +51,63 @@ var (
 )
 
 func parseFlags() {
-	flag.Func("test", "test scope: local, remote, both (default: both)", func(val string) error {
-		switch testScope(val) {
-		case testScopeLocal, testScopeRemote, testScopeBoth:
-			testScopeFlag = testScope(val)
-
-			return nil
-		default:
-			return errors.Wrapf(errInvalidTestScope, "%q", val)
-		}
-	})
-
-	flag.Func("phase", "deploy phase to run: all, bootstrap, deploy (default: all)", func(val string) error {
-		switch deployPhase(val) {
-		case phaseAll, phaseBootstrap, phaseDeploy:
-			phaseFlag = deployPhase(val)
-
-			return nil
-		default:
-			return errors.Wrapf(errInvalidPhase, "%q", val)
-		}
-	})
-
-	flag.Func("deploy-type", "which output types to deploy: all, nixos, home, packages, maidConfigurations, systemConfigs (default: all)",
-		func(val string) error {
-			switch deployType(val) {
-			case deployAll, deployNixos, deployHome, deployPackages, deployMaid, deploySystemConfigs:
-				deployTypeFlag = deployType(val)
-
-				return nil
-			default:
-				return errors.Wrapf(errInvalidDeployType, "%q", val)
-			}
-		})
+	choiceFlag(&testScopeFlag, "test", "test scope: local, remote, both (default: both)",
+		errInvalidTestScope, testScopeBoth, testScopeLocal, testScopeRemote)
+	choiceFlag(&phaseFlag, "phase", "deploy phase to run: all, bootstrap, deploy (default: all)",
+		errInvalidPhase, phaseAll, phaseBootstrap, phaseDeploy)
+	choiceFlag(&deployTypeFlag, "deploy-type",
+		"which output types to deploy: all, nixos, home, packages, maidConfigurations, systemConfigs (default: all)",
+		errInvalidDeployType, deployAll, deployNixos, deployHome, deployPackages, deployMaid, deploySystemConfigs)
 
 	flag.Parse()
+}
 
-	if testScopeFlag == "" {
-		testScopeFlag = testScopeBoth
-	}
+func choiceFlag[T ~string](dest *T, name, usage string, invalid error, choices ...T) {
+	*dest = choices[0]
 
-	if phaseFlag == "" {
-		phaseFlag = phaseAll
-	}
+	flag.Func(name, usage, func(value string) error {
+		for _, choice := range choices {
+			if T(value) == choice {
+				*dest = choice
 
-	if deployTypeFlag == "" {
-		deployTypeFlag = deployAll
-	}
+				return nil
+			}
+		}
+
+		return errors.Wrapf(invalid, "%q", value)
+	})
 }
 
 func (s testScope) local() bool  { return s == testScopeBoth || s == testScopeLocal }
 func (s testScope) remote() bool { return s == testScopeBoth || s == testScopeRemote }
 
-const (
-	blankDiskName       = "blank.qcow2"
-	blankDiskSize       = "10G"
-	blankDiskRemoteName = "blank-remote.qcow2"
-	overlayName         = "debian-overlay.qcow2"
-	overlayRemoteName   = "debian-overlay-remote.qcow2"
-	overlayNixName      = "debian-overlay-nix.qcow2"
-	overlayNonixName    = "debian-overlay-nonix.qcow2"
-	nixosISOPort        = 10022
-	kexecVMPort         = 10023
-	remoteISOPort       = 10025
-	remoteKexecPort     = 10026
-	debianNixVMPort     = 10027
-	debianNonixVMPort   = 10028
-)
+func (t deployType) includes(scenario deployType) bool { return t == deployAll || t == scenario }
 
-// e2eHardwareConfigPath mirrors the ISO VM machine's hardware_config.path in
-// panix.yml: a path on the machine running panix, not on the target.
-const e2eHardwareConfigPath = "/tmp/e2e-hardware-config.nix"
+func validateScenario() error {
+	switch {
+	case phaseFlag == phaseBootstrap && !deployTypeFlag.includes(deployNixos):
+		return errors.New("--phase=bootstrap supports only --deploy-type=all or --deploy-type=nixos")
+	case !testScopeFlag.local() && !deployTypeFlag.includes(deployNixos):
+		return errors.Errorf("--deploy-type=%s requires --test=local or --test=both", deployTypeFlag)
+	case phaseFlag == phaseDeploy && deployTypeFlag.includes(deployNixos):
+		// Deploy-only still creates fresh disks, not the guests bootstrapped by
+		// an earlier run. The local kexec fixture also needs generated hardware.
+		return errors.New("--phase=deploy cannot deploy NixOS to fresh guests; use --phase=all")
+	}
 
-// e2eKexecHardwareConfigPath mirrors the kexec machine's hardware_config.path
-// in panix.yml and lives inside the testflakes source tree: the flake imports
+	return nil
+}
+
+func fullScenario() bool {
+	return testScopeFlag == testScopeBoth && phaseFlag == phaseAll && deployTypeFlag == deployAll
+}
+
+// e2eHardwareConfigPath supplies the ISO VM's hardware_config.path in
+// panix.nix. Set by initDirs inside this checkout's cache, not on the target.
+var e2eHardwareConfigPath string
+
+// e2eKexecHardwareConfigPath supplies the kexec VM's hardware_config.path
+// in panix.nix and lives inside the testflakes source tree: the flake imports
 // it, and flakes cannot import absolute paths outside their source. Set by initDirs.
 var e2eKexecHardwareConfigPath string
 
@@ -140,33 +123,92 @@ const (
 func main() {
 	parseFlags()
 
-	err := run()
-	if err != nil {
-		_ = writeBadgeSVG(false)
+	testStart = time.Now()
 
+	err := runScenario(run)
+	if err != nil {
 		failAndExit(err)
 	}
-}
 
-func killStaleQEMU() {
-	_ = exec.CommandContext(context.Background(), "pkill", "-f", "qemu-system-x86_64").Run()
-}
-
-func cleanupFifos() {
-	matches, _ := filepath.Glob(filepath.Join(logDirPath, "*-serial.fifo"))
-	for _, m := range matches {
-		_ = os.Remove(m)
+	if fullScenario() {
+		printFinalf("All tests passed!")
+	} else {
+		printFinalf("Selected tests passed!")
 	}
 }
 
-// cleanupGeneratedHardwareConfig drops the intent-to-add index entry panix
-// created for a generated config (only when the path lives inside the repo)
-// and removes the file. Best effort: it must never mask the test result.
-func cleanupGeneratedHardwareConfig(repoRoot, path string) {
+func runScenario(runHarness func() error) error {
+	err := validateScenario()
+	if err != nil {
+		return err
+	}
+
+	err = runHarness()
+	if fullScenario() {
+		_ = writeBadgeSVG(err == nil)
+	}
+
+	return err
+}
+
+func gitHardwareConfig(repoRoot, path, operation string, args ...string) ([]byte, error) {
 	rel, err := filepath.Rel(repoRoot, path)
-	if err == nil && filepath.IsLocal(rel) {
-		_ = exec.CommandContext(context.Background(), "git", "-C", repoRoot, //nolint:gosec // args are test-controlled paths, not user input
-			"restore", "--staged", "--quiet", "--", rel).Run()
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return nil, errors.Errorf("hardware config path %q is outside the checkout", path)
+	}
+
+	command := append([]string{"-C", repoRoot, "--literal-pathspecs", operation}, args...)
+	output, err := exec.CommandContext(context.Background(), "git", append(command, "--", rel)...).Output() //nolint:gosec // args are test-controlled
+
+	return output, errors.Wrapf(err, "git %s", operation)
+}
+
+// Bootstrap must generate these files from scratch, without taking ownership of
+// an existing file or index entry from another run or the user.
+func requireUnusedHardwareConfigs(repoRoot string, paths ...string) error {
+	for _, path := range paths {
+		_, err := os.Lstat(path)
+		if err == nil {
+			return errors.Errorf("hardware config path already exists: %s", path)
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			return errors.Wrapf(err, "check hardware config path %s", path)
+		}
+
+		indexed, err := gitHardwareConfig(repoRoot, path, "ls-files", "--with-tree=HEAD", "-z")
+		if err != nil {
+			return errors.Wrapf(err, "check Git index and HEAD for hardware config %s", path)
+		}
+
+		if len(indexed) != 0 {
+			return errors.Errorf("hardware config path is already in the Git index or HEAD: %s", path)
+		}
+	}
+
+	return nil
+}
+
+// Only the intent-to-add entry generated by Panix can be unstaged. If someone
+// fully staged the file during the run, leave both the file and index alone.
+func cleanupGeneratedHardwareConfig(repoRoot, path string) {
+	indexed, err := gitHardwareConfig(repoRoot, path, "ls-files", "-z")
+	if err != nil {
+		return
+	}
+
+	if len(indexed) != 0 {
+		var status []byte
+
+		status, err = gitHardwareConfig(repoRoot, path, "status", "--porcelain=v1", "--untracked-files=no")
+		if err != nil || !strings.HasPrefix(string(status), " A ") {
+			return
+		}
+
+		_, err = gitHardwareConfig(repoRoot, path, "restore", "--staged", "--quiet")
+		if err != nil {
+			return
+		}
 	}
 
 	_ = os.Remove(path)
@@ -181,178 +223,177 @@ func cleanupGeneratedHardwareConfigs() {
 }
 
 func run() error {
-	testStart = time.Now()
-
-	killStaleQEMU()
-
 	cacheServer, err := startNixCacheServer()
 	if err != nil {
 		return err
 	}
 
-	defer func() {
-		if cacheServer != nil && cacheServer.Process != nil {
-			_ = cacheServer.Process.Kill()
-			_ = cacheServer.Wait()
-		}
-	}()
+	defer killAndReap(cacheServer)
 
 	err = runChecks()
 	if err != nil {
 		return err
 	}
 
-	projectRoot := findProjectRoot()
-	configPath := projectRoot + "/tests/e2e/panix.yml"
+	generatesHardwareConfigs := testScopeFlag.local() && phaseFlag != phaseDeploy
+	if generatesHardwareConfigs {
+		err = requireUnusedHardwareConfigs(findProjectRoot(), e2eHardwareConfigPath, e2eKexecHardwareConfigPath)
+		if err != nil {
+			return err
+		}
+	}
 
 	res, err := phase0Setup()
 	if err != nil {
 		return err
 	}
 
-	vms, err := startTestVMs(res)
-	if err != nil {
-		return err
-	}
-
+	vms := &testVMs{}
 	defer vms.kill()
-	defer cleanupFifos()
-	defer cleanupGeneratedHardwareConfigs()
 
-	err = runDeployPhases(configPath, res)
+	err = startTestVMs(vms, res)
 	if err != nil {
 		return err
 	}
 
-	printFinalf("All tests passed!")
+	if generatesHardwareConfigs {
+		defer cleanupGeneratedHardwareConfigs()
+	}
 
-	_ = writeBadgeSVG(true)
-
-	return nil
+	return runDeployPhases(res)
 }
 
-func runDeployPhases(configPath string, res *testResources) error {
-	if phaseFlag == phaseBootstrap || phaseFlag == phaseAll {
-		err := runBootstrapPhase(configPath, res)
+func runDeployPhases(res *testResources) error {
+	inputs := panixFixtureInputs{
+		Scope:                   testScopeFlag,
+		E2EDir:                  e2eDir(),
+		KeyPath:                 res.keyPath,
+		KexecInstallerPath:      res.kexecInstallerPath,
+		NixInstallerPath:        res.nixInstallerPath,
+		ISOHardwareConfigPath:   e2eHardwareConfigPath,
+		KexecHardwareConfigPath: e2eKexecHardwareConfigPath,
+	}
+
+	phases := []struct {
+		phase deployPhase
+		run   func(panixConfig, string) error
+	}{
+		{phaseBootstrap, runBootstrapPhase},
+		{phaseDeploy, runDeployPhase},
+	}
+
+	for _, step := range phases {
+		if phaseFlag != phaseAll && phaseFlag != step.phase {
+			continue
+		}
+
+		inputs.Phase = step.phase
+
+		err := withPanixConfig(inputs, func(config panixConfig) error {
+			return step.run(config, res.keyPath)
+		})
 		if err != nil {
 			return err
 		}
 	}
 
-	if phaseFlag == phaseDeploy || phaseFlag == phaseAll {
-		err := runDeployPhase(configPath, res)
-		if err != nil {
-			return err
-		}
-	}
-
 	return nil
 }
 
-func runBootstrapPhase(configPath string, res *testResources) error {
+func runBootstrapPhase(config panixConfig, keyPath string) error {
 	printPhasef("Phase: Bootstrap deploy")
 
-	// Hardware configs are written LOCALLY during this phase: drop stale files
-	// so an earlier run cannot satisfy the kexec flake import or verification.
-	_ = os.Remove(e2eHardwareConfigPath)
-	_ = os.Remove(e2eKexecHardwareConfigPath)
-
-	err := runPanixDeployStep("Run panix deploy", configPath,
-		"PANIX_TEST_MODE=bootstrap",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
+	err := runPanixStepWithArgs(panixDeploySubcommand, "Run panix deploy", config, nil)
 	if err != nil {
 		return err
 	}
 
-	return verifyAll(res.keyPath)
+	return verifyAll(keyPath)
 }
 
-// runDeployPhase runs the deploy steps selected by --deploy-type. Local-only
-// fixtures (everything but the nixosConfigurations step) are rendered in
-// panix.yml only when PANIX_TEST_SCOPE includes local (`{{ if and $isLocal ... }}`),
-// so their tags match no installable in remote scope and the deploy would fail
-// the empty fleet filter. One localOnly guard in this dispatch loop skips every
-// such step there, rather than duplicating the check in each step.
-func runDeployPhase(configPath string, res *testResources) error {
-	deploys := []struct {
-		typ deployType
-		// localOnly marks steps whose installables exist only when the test
-		// scope includes local (see the panix.yml template gates).
-		localOnly bool
-		fn        func(string, *testResources) error
-	}{
-		{deployNixos, false, runDeployNixOS},
-		{deployHome, true, runDeployHome},
-		{deployPackages, true, runDeployPackages},
-		{deployMaid, true, runDeployMaid},
-		{deploySystemConfigs, true, runDeploySystemManager},
-		// The nix-install bootstrap scenario is a systemConfigs deploy to the
-		// nix-less VM; same deploy type, separate step so the premise check
-		// and the proof bracket exactly one panix run.
-		{deploySystemConfigs, true, runDeploySystemManagerNixInstall},
+func runDeployPhase(config panixConfig, keyPath string) error {
+	if deployTypeFlag.includes(deployNixos) {
+		err := runDeployNixOS(config, keyPath)
+		if err != nil {
+			return err
+		}
 	}
 
-	for _, deploy := range deploys {
-		if deployTypeFlag != deployAll && deployTypeFlag != deploy.typ {
+	// The remaining fixtures' tags exist only when the scope includes local.
+	if !testScopeFlag.local() {
+		return nil
+	}
+
+	for _, step := range []struct {
+		typ         deployType
+		label, tags string
+		verify      func(string) error
+	}{
+		{deployHome, "home-manager", "homeConfigurations", verifyHomeManager},
+		{deployPackages, "packages", "packages", verifyPackages},
+		{deployMaid, "maid", "maidConfigurations", verifyMaidPackages},
+		// Use the attribute tag: the other systemConfigs output tests nix-install.
+		{deploySystemConfigs, "system-manager", "test-system-manager", verifySystemManagers},
+	} {
+		if !deployTypeFlag.includes(step.typ) {
 			continue
 		}
 
-		if deploy.localOnly && !testScopeFlag.local() {
-			continue
-		}
+		printPhasef("Phase: Deploy " + step.label)
 
-		err := deploy.fn(configPath, res)
+		err := runTaggedDeploy(config, step.label, step.tags)
 		if err != nil {
 			return err
 		}
 
-		// Auto-rollback needs the fresh known-good generation from the
-		// NixOS deploy, so run it immediately after.
-		if deploy.typ == deployNixos && testScopeFlag.local() {
-			err = runDeployAutoRollback(configPath, res)
-			if err != nil {
-				return err
-			}
+		err = step.verify(keyPath)
+		if err != nil {
+			return err
 		}
+	}
+
+	if deployTypeFlag.includes(deploySystemConfigs) {
+		return runDeploySystemManagerNixInstall(config, keyPath)
 	}
 
 	return nil
 }
 
-func runDeployNixOS(configPath string, res *testResources) error {
+// Use attribute tags rather than the type tag: test-vm-failing is deployed
+// only by the auto-rollback test.
+const knownGoodNixOSTags = "test-vm,test-vm-kexec,test-vm-remote"
+
+func runDeployNixOS(config panixConfig, keyPath string) error {
 	printPhasef("Phase: Deploy NixOS")
 
-	err := runPanixDeployStepWithArgs("Run panix deploy (nixos)", configPath,
-		// Explicit attribute tags instead of the broad "nixosConfigurations"
-		// type tag: test-vm-failing is deployed only by the auto-rollback test.
-		[]string{"--tags", "test-vm,test-vm-kexec,test-vm-remote"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
+	err := runTaggedDeploy(config, "nixos", knownGoodNixOSTags)
 	if err != nil {
 		return err
 	}
 
-	err = verifyAll(res.keyPath)
+	err = verifyAll(keyPath)
 	if err != nil {
 		return err
 	}
 
-	return verifySecretsConditionalSkip(configPath, res)
+	err = verifySecretsConditionalSkip(config, keyPath)
+	if err != nil {
+		return err
+	}
+
+	// Auto-rollback needs the fresh known-good generation from this deploy.
+	if testScopeFlag.local() {
+		return runDeployAutoRollback(config, keyPath)
+	}
+
+	return nil
 }
 
 // runDeployAutoRollback deploys the always-failing test-vm-failing config
-// (auto_rollback: true) after the regular NixOS deploy has left a known-good
+// (auto_rollback = true) after the regular NixOS deploy has left a known-good
 // generation, expecting activation to fail and the previous closure restored.
-func runDeployAutoRollback(configPath string, res *testResources) error {
+func runDeployAutoRollback(config panixConfig, keyPath string) error {
 	printPhasef("Phase: Deploy NixOS with auto-rollback")
-
-	keyPath := res.keyPath
 
 	closureBefore, err := readSystemProfileClosure(keyPath)
 	if err != nil {
@@ -366,27 +407,26 @@ func runDeployAutoRollback(configPath string, res *testResources) error {
 
 	fmt.Printf("  before: closure=%s generation=%d\n", closureBefore, genBefore)
 
-	err = runPanixDeployWithArgs(configPath,
-		[]string{"--tags", "test-vm-failing"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
+	outputPath := filepath.Join(logDirPath, "panix-auto-rollback-output.log")
+
+	err = runPanixDeployToLog(config, []string{"--tags", "test-vm-failing"}, outputPath)
 	if err == nil {
-		return errors.New("expected auto-rollback deploy to fail")
+		return errors.Errorf("expected auto-rollback deploy to fail; see %s", outputPath)
 	}
 
-	fmt.Printf("  forced-failure deploy failed as expected: %v\n", err)
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() <= 0 {
+		return errors.Wrapf(err, "unexpected auto-rollback command failure; see %s", outputPath)
+	}
 
 	closureAfter, err := readSystemProfileClosure(keyPath)
 	if err != nil {
-		return errors.Wrap(err, "read system closure after rollback")
+		return errors.Wrapf(err, "read system closure after rollback; see %s", outputPath)
 	}
 
 	genAfter, err := readSystemProfileGeneration(keyPath)
 	if err != nil {
-		return errors.Wrap(err, "read system generation after rollback")
+		return errors.Wrapf(err, "read system generation after rollback; see %s", outputPath)
 	}
 
 	fmt.Printf("  after: closure=%s generation=%d\n", closureAfter, genAfter)
@@ -395,150 +435,61 @@ func runDeployAutoRollback(configPath string, res *testResources) error {
 	// (activation ran and mutated the profile before failing, rather than
 	// failing at build).
 	if closureAfter != closureBefore {
-		return errors.Errorf("expected rollback to restore closure %s, got %s", closureBefore, closureAfter)
+		return errors.Errorf("expected rollback to restore closure %s, got %s; see %s", closureBefore, closureAfter, outputPath)
 	}
 
 	if genAfter <= genBefore {
-		return errors.Errorf("expected generation to advance (activation ran), before=%d after=%d", genBefore, genAfter)
+		return errors.Errorf("expected generation to advance (activation ran), before=%d after=%d; see %s", genBefore, genAfter, outputPath)
+	}
+
+	fmt.Printf("  ✓ Rollback verified after intentional activation failure (details: %s)\n", outputPath)
+
+	return nil
+}
+
+func runTaggedDeploy(config panixConfig, label, tags string) error {
+	return runPanixStepWithArgs(panixDeploySubcommand, "Run panix deploy ("+label+")", config, []string{"--tags", tags})
+}
+
+// runDeploySystemManagerNixInstall brackets this separate deploy with the
+// Nix-less premise and proof of installation, activation and live-root secrets.
+// The air-gapped guest receives the prebuilt installer over SSH, with the
+// installer's diagnostics check-in disabled.
+func runDeploySystemManagerNixInstall(config panixConfig, keyPath string) error {
+	printPhasef("Phase: Deploy system-manager (nix-install bootstrap)")
+
+	err := verifyNixAbsent(debianNonixVM.spec().port, keyPath)
+	if err != nil {
+		return err
+	}
+
+	err = runTaggedDeploy(config, "system-manager nix-install bootstrap", "test-system-manager-nixinstall")
+	if err != nil {
+		return err
+	}
+
+	return verifySystemManagerNixInstall(keyPath)
+}
+
+func runChecks() error {
+	for _, check := range []func() error{checkKVM, checkDeps, initDirs} {
+		err := check()
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
 }
 
-func runDeployHome(configPath string, res *testResources) error {
-	printPhasef("Phase: Deploy home-manager")
-
-	err := runPanixDeployStepWithArgs("Run panix deploy (home-manager)", configPath,
-		[]string{"--tags", "homeConfigurations"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
-	if err != nil {
-		return err
-	}
-
-	return verifyHomeManager(res.keyPath)
-}
-
-func runDeployPackages(configPath string, res *testResources) error {
-	printPhasef("Phase: Deploy packages")
-
-	err := runPanixDeployStepWithArgs("Run panix deploy (packages)", configPath,
-		[]string{"--tags", "packages"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
-	if err != nil {
-		return err
-	}
-
-	return verifyPackages(res.keyPath)
-}
-
-func runDeployMaid(configPath string, res *testResources) error {
-	printPhasef("Phase: Deploy maid")
-
-	err := runPanixDeployStepWithArgs("Run panix deploy (maid)", configPath,
-		[]string{"--tags", "maidConfigurations"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
-	if err != nil {
-		return err
-	}
-
-	return verifyMaidPackages(res.keyPath)
-}
-
-func runDeploySystemManager(configPath string, res *testResources) error {
-	printPhasef("Phase: Deploy system-manager")
-
-	err := runPanixDeployStepWithArgs("Run panix deploy (system-manager)", configPath,
-		// Explicit attribute tag instead of the broad "systemConfigs" type
-		// tag: test-system-manager-nixinstall is deployed only by the
-		// nix-install bootstrap test.
-		[]string{"--tags", "test-system-manager"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
-	if err != nil {
-		return err
-	}
-
-	return verifySystemManagers(res.keyPath)
-}
-
-// runDeploySystemManagerNixInstall deploys the system-manager fixture to the
-// nix-less Debian VM: the target has no Nix preinstalled, so the deploy must
-// install it through the bootstrap nix-install step before
-// build/transfer/activate can run. The installer is a pre-built binary
-// transferred as a local path (air-gapped, nothing is downloaded at deploy
-// time), with args disabling the installer's diagnostics check-in (its only
-// network call). Premise (nix absent)
-// and proof (nix runs, system-manager active, closure in the store, OS secret
-// on the live root without a bootstrapping-root redirect) bracket the deploy
-// so the scenario cannot pass without the bootstrap step.
-func runDeploySystemManagerNixInstall(configPath string, res *testResources) error {
-	printPhasef("Phase: Deploy system-manager (nix-install bootstrap)")
-
-	err := verifyNixAbsent(debianNonixVMPort, res.keyPath)
-	if err != nil {
-		return err
-	}
-
-	err = runPanixDeployStepWithArgs("Run panix deploy (system-manager nix-install bootstrap)", configPath,
-		[]string{"--tags", "test-system-manager-nixinstall"},
-		"PANIX_TEST_MODE=deploy",
-		"PANIX_TEST_SCOPE="+string(testScopeFlag),
-		"PANIX_KEXEC_PATH="+res.kexecInstallerPath,
-		"PANIX_NIX_INSTALLER_PATH="+res.nixInstallerPath,
-	)
-	if err != nil {
-		return err
-	}
-
-	return verifySystemManagerNixInstall(res.keyPath)
-}
-
-func runChecks() error {
-	err := checkKVM()
-	if err != nil {
-		return err
-	}
-
-	err = checkDeps()
-	if err != nil {
-		return err
-	}
-
-	return initDirs()
-}
-
 type testResources struct {
-	keyPath             string
-	installerISOPath    string
-	kexecInstallerPath  string
-	nixInstallerPath    string
-	cloudInitSeed       string
-	cloudInitSeedRemote string
-	cloudInitSeedNix    string
-	cloudInitSeedNonix  string
-	debianImagePath     string
-	debianNixImagePath  string
-	debianOverlay       string
-	debianOverlayRemote string
-	debianOverlayNix    string
-	debianOverlayNonix  string
-	blankDisk           string
-	blankDiskRemote     string
+	keyPath            string
+	installerISOPath   string
+	kexecInstallerPath string
+	nixInstallerPath   string
+	debianImagePath    string
+	debianNixImagePath string
+	guestMedia         [guestCount]guestMedia
 }
 
 func phase0Setup() (*testResources, error) {
@@ -546,33 +497,18 @@ func phase0Setup() (*testResources, error) {
 
 	res := &testResources{}
 
-	parGroup := newParallelGroup()
-	parGroup.Go("Resolve SSH keys", func() error {
-		var keyErr error
-
-		res.keyPath, keyErr = ensureSSHKeys()
-
-		return keyErr
-	})
-
-	err := parGroup.Wait()
+	err := simpleStep("Resolve SSH keys", storePath(&res.keyPath, ensureSSHKeys))
 	if err != nil {
 		return nil, err
 	}
 
-	res.debianImagePath, err = bakeStep("Bake Debian image (rsync pre-install)")
+	err = simpleStep("Bake Debian image (rsync pre-install)", storePath(&res.debianImagePath, bakeDebianImage))
 	if err != nil {
 		return nil, err
 	}
 
 	if testScopeFlag.local() {
-		err = simpleStep("Bake Debian image (nix pre-install)", func() error {
-			var bakeErr error
-
-			res.debianNixImagePath, bakeErr = bakeDebianNixImage()
-
-			return bakeErr
-		})
+		err = simpleStep("Bake Debian image (nix pre-install)", storePath(&res.debianNixImagePath, bakeDebianNixImage))
 		if err != nil {
 			return nil, err
 		}
@@ -609,28 +545,30 @@ func generateSecretFixtures() error {
 	agePlainPath := filepath.Join(cacheDirPath, "secret-plain.txt")
 	sopsPlainPath := filepath.Join(cacheDirPath, "secret-plain.yaml")
 
-	err := os.WriteFile(agePlainPath, []byte(e2eAgePlainContent), filePerm)
-	if err != nil {
-		return errors.Wrap(err, "write age plaintext fixture")
+	for _, file := range []struct{ path, content string }{
+		{agePlainPath, e2eAgePlainContent},
+		{sopsPlainPath, e2eSopsPlainContent},
+	} {
+		err := os.WriteFile(file.path, []byte(file.content), filePerm)
+		if err != nil {
+			return errors.Wrapf(err, "write plaintext fixture %s", file.path)
+		}
 	}
 
-	err = os.WriteFile(sopsPlainPath, []byte(e2eSopsPlainContent), filePerm)
-	if err != nil {
-		return errors.Wrap(err, "write sops plaintext fixture")
-	}
-
-	// Regenerate the identity every run so the fixtures are deterministic.
+	// Regenerate the identity each run; the fixture plaintext stays fixed.
 	_ = os.Remove(ageKeyPath)
 
-	err = runFixtureCommand("age-keygen", "age-keygen", "-o", ageKeyPath)
+	err := runFixtureCommand("age-keygen", "age-keygen", "-o", ageKeyPath)
 	if err != nil {
 		return err
 	}
 
-	recipient, err := fixtureCommandOutput("age-keygen -y", "age-keygen", "-y", ageKeyPath)
+	keyOutput, err := exec.CommandContext(context.Background(), "age-keygen", "-y", ageKeyPath).Output() //nolint:gosec // test-controlled args
 	if err != nil {
-		return err
+		return errors.Wrap(err, "age-keygen -y")
 	}
+
+	recipient := strings.TrimSpace(string(keyOutput))
 
 	err = runFixtureCommand("age encrypt", "age", "-e", "-r", recipient, "-o", ageSecretPath, agePlainPath)
 	if err != nil {
@@ -643,12 +581,7 @@ func generateSecretFixtures() error {
 		return errors.Wrap(err, "sops encrypt")
 	}
 
-	err = os.WriteFile(sopsSecretPath, encrypted, filePerm)
-	if err != nil {
-		return errors.Wrap(err, "write sops fixture")
-	}
-
-	return nil
+	return errors.Wrap(os.WriteFile(sopsSecretPath, encrypted, filePerm), "write sops fixture")
 }
 
 // runFixtureCommand runs a fixture tool, folding combined output into the
@@ -663,413 +596,57 @@ func runFixtureCommand(name string, args ...string) error {
 	return nil
 }
 
-// fixtureCommandOutput runs a fixture tool and returns its trimmed stdout.
-func fixtureCommandOutput(name string, args ...string) (string, error) {
-	//nolint:gosec // test-controlled fixture tooling
-	output, err := exec.CommandContext(context.Background(), args[0], args[1:]...).Output()
-	if err != nil {
-		return "", errors.Wrap(err, name)
+// storePath adapts a path-producing task for the sequential and parallel steps.
+func storePath(target *string, task func() (string, error)) func() error {
+	return func() error {
+		path, err := task()
+		*target = path
+
+		return err
 	}
-
-	return strings.TrimSpace(string(output)), nil
 }
 
-// buildNixInstaller builds the pinned nix-installer binary from testflakes,
-// mirroring buildKexecInstaller (same nixBuild flags and error style). The
-// flake output IS the executable file, so the store path is the installer
-// path (unlike the kexec tarball, which lives inside its output directory).
-func buildNixInstaller() (string, error) {
-	return nixBuild("nix-installer")
-}
-
-// buildArtifactStep schedules one artifact build on the parallel group and
-// stores the produced path through target (shared by the kexec installer,
-// nix-installer and installer ISO builds).
-func buildArtifactStep(parGroup *parallelGroup, name string, target *string, build func() (string, error)) {
-	parGroup.Go(name, func() error {
-		var buildErr error
-
-		*target, buildErr = build()
-
-		return buildErr
-	})
+func scheduleClosureBuild(group *parallelGroup, label, name, attr string) {
+	group.Go(label, func() error { return preBuildClosure(name, attr) })
 }
 
 func buildNixArtifacts(res *testResources) error {
 	parGroup := newParallelGroup()
 
-	buildArtifactStep(parGroup, "Build kexec installer", &res.kexecInstallerPath, buildKexecInstaller)
-	buildArtifactStep(parGroup, "Build NixOS installer ISO", &res.installerISOPath, buildInstallerISO)
-	parGroup.Go("Pre-build test-vm closure", func() error {
-		return preBuildClosure("test-vm", "nixosConfigurations.test-vm.config.system.build.toplevel")
-	})
-	// test-vm-kexec is intentionally NOT pre-built: it imports the hardware
-	// config generated during Bootstrap, which does not exist yet.
+	parGroup.Go("Build kexec installer", storePath(&res.kexecInstallerPath, buildKexecInstaller))
+	parGroup.Go("Build NixOS installer ISO", storePath(&res.installerISOPath, buildInstallerISO))
+	scheduleClosureBuild(parGroup, "Pre-build test-vm closure", "test-vm",
+		"nixosConfigurations.test-vm.config.system.build.toplevel")
+	// The local kexec fixture prebuilds after Bootstrap generates the hardware
+	// config it imports. That file does not exist yet.
 
 	if testScopeFlag.local() {
-		// The nix-installer binary feeds only the nix-install bootstrap step
-		// (localOnly), so build it with the local-only artifacts.
-		buildArtifactStep(parGroup, "Build nix-installer", &res.nixInstallerPath, buildNixInstaller)
-		parGroup.Go("Pre-build test-vm-failing closure", func() error {
-			return preBuildClosure("test-vm-failing", "nixosConfigurations.test-vm-failing.config.system.build.toplevel")
-		})
-		parGroup.Go("Pre-build home-manager closure", func() error {
-			return preBuildClosure("home-manager", "homeConfigurations.test-home.activationPackage")
-		})
-		parGroup.Go("Pre-build home-manager (alice) closure", func() error {
-			return preBuildClosure("home-manager-alice", "homeConfigurations.test-home-alice.activationPackage")
-		})
-		parGroup.Go("Pre-build test-package closure", func() error {
-			return preBuildClosure("test-package", "test-package")
-		})
-		parGroup.Go("Pre-build maid closure", func() error {
-			return preBuildClosure("maid", "maidConfigurations.test-maid")
-		})
-		parGroup.Go("Pre-build system-manager closure", func() error {
-			return preBuildClosure("system-manager", "systemConfigs.test-system-manager")
-		})
-		parGroup.Go("Pre-build system-manager nix-install closure", func() error {
-			return preBuildClosure("system-manager nixinstall", "systemConfigs.test-system-manager-nixinstall")
-		})
+		// The nix-install scenario is local-only; this output is the binary itself.
+		parGroup.Go("Build nix-installer", storePath(&res.nixInstallerPath, func() (string, error) {
+			return nixBuild("nix-installer")
+		}))
+		scheduleClosureBuild(parGroup, "Pre-build test-vm-failing closure", "test-vm-failing",
+			"nixosConfigurations.test-vm-failing.config.system.build.toplevel")
+		scheduleClosureBuild(parGroup, "Pre-build home-manager closure", "home-manager",
+			"homeConfigurations.test-home.activationPackage")
+		scheduleClosureBuild(parGroup, "Pre-build home-manager (alice) closure", "home-manager-alice",
+			"homeConfigurations.test-home-alice.activationPackage")
+		scheduleClosureBuild(parGroup, "Pre-build test-package closure", "test-package", "test-package")
+		scheduleClosureBuild(parGroup, "Pre-build maid closure", "maid", "maidConfigurations.test-maid")
+		scheduleClosureBuild(parGroup, "Pre-build system-manager closure", "system-manager",
+			"systemConfigs.test-system-manager")
+		scheduleClosureBuild(parGroup, "Pre-build system-manager nix-install closure", "system-manager nixinstall",
+			"systemConfigs.test-system-manager-nixinstall")
 	}
 
 	if testScopeFlag.remote() {
-		parGroup.Go("Pre-build test-vm-remote closure", func() error {
-			return preBuildClosure("test-vm-remote", "nixosConfigurations.test-vm-remote.config.system.build.toplevel")
-		})
-		parGroup.Go("Pre-build test-vm-remote disko script", func() error {
-			return preBuildClosure("test-vm-remote disko", "nixosConfigurations.test-vm-remote.config.system.build.diskoScript")
-		})
+		scheduleClosureBuild(parGroup, "Pre-build test-vm-remote closure", "test-vm-remote",
+			"nixosConfigurations.test-vm-remote.config.system.build.toplevel")
+		scheduleClosureBuild(parGroup, "Pre-build test-vm-remote disko script", "test-vm-remote disko",
+			"nixosConfigurations.test-vm-remote.config.system.build.diskoScript")
 	}
 
 	return parGroup.Wait()
-}
-
-func createDisks(res *testResources) error {
-	parGroup := newParallelGroup()
-
-	if testScopeFlag.local() {
-		createLocalDisks(parGroup, res)
-	}
-
-	if testScopeFlag.remote() {
-		createRemoteDisks(parGroup, res)
-	}
-
-	return parGroup.Wait()
-}
-
-func createLocalDisks(parGroup *parallelGroup, res *testResources) {
-	parGroup.Go("Create cloud-init seed", func() error {
-		var seedErr error
-
-		res.cloudInitSeed, seedErr = nixBuild("seed-iso")
-
-		return seedErr
-	})
-	parGroup.Go("Create Debian overlay disk", func() error {
-		var diskErr error
-
-		res.debianOverlay, diskErr = createDisk(overlayName, "-b", res.debianImagePath, "-F", "qcow2")
-
-		return diskErr
-	})
-	parGroup.Go("Create blank disk", func() error {
-		var diskErr error
-
-		res.blankDisk, diskErr = createDisk(blankDiskName, blankDiskSize)
-
-		return diskErr
-	})
-	parGroup.Go("Create Debian-nix cloud-init seed", func() error {
-		var seedErr error
-
-		// Simple SSH-only seed: nix is already baked into the image.
-		res.cloudInitSeedNix, seedErr = nixBuild("seed-nix-iso")
-
-		return seedErr
-	})
-	parGroup.Go("Create Debian-nix overlay disk", func() error {
-		var diskErr error
-
-		res.debianOverlayNix, diskErr = createDisk(overlayNixName, "-b", res.debianNixImagePath, "-F", "qcow2")
-
-		return diskErr
-	})
-	parGroup.Go("Create Debian nonix cloud-init seed", func() error {
-		var seedErr error
-
-		// Simple SSH-only seed: the image is the plain Debian bake (curl and
-		// rsync, no Nix), so the systemConfigs deploy must install Nix itself.
-		res.cloudInitSeedNonix, seedErr = nixBuild("seed-nonix-iso")
-
-		return seedErr
-	})
-	parGroup.Go("Create Debian nonix overlay disk", func() error {
-		var diskErr error
-
-		// Reuses the plain Debian bake (same base as the kexec VMs): it has
-		// no Nix preinstalled, which is the premise of the nix-install
-		// bootstrap scenario.
-		res.debianOverlayNonix, diskErr = createDisk(overlayNonixName, "-b", res.debianImagePath, "-F", "qcow2")
-
-		return diskErr
-	})
-}
-
-func createRemoteDisks(parGroup *parallelGroup, res *testResources) {
-	parGroup.Go("Create cloud-init seed (remote)", func() error {
-		var seedErr error
-
-		res.cloudInitSeedRemote, seedErr = nixBuild("seed-remote-iso")
-
-		return seedErr
-	})
-	parGroup.Go("Create Debian overlay disk (remote)", func() error {
-		var diskErr error
-
-		res.debianOverlayRemote, diskErr = createDisk(overlayRemoteName, "-b", res.debianImagePath, "-F", "qcow2")
-
-		return diskErr
-	})
-	parGroup.Go("Create blank disk (remote)", func() error {
-		var diskErr error
-
-		res.blankDiskRemote, diskErr = createDisk(blankDiskRemoteName, blankDiskSize)
-
-		return diskErr
-	})
-}
-
-type testVMs struct {
-	isoVM         *qemuVM
-	kexecVM       *qemuVM
-	remoteISOVM   *qemuVM
-	remoteKexecVM *qemuVM
-	debianNixVM   *qemuVM
-	debianNonixVM *qemuVM
-}
-
-func startTestVMs(res *testResources) (*testVMs, error) {
-	vms := &testVMs{}
-
-	var err error
-
-	if testScopeFlag.local() {
-		err = startLocalVMs(vms, res)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if testScopeFlag.remote() {
-		err = startRemoteVMs(vms, res)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	err = waitForAllSSH(res.keyPath)
-	if err != nil {
-		return nil, err
-	}
-
-	return vms, nil
-}
-
-func startLocalVMs(vms *testVMs, res *testResources) error {
-	var err error
-
-	vms.isoVM, err = startVMStep("Start NixOS ISO VM (port %d)", nixosISOPort, "iso-vm", netOpen,
-		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio,cache=unsafe", res.blankDisk),
-		"-cdrom", res.installerISOPath,
-	)
-	if err != nil {
-		return err
-	}
-
-	vms.kexecVM, err = startVMStep("Start kexec VM (port %d)", kexecVMPort, "kexec-vm", netOpen,
-		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio,cache=unsafe", res.debianOverlay),
-		"-cdrom", res.cloudInitSeed,
-	)
-	if err != nil {
-		vms.kill()
-
-		return err
-	}
-
-	vms.debianNixVM, err = startVMStep("Start Debian-nix VM (port %d)", debianNixVMPort, "debian-nix-vm", netOpen,
-		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio,cache=unsafe", res.debianOverlayNix),
-		"-cdrom", res.cloudInitSeedNix,
-	)
-	if err != nil {
-		vms.kill()
-
-		return err
-	}
-
-	// netAirGapped enforces the scenario's air-gap at the QEMU level: the
-	// nix-less VM gets its installer and closure transferred over SSH
-	// (hostfwd keeps working), all other guest traffic is blocked.
-	vms.debianNonixVM, err = startVMStep("Start Debian nonix VM (port %d)", debianNonixVMPort, "debian-nonix-vm", netAirGapped,
-		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio,cache=unsafe", res.debianOverlayNonix),
-		"-cdrom", res.cloudInitSeedNonix,
-	)
-	if err != nil {
-		vms.kill()
-
-		return err
-	}
-
-	return nil
-}
-
-func startRemoteVMs(vms *testVMs, res *testResources) error {
-	var err error
-
-	vms.remoteISOVM, err = startVMStep("Start remote NixOS ISO VM (port %d)", remoteISOPort, "iso-vm-remote", netOpen,
-		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio,cache=unsafe", res.blankDiskRemote),
-		"-cdrom", res.installerISOPath,
-	)
-	if err != nil {
-		vms.kill()
-
-		return err
-	}
-
-	vms.remoteKexecVM, err = startVMStep("Start remote kexec VM (port %d)", remoteKexecPort, "kexec-vm-remote", netOpen,
-		"-drive", fmt.Sprintf("file=%s,format=qcow2,if=virtio,cache=unsafe", res.debianOverlayRemote),
-		"-cdrom", res.cloudInitSeedRemote,
-	)
-	if err != nil {
-		vms.kill()
-
-		return err
-	}
-
-	return nil
-}
-
-func (vms *testVMs) kill() {
-	if vms.isoVM != nil {
-		vms.isoVM.kill()
-	}
-
-	if vms.kexecVM != nil {
-		vms.kexecVM.kill()
-	}
-
-	if vms.remoteISOVM != nil {
-		vms.remoteISOVM.kill()
-	}
-
-	if vms.remoteKexecVM != nil {
-		vms.remoteKexecVM.kill()
-	}
-
-	if vms.debianNixVM != nil {
-		vms.debianNixVM.kill()
-	}
-
-	if vms.debianNonixVM != nil {
-		vms.debianNonixVM.kill()
-	}
-}
-
-func waitForAllSSH(keyPath string) error {
-	parGroup := newParallelGroup()
-
-	if testScopeFlag.local() {
-		parGroup.Go("Wait for SSH on NixOS ISO VM", func() error {
-			return waitForSSH(nixosISOPort, keyPath)
-		})
-		parGroup.Go("Wait for SSH on kexec VM", func() error {
-			return waitForSSH(kexecVMPort, keyPath)
-		})
-		parGroup.Go("Wait for SSH on Debian-nix VM", func() error {
-			return waitForSSH(debianNixVMPort, keyPath)
-		})
-		parGroup.Go("Wait for SSH on Debian nonix VM", func() error {
-			return waitForSSH(debianNonixVMPort, keyPath)
-		})
-	}
-
-	if testScopeFlag.remote() {
-		parGroup.Go("Wait for SSH on remote NixOS ISO VM", func() error {
-			return waitForSSH(remoteISOPort, keyPath)
-		})
-		parGroup.Go("Wait for SSH on remote kexec VM", func() error {
-			return waitForSSH(remoteKexecPort, keyPath)
-		})
-	}
-
-	return parGroup.Wait()
-}
-
-func verifyAll(keyPath string) error {
-	parGroup := newParallelGroup()
-
-	if testScopeFlag.local() {
-		parGroup.Go("Verify NixOS on ISO VM", func() error {
-			return verifyNixOSInstallation(nixosISOPort, keyPath)
-		})
-		parGroup.Go("Verify NixOS on kexec VM", func() error {
-			return verifyNixOSInstallation(kexecVMPort, keyPath)
-		})
-		// The kexec bootstrap path carries a shell-string hook and its own
-		// hardware_config; test-vm-kexec imports the generated file, so
-		// generation must run right after kexec or the disko build fails.
-		parGroup.Go("Verify bootstrap hook and hardware config on kexec VM", func() error {
-			return verifyKexecBootstrapArtifacts(kexecVMPort, nixosISOPort, keyPath)
-		})
-		parGroup.Go("Verify secrets on NixOS ISO VM", func() error {
-			return verifySecrets(nixosISOPort, keyPath)
-		})
-	}
-
-	if testScopeFlag.remote() {
-		parGroup.Go("Verify NixOS on remote ISO VM", func() error {
-			return verifyNixOSInstallation(remoteISOPort, keyPath)
-		})
-		parGroup.Go("Verify NixOS on remote kexec VM", func() error {
-			return verifyNixOSInstallation(remoteKexecPort, keyPath)
-		})
-		parGroup.Go("Verify secrets on remote ISO VM", func() error {
-			return verifySecrets(remoteISOPort, keyPath)
-		})
-	}
-
-	return parGroup.Wait()
-}
-
-func startVMStep(format string, port int, logName string, restrictNet netRestrict, extraArgs ...string) (*qemuVM, error) {
-	step := startStep(format, port)
-
-	guest, err := startQEMU(logName, port, restrictNet, extraArgs...)
-	if err != nil {
-		step.Fail(err)
-
-		return nil, err
-	}
-
-	step.Done()
-
-	return guest, nil
-}
-
-func bakeStep(name string) (string, error) {
-	step := startStep("%s", name)
-
-	result, err := bakeDebianImage()
-	if err != nil {
-		step.Fail(err)
-
-		return "", err
-	}
-
-	step.Done()
-
-	return result, nil
 }
 
 func simpleStep(name string, fn func() error) error {
@@ -1087,47 +664,18 @@ func simpleStep(name string, fn func() error) error {
 	return nil
 }
 
-func runPanixDeployStep(name, configPath string, envVars ...string) error {
-	return runPanixDeployStepWithArgs(name, configPath, nil, envVars...)
-}
-
-func runPanixDeployStepWithArgs(name, configPath string, extraArgs []string, envVars ...string) error {
-	return runPanixStepWithArgs(panixDeploySubcommand, name, configPath, extraArgs, envVars...)
-}
-
-// runPanixSecretsStepWithArgs runs the Inspect+Secrets-only subcommand in the
-// same step/elapsed style as the deploy steps.
-func runPanixSecretsStepWithArgs(name, configPath string, extraArgs []string, envVars ...string) error {
-	return runPanixStepWithArgs(panixSecretsSubcommand, name, configPath, extraArgs, envVars...)
-}
-
-func runPanixStepWithArgs(subcommand, name, configPath string, extraArgs []string, envVars ...string) error {
+func runPanixStepWithArgs(subcommand, name string, config panixConfig, extraArgs []string) error {
 	start := time.Now()
 
+	stopSequentialMgr()
 	fmt.Printf("  → %s\n", name)
 
-	var err error
-	if subcommand == panixSecretsSubcommand {
-		err = runPanixSecretsWithArgs(configPath, extraArgs, envVars...)
-	} else {
-		err = runPanixDeployWithArgs(configPath, extraArgs, envVars...)
-	}
-
-	elapsed := formatElapsed(time.Since(start))
+	err := runPanixCommandWithArgs(subcommand, config, extraArgs)
+	printStepResult(name, start, err)
 
 	if err != nil {
-		mode := envValue(envVars, "PANIX_TEST_MODE")
-		if mode == "" {
-			mode = "default"
-		}
-
-		fmt.Printf("  ✗ %s  FAILED (%s): %s\n", name, elapsed, err)
-		fmt.Printf("    see logs in: %s/panix-%s.*.log\n", logDirPath, mode)
-
-		return err
+		fmt.Printf("    see logs in: %s/panix-%s.*.log\n", logDirPath, config.phase)
 	}
 
-	fmt.Printf("  ✓ %s  %s\n", name, elapsed)
-
-	return nil
+	return err
 }

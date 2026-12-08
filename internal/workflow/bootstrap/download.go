@@ -4,13 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/workflow/phaseops"
+	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/urlx"
 	"github.com/pkg/errors"
 )
@@ -33,7 +33,7 @@ const (
 // restrictions come last so an operator-supplied flag cannot re-enable plain
 // http or a redirect downgrade from https.
 func downloadArgv(command, curlFlags []string, sourceURL, remotePath string) []string {
-	return slices.Concat(
+	return argv.Argv(
 		command,
 		withoutResumeFlags(curlFlags),
 		[]string{"--proto", "=https", "--proto-redir", "=https", sourceURL, "-o", remotePath},
@@ -73,6 +73,37 @@ func downloadOrTransfer(
 	return errors.Wrap(err, name+" transfer failed")
 }
 
+// stageArtifact cleans up only a directory it successfully created. Once the
+// artifact is ready, the caller owns cleanup: kexec replaces the staging
+// filesystem, while the Nix installer leaves it in place.
+func stageArtifact(
+	exc *executioner.Executioner,
+	mach *machine.Machine,
+	source, dirPrefix, filename, name string,
+	curlCommand, curlFlags []string,
+) (string, error) {
+	dir, err := newStagingDirPath(dirPrefix)
+	if err != nil {
+		return "", err
+	}
+
+	err = createPrivateStagingDir(exc, mach, dir)
+	if err != nil {
+		return "", err
+	}
+
+	artifactPath := path.Join(dir, filename)
+
+	err = downloadOrTransfer(exc, mach, source, artifactPath, name, curlCommand, curlFlags)
+	if err != nil {
+		_ = removeStagingDir(exc, mach, dir)
+
+		return "", err
+	}
+
+	return artifactPath, nil
+}
+
 // newStagingDirPath returns a unique per-run staging directory under /tmp,
 // named after the kind of artifact it stages. The random suffix prevents a
 // predictable-path race and stale reuse.
@@ -95,16 +126,13 @@ func createPrivateStagingDir(exc *executioner.Executioner, machineI *machine.Mac
 		"create staging directory",
 		"creating staging directory",
 		"failed to create staging directory",
-		slices.Concat(
+		argv.Argv(
 			machineI.MaybeSudo(),
 			[]string{"install", "-d", "-m", stagingDirMode, "-o", sshUser, stagingDir},
 		),
 	)
-	if err != nil {
-		return errors.Wrap(err, "failed to create staging directory")
-	}
 
-	return nil
+	return errors.Wrap(err, "failed to create staging directory")
 }
 
 // removeStagingDir removes a per-run staging directory. Callers treat it as
@@ -114,13 +142,10 @@ func removeStagingDir(exc *executioner.Executioner, machineI *machine.Machine, s
 		"remove staging directory",
 		"removing staging directory",
 		"failed to remove staging directory",
-		slices.Concat(machineI.MaybeSudo(), []string{"rm", "-rf", "--", stagingDir}),
+		argv.Argv(machineI.MaybeSudo(), []string{"rm", "-rf", "--", stagingDir}),
 	)
-	if err != nil {
-		return errors.Wrap(err, "failed to remove staging directory")
-	}
 
-	return nil
+	return errors.Wrap(err, "failed to remove staging directory")
 }
 
 // withoutResumeFlags removes curl resume flags (-C, -C-, --continue-at) and

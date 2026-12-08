@@ -1,12 +1,29 @@
 package theme
 
-import "reflect"
+import (
+	"iter"
+	"reflect"
+)
 
-// isDerived reports whether field is a derived render value: all derived fields
-// are tagged yaml:"-" and are recomputed by derive instead of copied, merged or
-// validated.
 func isDerived(field reflect.StructField) bool {
-	return field.Tag.Get("yaml") == "-"
+	return field.Tag.Get("json") == "-"
+}
+
+// rawFields walks serializable fields in declaration order. Derived render
+// values are tagged json:"-" and are neither copied nor validated.
+func rawFields(typ reflect.Type) iter.Seq2[int, reflect.StructField] {
+	return func(yield func(int, reflect.StructField) bool) {
+		for index := range typ.NumField() {
+			field := typ.Field(index)
+			if !field.IsExported() || isDerived(field) {
+				continue
+			}
+
+			if !yield(index, field) {
+				return
+			}
+		}
+	}
 }
 
 // clone returns a deep copy of the theme: serializable fields (pointers, slices,
@@ -23,13 +40,8 @@ func cloneValue(value reflect.Value) reflect.Value {
 	switch value.Kind() {
 	case reflect.Struct:
 		cloned := reflect.New(value.Type()).Elem()
-		typ := value.Type()
 
-		for index := range value.NumField() {
-			if isDerived(typ.Field(index)) {
-				continue // derive recomputes derived render values
-			}
-
+		for index := range rawFields(value.Type()) {
 			cloned.Field(index).Set(cloneValue(value.Field(index)))
 		}
 

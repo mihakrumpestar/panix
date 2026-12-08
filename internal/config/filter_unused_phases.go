@@ -24,34 +24,19 @@ func (c *Config) FilterOutUnusedPhases() {
 func hasRequiredPhases(f *fleet.Fleet) optionalPhases {
 	var has optionalPhases
 
-	for _, fleetLeaf := range f.AllMachines() {
+	for fleetLeaf := range f.AllMachines() {
 		mach := fleetLeaf.Machine
-		if len(mach.Secrets) > 0 {
-			has.Secrets = true
-		}
+		has.Secrets = has.Secrets || len(mach.Secrets) > 0
 
-		// A machine keeps the bootstrap phase only when its preset
-		// bootstraps something. post_bootstrap_hooks run as part of a
-		// bootstrap (after the Nix installer, or after disko on the NixOS
-		// path) and never create one, so a machine that will not bootstrap
-		// does not keep the phase.
-		if fleetLeaf.Installable.Preset.IsBootstrappable() {
-			if mach.Bootstrap.SSH.IsInitialized() || mach.Bootstrap.ForceBootstrap {
-				has.Bootstrap = true
-			}
+		preset := &fleetLeaf.Installable.Preset
+		bootstrap := &mach.Bootstrap
+		// Destructive NixOS bootstrap needs explicit intent; installing Nix is
+		// additive and can start automatically unless disabled. Hook commands
+		// run within a bootstrap and never trigger one.
+		has.Bootstrap = has.Bootstrap || (preset.IsBootstrappable() &&
+			(bootstrap.SSH.IsInitialized() || bootstrap.ForceBootstrap ||
+				(preset.BootstrapsNix() && !bootstrap.DisableNixInstall)))
 
-			// The nix-install bootstrap mode installs Nix on targets that lack it,
-			// over the regular SSH connection, without any bootstrap config. That
-			// asymmetry with the NixOS bootstrap gate above is deliberate: kexec
-			// and disko are destructive and demand explicit intent (bootstrap ssh
-			// or force_bootstrap), while an automatic Nix install is additive and
-			// idempotent. Opt out with bootstrap.disable_nix_install.
-			if fleetLeaf.Installable.Preset.BootstrapsNix() && !mach.Bootstrap.DisableNixInstall {
-				has.Bootstrap = true
-			}
-		}
-
-		// Early return since we already have all possible optional phases
 		if has.Secrets && has.Bootstrap {
 			break
 		}

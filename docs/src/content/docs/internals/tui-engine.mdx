@@ -5,6 +5,10 @@ sidebar:
   order: 1
 ---
 
+:::note
+This is no longer up to date and will be removed in the future.
+:::
+
 Panix uses a custom-built terminal rendering engine, `zeroterm` (the `pkg/tui` and `pkg/buffer` packages), instead of existing TUI frameworks. The engine is designed for speed and near zero-allocation rendering.
 
 The four-phase journey that produced it: [Performance Optimization](/internals/optimization-roadmap/).
@@ -37,4 +41,4 @@ Full-pipeline benchmarks (render + diff, composite layout with viewports, tree, 
 
 *goos: linux goarch: amd64 cpu: AMD Ryzen 9 5900HX with Radeon Graphics, benchtime: 1s, ran: 2026-06-24*
 
-[Benchmark source code](https://github.com/mihakrumpestar/panix/tree/main/tests/bench/tui)
+[Historical benchmark source](https://github.com/mihakrumpestar/panix/tree/7b1c02259ae0e4419a09ce7f99936d11ca04cc6e/tests/bench/tui)

@@ -35,7 +35,7 @@ export default defineConfig({
 				src: './public/icon.svg',
 			},
 			description: 'Panix - Universal Nix Deployment Orchestrator',
-			customCss: ['./src/styles/panix-theme.css'],
+			customCss: ['./src/styles/panix-theme.css', './src/styles/options-navbar.css'],
 			components: {
 				ThemeProvider: './src/components/ForceDarkTheme.astro',
 				ThemeSelect: './src/components/EmptyComponent.astro',
@@ -71,9 +71,10 @@ export default defineConfig({
 			sidebar: [
 				{
 					label: 'navbar',
-				items: [
-					{ label: 'Docs', link: '/getting-started/' },
-				],
+					items: [
+						{ label: 'Docs', link: '/getting-started/' },
+						{ label: 'Options', link: '/configuration/options/' },
+					],
 				},
 				{
 					label: 'Getting Started',

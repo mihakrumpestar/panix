@@ -4,16 +4,16 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/mihakrumpestar/panix/internal/config/filepermissions"
 	"github.com/mihakrumpestar/panix/internal/config/nix"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
-	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
+	"github.com/mihakrumpestar/panix/nix/config"
 	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
@@ -30,97 +30,166 @@ var ErrNoBuildOutputs = errors.New(
 		"which the built-in --print-out-paths does)",
 )
 
-// BuildInstallable builds the installables with 'nix build' and returns the
-// printed store path. A non-empty outLink is passed as '--out-link <path>',
-// so nix also creates the symlink and registers it as a GC root.
+// BuildInstallable returns the printed store path and the store it was built
+// in. A non-empty outLink also requests a symlink and GC root.
 func BuildInstallable(
 	exc *executioner.Executioner,
 	fleetLeaf *fleet.FleetLeaf,
 	installables []string,
 	whatIsBuilding string,
 	outLink string,
-) (string, error) {
-	installable := fleetLeaf.Installable
-	machine := fleetLeaf.Machine
+) (installable.MetaBuild, error) {
+	out := fleetLeaf.Installable
 
-	env, err := nixBuildEnv(installable, machine)
+	buildSSH, err := remoteBuilderSSH(out)
 	if err != nil {
-		return "", err
+		return installable.MetaBuild{}, err
 	}
 
-	var storePath string
+	var built installable.MetaBuild
 
-	commandWithArgs := executioner.WithEnv(env, nixBuildCommand(installable, installables, outLink))
+	if buildSSH != nil {
+		built.StoreURL = buildSSH.NixStoreURL()
+	}
 
-	err = exc.Exec(
-		"build "+whatIsBuilding,
+	args := nixBuildCommand(out, installables, outLink, built.StoreURL)
+
+	env, err := prepareNixBuildEnv(out, buildSSH, args, &built)
+	if err != nil {
+		return installable.MetaBuild{}, err
+	}
+
+	dryRunPath := strcase.SnakeCase(whatIsBuilding) + "_BUILD_OUTPUT_PATH_PLACEHOLDER"
+
+	err = exc.Exec("build "+whatIsBuilding,
 		"building "+whatIsBuilding,
 		whatIsBuilding+" build failed",
-		commandWithArgs,
+		executioner.WithEnv(env.args, args),
 		executioner.DisableAutoSSHCommand(),
+		executioner.LocalEnv(env.private...),
 		executioner.Trim(),
-		executioner.OnSuccess(func(log *command.CommandLog) error {
-			storePath = string(style.StripANSI(log.Output.LastLine()))
+		CaptureResult(&built.Closure, dryRunPath, func(log *command.CommandLog) (string, error) {
+			path := string(style.StripANSI(log.Output.LastLine()))
 
-			if !isStorePath(storePath) {
-				return errors.Wrapf(ErrNoBuildOutputs, "%s/%s: %s", fleetLeaf.Flake.Name, installable.Name, strconv.Quote(storePath))
+			if !isStorePath(path) {
+				return "", errors.Wrapf(ErrNoBuildOutputs, "%s/%s: %s", fleetLeaf.Flake.Name, out.Name, strconv.Quote(path))
 			}
 
-			return nil
-		}),
-		executioner.OnDryRun(func() {
-			storePath = strcase.SnakeCase(whatIsBuilding) + "_BUILD_OUTPUT_PATH_PLACEHOLDER"
+			return path, nil
 		}),
 	)
 	if err != nil {
-		return "", errors.Wrap(err, "failed to execute build phase")
+		return installable.MetaBuild{}, errors.Wrap(err, "failed to execute build phase")
 	}
 
 	log.Info().
 		Str("flake", fleetLeaf.Flake.Name.String()).
-		Str("installable", installable.Name.String()).
-		Str("closure", storePath).
-		Str("mode", installable.Nix.BuildMode.String()).
-		Msgf("Built %s/%s -> %s", fleetLeaf.Flake.Name, installable.Name, storePath)
+		Str("installable", out.Name.String()).
+		Str("closure", built.Closure).
+		Str("build_on", out.BuildOn).
+		Msgf("Built %s/%s -> %s", fleetLeaf.Flake.Name, out.Name, built.Closure)
 
-	return storePath, nil
+	return built, nil
 }
 
-// remoteBuilderSSH returns the SSH endpoint remote-mode commands target:
-// the installable's pinned builder (first declared machine, see
-// Installable.RemoteBuilder). Panics on the validation-excluded no-machines
-// case, mirroring Machine.GetActiveSSH's internal-error panic; onceasync and
-// the worker pool recover panics into phase errors.
-func remoteBuilderSSH(installable *installable.Installable) ssh.SSHClient {
-	builder := installable.RemoteBuilder()
-	if builder == nil {
-		panic("internal error: remote-mode installable has no machines (validation should have rejected it)")
+// prepareNixBuildEnv validates the stock route and records its transport policy
+// before applying Panix's build-only cache override.
+func prepareNixBuildEnv(out *installable.Installable, buildSSH *ssh.SSHClient, args []string, built *installable.MetaBuild) (nixPhaseEnv, error) {
+	managedStock := buildSSH != nil && nixconfig.IsStockNixBuildCommand(out.Nix.BuildCommand)
+	if managedStock && hasConflictingBuildStore(args, built.StoreURL) {
+		return nixPhaseEnv{}, errors.Errorf("%s: build_on %q requires --store %q; remove conflicting store flags",
+			out.Xpath, out.BuildOn, built.StoreURL)
 	}
 
-	return builder.GetActiveSSH()
+	env, err := nixSSHPhaseEnv(out.Nix.GetBuildEnv(), buildSSH)
+	if err != nil {
+		return nixPhaseEnv{}, errors.Wrapf(err, "%s: build environment", out.Xpath)
+	}
+
+	built.SSHPolicy = env.sshPolicy
+
+	if managedStock {
+		err = env.pinManagedNix(args, buildSSH)
+		if err != nil {
+			return nixPhaseEnv{}, errors.Wrapf(err, "%s: build environment", out.Xpath)
+		}
+	}
+
+	cacheEnv, err := nixBuildCacheEnv(out)
+	if err != nil {
+		return nixPhaseEnv{}, err
+	}
+
+	if managedStock {
+		env.private = append(env.private, cacheEnv)
+	} else {
+		env.args = append(env.args, cacheEnv)
+	}
+
+	return env, nil
 }
 
-func nixBuildCommand(installable *installable.Installable, installables []string, outLink string) []string {
+// remoteBuilderSSH returns the named builder's active connection, which can
+// change during bootstrap. A nil connection means the build is local.
+func remoteBuilderSSH(out *installable.Installable) (*ssh.SSHClient, error) {
+	builder, err := out.RemoteBuilder()
+	if err != nil || builder == nil {
+		return nil, errors.Wrap(err, "resolve remote builder")
+	}
+
+	active := builder.GetActiveSSH()
+	if active.IsLocal() {
+		return nil, errors.Errorf("%s: build_on %q requires a non-local active SSH connection", out.Xpath, out.BuildOn)
+	}
+
+	return &active, nil
+}
+
+func nixBuildCommand(installable *installable.Installable, installables []string, outLink, storeURL string) []string {
 	nixCfg := &installable.Nix
 
-	var remoteFlags []string
+	var stockStore, customStore []string
 
-	if nixCfg.BuildMode == nix.BuildModeRemote {
-		// The builder is pinned to the first declared machine, so the command
-		// is identical regardless of which machine's goroutine executes it.
-		storeURL := remoteBuilderSSH(installable).NixStoreURL()
-		remoteFlags = []string{"--eval-store", "auto", "--store", storeURL, "--option", "builders", ""}
+	if storeURL != "" {
+		remoteFlags := []string{"--eval-store", "auto", "--store", storeURL, "--option", "builders", ""}
+		if nixconfig.IsStockNixBuildCommand(nixCfg.BuildCommand) {
+			// Keep the assigned store ahead of configurable flag values.
+			stockStore = remoteFlags
+		} else {
+			customStore = remoteFlags
+		}
 	}
 
 	return argv.Argv(
 		nixCfg.BuildCommand,
+		stockStore,
 		nixCfg.ExperimentalFeatures,
-		remoteFlags,
+		customStore,
 		combineBuildFlags(nixCfg, outLink),
 		nixCfg.ExtraFlags,
 		nixCfg.BuildFlags,
 		installables,
 	)
+}
+
+func hasConflictingBuildStore(args []string, storeURL string) bool {
+	for index, arg := range args {
+		if value, attached := strings.CutPrefix(arg, "--store="); attached && value != storeURL {
+			return true
+		}
+
+		if arg == "--option" && index+1 < len(args) && args[index+1] == "store" {
+			// --option store <url> sets the same Nix setting as --store.
+			arg = "--store"
+			index++
+		}
+
+		if arg == "--store" && (index+1 >= len(args) || args[index+1] != storeURL) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // isStorePath reports whether s is a full store path, not merely a string that
@@ -155,41 +224,20 @@ func combineBuildFlags(cfg *nix.NixConfig, outLink string) []string {
 	return append(filtered, "--out-link", outLink)
 }
 
-func nixBuildEnv(installable *installable.Installable, machineI *machine.Machine) ([]string, error) {
-	evalCacheEnv, err := nixEvalCacheEnv(installable.Xpath.String())
-	if err != nil {
-		return nil, err
-	}
-
-	// In remote mode, NIX_SSHOPTS must target the pinned builder machine
-	// (the same machine as the --store URL), not whichever machine's
-	// goroutine executed the build.
-	builderSSH := machineI.GetActiveSSH()
-	if installable.Nix.BuildMode == nix.BuildModeRemote {
-		builderSSH = remoteBuilderSSH(installable)
-	}
-
-	sshOpts := builderSSH.MaybeNixSSHOpts()
-
-	// User env first so panix-internal vars (XDG_CACHE_HOME, NIX_SSHOPTS)
-	// take precedence on key conflicts.
-	return slices.Concat(installable.Nix.GetBuildEnv(), evalCacheEnv, sshOpts), nil
-}
-
-// nixEvalCacheEnv isolates the eval cache per configuration to avoid SQLite busy warnings
-// when building multiple configurations in parallel.
-func nixEvalCacheEnv(xpath string) ([]string, error) {
+func nixBuildCacheEnv(installable *installable.Installable) (string, error) {
+	// Isolate each installable's eval cache to avoid SQLite busy warnings
+	// during parallel builds, even if the installable sets XDG_CACHE_HOME.
 	userCacheDir, err := os.UserCacheDir()
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to get user cache dir")
+		return "", errors.Wrap(err, "failed to get user cache dir")
 	}
 
-	evalCacheDir := filepath.Join(userCacheDir, "panix", xpath)
+	evalCacheDir := filepath.Join(userCacheDir, "panix", installable.Xpath.String())
 
 	err = os.MkdirAll(evalCacheDir, filepermissions.DefaultDirPermissions)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to create eval cache dir")
+		return "", errors.Wrap(err, "failed to create eval cache dir")
 	}
 
-	return []string{"XDG_CACHE_HOME=" + evalCacheDir}, nil
+	return "XDG_CACHE_HOME=" + evalCacheDir, nil
 }

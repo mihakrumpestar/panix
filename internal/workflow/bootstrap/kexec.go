@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
@@ -10,6 +9,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/runtimevars"
 	"github.com/mihakrumpestar/panix/internal/workflow/phaseops"
+	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/osrelease"
 	"github.com/pkg/errors"
 )
@@ -29,32 +29,21 @@ func executeKexec(exc *executioner.Executioner, machineI *machine.Machine) error
 		return err
 	}
 
-	stagingDir, err := createKexecDirectory(exc, machineI)
+	tarballPath, err := stageKexecTarball(exc, machineI, kexecURL)
 	if err != nil {
 		return err
 	}
 
-	// Clean up only before kexec takes over: after the reboot the old
-	// staging filesystem is gone and cleanup is neither needed nor practical.
-	cleanup := func() { _ = removeStagingDir(exc, machineI, stagingDir) }
+	stagingDir := path.Dir(tarballPath)
 
-	err = downloadOrTransferKexec(exc, machineI, kexecURL, stagingDir)
-	if err != nil {
-		cleanup()
-
-		return err
+	err = extractKexecTarball(exc, machineI, kexecURL, tarballPath)
+	if err == nil {
+		err = runKexecCommand(exc, machineI, stagingDir)
 	}
 
-	err = extractKexecTarball(exc, machineI, kexecURL, stagingDir)
 	if err != nil {
-		cleanup()
-
-		return err
-	}
-
-	err = runKexecCommand(exc, machineI, stagingDir)
-	if err != nil {
-		cleanup()
+		// Once kexec takes over the old staging filesystem is gone.
+		_ = removeStagingDir(exc, machineI, stagingDir)
 
 		return err
 	}
@@ -99,48 +88,23 @@ func resolveKexecURL(machineI *machine.Machine) (string, error) {
 	return kexecURL, nil
 }
 
-// createKexecDirectory creates a unique per-run staging dir owned by the
-// ACTIVE connection's user (bootstrap during kexec staging), not the regular
-// SSH user, which may differ.
-func createKexecDirectory(exc *executioner.Executioner, machineI *machine.Machine) (string, error) {
-	stagingDir, err := newStagingDirPath(kexecStagingPrefix)
-	if err != nil {
-		return "", err
-	}
-
-	err = createPrivateStagingDir(exc, machineI, stagingDir)
-	if err != nil {
-		return "", err
-	}
-
-	return stagingDir, nil
-}
-
-func downloadOrTransferKexec(exc *executioner.Executioner, machineI *machine.Machine, kexecURL, stagingDir string) error {
-	tarballPath := path.Join(stagingDir, kexecTarballName)
-
+func stageKexecTarball(exc *executioner.Executioner, machineI *machine.Machine, kexecURL string) (string, error) {
 	kexecCfg := &machineI.Bootstrap.Kexec
 
-	return downloadOrTransfer(exc, machineI, kexecURL, tarballPath, "kexec tarball",
+	return stageArtifact(exc, machineI, kexecURL, kexecStagingPrefix, kexecTarballName, "kexec tarball",
 		kexecCfg.CurlCommand, kexecCfg.CurlDefaultFlags)
 }
 
 // extractKexecTarball extracts the kexec tarball into the per-run staging dir.
-func extractKexecTarball(exc *executioner.Executioner, machineI *machine.Machine, kexecURL, stagingDir string) error {
-	tarArgs := getTarArgs(kexecURL, path.Join(stagingDir, kexecTarballName))
-	tarArgs = append(tarArgs, "-C", stagingDir)
-
+func extractKexecTarball(exc *executioner.Executioner, machineI *machine.Machine, kexecURL, tarballPath string) error {
 	err := exc.Exec(
 		"extract kexec tarball",
 		"extracting kexec tarball",
 		"failed to extract kexec tarball",
-		slices.Concat(machineI.Bootstrap.Kexec.TarCommand, tarArgs),
+		argv.Argv(machineI.Bootstrap.Kexec.TarCommand, getTarArgs(kexecURL, tarballPath), []string{"-C", path.Dir(tarballPath)}),
 	)
-	if err != nil {
-		return errors.Wrap(err, "failed to extract kexec tarball")
-	}
 
-	return nil
+	return errors.Wrap(err, "failed to extract kexec tarball")
 }
 
 // getTarArgs returns the appropriate tar extraction arguments based on file extension.
@@ -159,44 +123,33 @@ func getTarArgs(kexecURL, tarballPath string) []string {
 
 // runKexecCommand executes the kexec script to boot into the NixOS installer.
 func runKexecCommand(exc *executioner.Executioner, machineI *machine.Machine, stagingDir string) error {
-	kexecCmd := append(machineI.MaybeSudo(), path.Join(stagingDir, "kexec", "run"))
+	extra := machineI.Bootstrap.Kexec.ExtraFlags
 
-	if len(machineI.Bootstrap.Kexec.ExtraFlags) != 0 {
-		extraFlags := append([]string{"--kexec-extra-flags"}, machineI.Bootstrap.Kexec.ExtraFlags...)
+	var separator []string
 
-		kexecCmd = append(kexecCmd, extraFlags...)
+	if len(extra) != 0 {
+		separator = []string{"--kexec-extra-flags"}
 	}
 
 	err := exc.Exec(
 		"run kexec",
 		"executing kexec into NixOS installer",
 		"kexec failed",
-		kexecCmd,
+		argv.Argv(machineI.MaybeSudo(), []string{path.Join(stagingDir, "kexec", "run")}, separator, extra),
 		executioner.OnDryRun(func() {}),
 	)
-	if err != nil {
-		return errors.Wrap(err, "kexec failed")
-	}
 
-	return nil
+	return errors.Wrap(err, "kexec failed")
 }
 
 // waitForKexecReboot waits for the machine to disconnect and reconnect after kexec.
 func waitForKexecReboot(exc *executioner.Executioner, machineI *machine.Machine) error {
-	activeSSH := machineI.GetActiveSSH()
-
-	err := executioner.WaitForDisconnect(exc, activeSSH, "waiting for machine to become unreachable")
+	err := phaseops.ReconnectAfterReboot(
+		exc, machineI, machine.SSHTypeKexec,
+		"waiting for machine to become unreachable", "waiting for machine to reconnect after kexec", "machine did not reconnect after kexec",
+	)
 	if err != nil {
-		return errors.Wrap(err, "wait for disconnect failed")
-	}
-
-	// After kexec, use the kexec SSH config (same hostname)
-	machineI.State.Update(func(s *machine.State) { s.ActiveSSH = machine.SSHTypeKexec })
-	activeSSH = machineI.GetActiveSSH()
-
-	err = executioner.WaitForReconnect(exc, activeSSH, "waiting for machine to reconnect after kexec", "machine did not reconnect after kexec")
-	if err != nil {
-		return errors.Wrap(err, "wait for reconnect failed")
+		return err //nolint:wrapcheck // already reports which wait failed
 	}
 
 	return verifyInstaller(exc)

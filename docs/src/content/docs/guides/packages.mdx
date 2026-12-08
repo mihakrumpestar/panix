@@ -5,11 +5,13 @@ sidebar:
   order: 9
 ---
 
-Deploy plain Nix packages to machines as user-level tools with the `packages` installable type.
+Use the `packages` output type to install tools into a user's Nix profile on a target. You don't need a system or Home Manager deployment for that package.
 
-The `packages` type deploys via `nix profile add` (`nix profile install` when Lix is detected), with no rollback and no activation script. It is ideal for standalone tools and editor configurations on machines that already have a system configuration; attrpath resolution and the activation/rollback skip are defined by the preset, see [Output Types](/configuration/output-types/).
+Panix checks `nix --version` on the target as the user installing the package. It uses `nix profile add` on upstream Nix 2.30+ and Determinate Nix 3.3+, and `nix profile install` on Lix and earlier upstream or Determinate Nix releases. The control machine's version doesn't affect this choice. To skip detection and use a specific command, set [`nix.profile_add_command`](/configuration/nix-flags/#command-overrides).
 
-Packages are always user-level: set `user` to install into a specific user's profile (activation runs via `su -l <user> -c`); when `user` is empty, the package installs as the SSH user. See [Configuration Model](/concepts/configuration-model/) for the canonical `user` field semantics.
+The `packages` preset does not use a separate activation script or track a profile for Panix rollback.
+
+Packages install as the executing user by default. To install into a different user's profile, explicitly set `user` and connect as root. If you connect as the intended owner, leave `user` unset. See the [Configuration Model](/concepts/configuration-model/#multiple-output-types-per-machine).
 
 ## Flake Setup
 
@@ -34,7 +36,7 @@ Export derivations under `packages.<system>.<name>`:
 }
 ```
 
-The attribute name in your panix YAML must match `packages.<system>.<name>` in the flake.
+The installable name in `panix.nix` must match `<name>` in `packages.<system>.<name>` in the flake.
 
 :::note
 Panix does not pass `--system` to `nix build`. Ensure your flake exports packages for the correct system(s).
@@ -42,34 +44,31 @@ Panix does not pass `--system` to `nix build`. Ensure your flake exports package
 
 ## Panix Configuration
 
-```yaml
-fleet:
-  flakes:
-    my-tools:
-      url: path:../my-tools-flake
-
-      installables:
-        packages:
-          my-tool:                     # Must match packages.<system>.my-tool
-            user: alice                # Install into alice's nix profile
-            machines:
-              workstation:
-                ssh:
-                  hostname: ws.lan
-                  username: root        # SSH as root, activate as alice
+```nix
+{
+  fleet.my-tools = {
+    url = "path:../my-tools-flake";
+    packages.my-tool = {
+      machines.workstation.ssh = {
+        hostname = "ws.lan";
+        username = "alice"; # Install into Alice's profile.
+      };
+    };
+  };
+}
 ```
 
 A common pattern is deploying the system config as root and user tools as the target user, by defining both installable types under one flake. See [Configuration Model](/concepts/configuration-model/) for that layout.
 
 :::caution
-During bootstrap, `packages` installs land in the in-memory installer's store and are lost on reboot. Exclude them during bootstrap with `--tags=nixosConfigurations` (see [Tag Filtering](/configuration/tag-filtering/)).
+When provisioning NixOS, select just the system target with a dedicated [tag](/configuration/tag-filtering/). Deploy the packages in a separate run after reboot. Otherwise the independent package job can race the install or run against the temporary installer.
 :::
 
-Packages-specific nix flags (`profile_add_default_flags`, `profile_add_env`) follow the same [inheritance and override semantics](/configuration/nix-flags/) as other nix flags.
+Set package-specific options (`profile_add_default_flags`, `profile_add_env`) under the installable's [`nix`](/configuration/nix-flags/) settings.
 
 ## Deploying nixvim
 
-[nixvim](https://github.com/nix-community/nixvim) configures Neovim declaratively and produces a wrapped derivation. It does not export a pre-built package, so evaluate your config and export the result from your flake's `packages` output:
+[nixvim](https://github.com/nix-community/nixvim) can build a wrapped editor package from your configuration. This fragment belongs in the **target flake's outputs**, not `panix.nix`:
 
 ```nix
 packages.${system}.default = nixvim.lib.nixvim.modules.buildNixvimWith {
@@ -79,11 +78,11 @@ packages.${system}.default = nixvim.lib.nixvim.modules.buildNixvimWith {
 ```
 
 
-The panix YAML is the same as any `packages` installable. For module-based integration with generation rollback and XDG config management, deploy nixvim through a `homeConfigurations` installable using `nixvim.homeModules.nixvim`.
+Use a `packages` installable in `panix.nix`. For module-based integration with generation rollback and XDG config management, deploy nixvim through a `homeConfigurations` installable using `nixvim.homeModules.nixvim`.
 
 ## Deploying nvf
 
-[nvf](https://github.com/NotAShelf/nvf) is the successor to neovim-flake. Evaluate configs via `nvf.lib.neovimConfiguration` and use `.neovim` as the package:
+[nvf](https://github.com/NotAShelf/nvf) can also produce a Neovim package. This fragment belongs in your flake's outputs:
 
 ```nix
 packages.${system}.default =
@@ -93,11 +92,13 @@ packages.${system}.default =
   }).neovim;
 ```
 
-The panix YAML is identical to the nixvim case.
+Use the same `packages` configuration as for nixvim.
 
 ## Deploying nix-maid
 
-[nix-maid](https://github.com/viperML/nix-maid) manages declarative dotfiles and systemd user units through a bundle activated via `bin/activate` (systemd-tmpfiles + sd-switch), rather than `nix profile add`. Build a bundle under a `maidConfigurations` output using its callable flake API:
+[nix-maid](https://codeberg.org/viperML/nix-maid) manages dotfiles and systemd user units through a bundle activated via `bin/activate` (systemd-tmpfiles + sd-switch), rather than installing into a Nix profile.
+
+Expose the bundle under `maidConfigurations` in your flake. See the [standalone flake API](https://viperml.codeberg.page/nix-maid/installation.html#standalone-flakes) and the [Panix test flake](https://github.com/mihakrumpestar/panix/blob/main/tests/e2e/testflakes/flake.nix) for how to bind `nix-maid`:
 
 ```nix
 maidConfigurations.my-config = nix-maid pkgs {
@@ -106,16 +107,12 @@ maidConfigurations.my-config = nix-maid pkgs {
 };
 ```
 
-```yaml
-fleet:
-  flakes:
-    my-infra:
-      installables:
-        maidConfigurations:
-          my-config:
-            user: myuser
-            machines:
-              workstation:
+In `panix.nix`, target a machine alias that logs in as the user who should activate the bundle:
+
+```nix
+{
+  fleet.my-infra.maidConfigurations.my-config.machines.workstation = { };
+}
 ```
 
 :::caution
@@ -126,4 +123,4 @@ Activation requires a running systemd user session and D-Bus user bus on the tar
 
 - **No rollback for `packages` and `maidConfigurations`**: Panix rollback is skipped (no profile path). For `packages`, use `nix profile history` and `nix profile rollback` on the target machine directly.
 - **No activation modes**: both types activate immediately, no `switch`, `boot`, `test`, or `dry-activate` modes.
-- **Profile conflicts** (`packages` only): `nix profile add` uses the user's default profile. Use `profile_add_default_flags: ["--priority", "10", "$PANIX_CLOSURE"]` to control priority, keeping `$PANIX_CLOSURE` so Panix still passes the package.
+- **Profile conflicts** (`packages` only): the built-in command uses the user's default profile. Use `nix.profile_add_default_flags = [ "--priority" "10" "$PANIX_CLOSURE" ];` to control priority, keeping `$PANIX_CLOSURE` so Panix still passes the package.

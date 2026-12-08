@@ -3,6 +3,7 @@ package machine
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,192 +26,109 @@ func newTestMachine() *Machine {
 	}
 }
 
-// --- GetActiveSSH: SSHTypeRegular ---
+func newSSHTestMachine(active SSHType, regular, bootstrap ssh.SSHClient, kexecPort attributes.KexecSSHPort) *Machine {
+	mach := newTestMachine()
+	mach.State.Store(&State{ActiveSSH: active})
+	mach.SSH = regular
+	mach.Bootstrap.SSH = bootstrap
+	mach.Bootstrap.Kexec.SSHPort = kexecPort
 
-func TestGetActiveSSH_Regular(t *testing.T) {
+	return mach
+}
+
+func TestGetActiveSSH_RegularAndBootstrap(t *testing.T) {
 	t.Parallel()
 
-	mach := newTestMachine()
-	mach.SSH = ssh.SSHClient{
+	regular := ssh.SSHClient{
 		Hostname:     "10.0.0.1",
 		Port:         22,
 		Username:     "root",
 		IdentityFile: "/home/user/.ssh/id_ed25519",
 	}
-	mach.State.Store(&State{ActiveSSH: SSHTypeRegular})
-
-	result := mach.GetActiveSSH()
-
-	assertion := assert.New(t)
-	assertion.Equal("10.0.0.1", result.Hostname)
-	assertion.Equal(uint16(22), result.Port)
-	assertion.Equal("root", result.Username)
-	assertion.Equal("/home/user/.ssh/id_ed25519", result.IdentityFile)
-}
-
-func TestGetActiveSSH_EmptyActiveSSH_DefaultsToRegular(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.SSH = ssh.SSHClient{Hostname: "10.0.0.1", Port: 22, Username: "root"}
-	// ActiveSSH is "" (zero value of SSHType) and should default to SSHTypeRegular
-	mach.State.Store(&State{})
-
-	result := mach.GetActiveSSH()
-
-	assert.Equal(t, "10.0.0.1", result.Hostname)
-}
-
-// --- GetActiveSSH: SSHTypeBootstrap ---
-
-func TestGetActiveSSH_Bootstrap(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.Bootstrap.SSH = ssh.SSHClient{
+	withoutKey := ssh.SSHClient{Hostname: "10.0.0.1", Port: 22, Username: "root"}
+	bootstrap := ssh.SSHClient{
 		Hostname:     "10.0.0.2",
 		Port:         22,
 		Username:     "root",
 		IdentityFile: "/home/user/.ssh/bootstrap_key",
 	}
-	mach.State.Store(&State{ActiveSSH: SSHTypeBootstrap})
 
-	result := mach.GetActiveSSH()
+	tests := []struct {
+		name      string
+		active    SSHType
+		regular   ssh.SSHClient
+		bootstrap ssh.SSHClient
+		want      ssh.SSHClient
+	}{
+		{name: "Regular", active: SSHTypeRegular, regular: regular, want: regular},
+		{name: "EmptyActiveSSH_DefaultsToRegular", regular: withoutKey, want: withoutKey},
+		{name: "Bootstrap", active: SSHTypeBootstrap, bootstrap: bootstrap, want: bootstrap},
+	}
 
-	assertion := assert.New(t)
-	assertion.Equal("10.0.0.2", result.Hostname)
-	assertion.Equal(uint16(22), result.Port)
-	assertion.Equal("root", result.Username)
-	assertion.Equal("/home/user/.ssh/bootstrap_key", result.IdentityFile)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mach := newSSHTestMachine(tt.active, tt.regular, tt.bootstrap, 0)
+			assert.Equal(t, tt.want, mach.GetActiveSSH())
+		})
+	}
 }
 
-// --- GetActiveSSH: SSHTypeKexec ---
-//
 // The kexec reconnect path derives its port from KexecConfig.SSHPort; the zero
 // value must resolve to ssh.SSHDefaultPort (22), or panix cannot reconnect
 // after kexec boot.
-
-func TestGetActiveSSH_Kexec_DefaultSSHPort(t *testing.T) {
+func TestGetActiveSSH_Kexec(t *testing.T) {
 	t.Parallel()
 
-	// Raw zero would dial hostname:0, which always fails.
-	mach := newTestMachine()
-	mach.SSH = ssh.SSHClient{Hostname: "10.0.0.3", Port: 22222, Username: "root"}
-	mach.Bootstrap.SSH = ssh.SSHClient{
-		Hostname:     "10.0.0.3",
-		Port:         22,
-		Username:     "root",
-		IdentityFile: "/home/user/.ssh/bootstrap_key",
+	regular := ssh.SSHClient{Hostname: "10.0.0.3", Port: 22222, Username: "root"}
+	bootstrap := ssh.SSHClient{Hostname: "10.0.0.3", Port: 22, Username: "root", IdentityFile: "/home/user/.ssh/bootstrap_key"}
+	fallback := ssh.SSHClient{Hostname: "10.0.0.4", Port: 22222, Username: "root", IdentityFile: "/home/user/.ssh/regular_key"}
+	otherRegular := ssh.SSHClient{Hostname: "regular-host", Port: 22222, Username: "regular-user"}
+	otherBootstrap := ssh.SSHClient{Hostname: "bootstrap-host", Port: 22, Username: "bootstrap-user", IdentityFile: "/bootstrap_key"}
+
+	tests := []struct {
+		name      string
+		regular   ssh.SSHClient
+		bootstrap ssh.SSHClient
+		kexecPort attributes.KexecSSHPort
+		want      ssh.SSHClient
+		wantPort  uint16
+	}{
+		{name: "DefaultSSHPort", regular: regular, bootstrap: bootstrap, want: bootstrap, wantPort: 22},
+		{
+			name: "CustomSSHPort", regular: regular, bootstrap: bootstrap,
+			kexecPort: 22222, want: bootstrap, wantPort: 22222,
+		},
+		{name: "BootstrapSSHNotInitialized_DefaultPort", regular: fallback, want: fallback, wantPort: 22},
+		{
+			name: "BootstrapSSHNotInitialized_CustomPort", regular: fallback,
+			kexecPort: 2222, want: fallback, wantPort: 2222,
+		},
+		{
+			name: "BootstrapSSHTakesPrecedenceOverRegular", regular: otherRegular, bootstrap: otherBootstrap,
+			kexecPort: 22, want: otherBootstrap, wantPort: 22,
+		},
 	}
-	mach.Bootstrap.Kexec.SSHPort = 0 // not set in YAML
-	mach.State.Store(&State{ActiveSSH: SSHTypeKexec})
 
-	result := mach.GetActiveSSH()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assertion := assert.New(t)
-	assertion.Equal("10.0.0.3", result.Hostname, "hostname should come from bootstrap SSH")
-	assertion.Equal(uint16(22), result.Port, "port must default to 22 when SSHPort is zero")
-	assertion.Equal("root", result.Username)
-	assertion.Equal("/home/user/.ssh/bootstrap_key", result.IdentityFile)
-}
+			mach := newSSHTestMachine(SSHTypeKexec, tt.regular, tt.bootstrap, tt.kexecPort)
+			want := tt.want
+			want.Port = tt.wantPort
 
-func TestGetActiveSSH_Kexec_CustomSSHPort(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.SSH = ssh.SSHClient{Hostname: "10.0.0.3", Port: 22222, Username: "root"}
-	mach.Bootstrap.SSH = ssh.SSHClient{
-		Hostname:     "10.0.0.3",
-		Port:         22,
-		Username:     "root",
-		IdentityFile: "/home/user/.ssh/bootstrap_key",
+			assert.Equal(t, want, mach.GetActiveSSH())
+		})
 	}
-	mach.Bootstrap.Kexec.SSHPort = 22222
-	mach.State.Store(&State{ActiveSSH: SSHTypeKexec})
-
-	result := mach.GetActiveSSH()
-
-	assertion := assert.New(t)
-	assertion.Equal("10.0.0.3", result.Hostname)
-	assertion.Equal(uint16(22222), result.Port, "port should be overridden to custom SSHPort")
-	assertion.Equal("root", result.Username)
-	assertion.Equal("/home/user/.ssh/bootstrap_key", result.IdentityFile)
-}
-
-func TestGetActiveSSH_Kexec_BootstrapSSHNotInitialized_DefaultPort(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.SSH = ssh.SSHClient{
-		Hostname:     "10.0.0.4",
-		Port:         22222,
-		Username:     "root",
-		IdentityFile: "/home/user/.ssh/regular_key",
-	}
-	// Bootstrap SSH hostname is empty → IsInitialized() returns false
-	mach.Bootstrap.Kexec.SSHPort = 0
-	mach.State.Store(&State{ActiveSSH: SSHTypeKexec})
-
-	result := mach.GetActiveSSH()
-
-	assertion := assert.New(t)
-	assertion.Equal("10.0.0.4", result.Hostname, "hostname should come from regular SSH when bootstrap SSH is not initialized")
-	assertion.Equal(uint16(22), result.Port, "port should default to 22 when SSHPort is zero")
-	assertion.Equal("root", result.Username)
-	assertion.Equal("/home/user/.ssh/regular_key", result.IdentityFile)
-}
-
-func TestGetActiveSSH_Kexec_BootstrapSSHNotInitialized_CustomPort(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.SSH = ssh.SSHClient{
-		Hostname:     "10.0.0.4",
-		Port:         22222,
-		Username:     "root",
-		IdentityFile: "/home/user/.ssh/regular_key",
-	}
-	mach.Bootstrap.Kexec.SSHPort = 2222
-	mach.State.Store(&State{ActiveSSH: SSHTypeKexec})
-
-	result := mach.GetActiveSSH()
-
-	assertion := assert.New(t)
-	assertion.Equal("10.0.0.4", result.Hostname)
-	assertion.Equal(uint16(2222), result.Port)
-	assertion.Equal("/home/user/.ssh/regular_key", result.IdentityFile)
-}
-
-func TestGetActiveSSH_Kexec_BootstrapSSHTakesPrecedenceOverRegular(t *testing.T) {
-	t.Parallel()
-
-	// Both SSH configs are initialized; Bootstrap.SSH wins.
-	mach := newTestMachine()
-	mach.SSH = ssh.SSHClient{
-		Hostname: "regular-host",
-		Port:     22222,
-		Username: "regular-user",
-	}
-	mach.Bootstrap.SSH = ssh.SSHClient{
-		Hostname:     "bootstrap-host",
-		Port:         22,
-		Username:     "bootstrap-user",
-		IdentityFile: "/bootstrap_key",
-	}
-	mach.Bootstrap.Kexec.SSHPort = 22
-	mach.State.Store(&State{ActiveSSH: SSHTypeKexec})
-
-	result := mach.GetActiveSSH()
-
-	assertion := assert.New(t)
-	assertion.Equal("bootstrap-host", result.Hostname, "bootstrap SSH should take precedence")
-	assertion.Equal(uint16(22), result.Port, "port should be overridden by SSHPort")
-	assertion.Equal("bootstrap-user", result.Username)
-	assertion.Equal("/bootstrap_key", result.IdentityFile)
 }
 
 func TestGetActiveSSH_Kexec_SSHPortScenarios(t *testing.T) {
 	t.Parallel()
+
+	regular := ssh.SSHClient{Hostname: "10.0.0.5", Port: 22222, Username: "root"}
+	bootstrap := ssh.SSHClient{Hostname: "10.0.0.5", Port: 22, Username: "root", IdentityFile: "/key"}
 
 	tests := []struct {
 		name         string
@@ -224,26 +142,15 @@ func TestGetActiveSSH_Kexec_SSHPortScenarios(t *testing.T) {
 		{"custom 1", 1, 1},
 	}
 
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := newTestMachine()
-			mach.SSH = ssh.SSHClient{Hostname: "10.0.0.5", Port: 22222, Username: "root"}
-			mach.Bootstrap.SSH = ssh.SSHClient{
-				Hostname:     "10.0.0.5",
-				Port:         22,
-				Username:     "root",
-				IdentityFile: "/key",
-			}
-			mach.Bootstrap.Kexec.SSHPort = testCase.sshPort
-			mach.State.Store(&State{ActiveSSH: SSHTypeKexec})
-
+			mach := newSSHTestMachine(SSHTypeKexec, regular, bootstrap, tt.sshPort)
 			result := mach.GetActiveSSH()
 
-			assertion := assert.New(t)
-			assertion.Equal(testCase.expectedPort, result.Port)
-			assertion.Equal("10.0.0.5", result.Hostname)
+			assert.Equal(t, tt.expectedPort, result.Port)
+			assert.Equal(t, "10.0.0.5", result.Hostname)
 		})
 	}
 }
@@ -252,15 +159,8 @@ func TestGetActiveSSH_Kexec_DoesNotMutateOriginalSSHClient(t *testing.T) {
 	t.Parallel()
 
 	// GetActiveSSH must return a copy: mutating it must not affect the originals.
-	mach := newTestMachine()
-	mach.Bootstrap.SSH = ssh.SSHClient{
-		Hostname:     "10.0.0.6",
-		Port:         22,
-		Username:     "root",
-		IdentityFile: "/key",
-	}
-	mach.Bootstrap.Kexec.SSHPort = 22222
-	mach.State.Store(&State{ActiveSSH: SSHTypeKexec})
+	bootstrap := ssh.SSHClient{Hostname: "10.0.0.6", Port: 22, Username: "root", IdentityFile: "/key"}
+	mach := newSSHTestMachine(SSHTypeKexec, ssh.SSHClient{}, bootstrap, 22222)
 
 	result := mach.GetActiveSSH()
 	result.Port = 9999 // mutate the returned copy
@@ -268,93 +168,73 @@ func TestGetActiveSSH_Kexec_DoesNotMutateOriginalSSHClient(t *testing.T) {
 	assert.Equal(t, uint16(22), mach.Bootstrap.SSH.Port, "original Bootstrap.SSH.Port must not be mutated")
 }
 
-// --- GetActiveSSH: Panic cases ---
-
-func TestGetActiveSSH_PanicsWhenRegularSSHNotInitialized(t *testing.T) {
+func TestGetActiveSSH_PanicsWhenNoSSHInitialized(t *testing.T) {
 	t.Parallel()
 
-	mach := newTestMachine()
-	// SSH hostname is empty → IsInitialized() returns false
-	mach.State.Store(&State{ActiveSSH: SSHTypeRegular})
+	tests := []struct {
+		active    SSHType
+		kexecPort attributes.KexecSSHPort
+	}{
+		{active: SSHTypeRegular},
+		{active: SSHTypeBootstrap},
+		{active: SSHTypeKexec, kexecPort: 22},
+	}
 
-	assert.Panics(t, func() {
-		mach.GetActiveSSH()
-	})
+	for _, tt := range tests {
+		t.Run(string(tt.active), func(t *testing.T) {
+			t.Parallel()
+
+			mach := newSSHTestMachine(tt.active, ssh.SSHClient{}, ssh.SSHClient{}, tt.kexecPort)
+
+			assert.Panics(t, func() { mach.GetActiveSSH() })
+		})
+	}
 }
 
-func TestGetActiveSSH_PanicsWhenBootstrapSSHNotInitialized(t *testing.T) {
+func TestMaybeSudo(t *testing.T) {
 	t.Parallel()
 
-	mach := newTestMachine()
-	// Bootstrap SSH hostname is empty → IsInitialized() returns false
-	mach.State.Store(&State{ActiveSSH: SSHTypeBootstrap})
+	tests := []struct {
+		name       string
+		program    attributes.SudoProgram
+		inspection *MetaInspect
+		want       string
+	}{
+		{name: "IsRoot", inspection: &MetaInspect{IsRoot: true}},
+		{name: "NotRoot_DefaultSudo", inspection: &MetaInspect{}, want: "sudo"},
+		{name: "CustomSudoProgram", program: "doas", inspection: &MetaInspect{}, want: "doas"},
+		{name: "IsRootIgnoresSudoProgram", program: "doas", inspection: &MetaInspect{IsRoot: true}},
+		{name: "NilMetaInspectFailsClosed", want: "sudo"},
+	}
 
-	assert.Panics(t, func() {
-		mach.GetActiveSSH()
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mach := newTestMachine()
+			mach.SudoProgram = tt.program
+			mach.MetaInspect.Store(tt.inspection)
+
+			if tt.inspection == nil {
+				require.Nil(t, mach.MetaInspect.Load(), "precondition: nothing stored in the atomic")
+			}
+
+			assertSudoPrefix(t, tt.want, mach.MaybeSudo())
+		})
+	}
 }
 
-func TestGetActiveSSH_PanicsWhenKexecAndNoSSHInitialized(t *testing.T) {
-	t.Parallel()
+func assertSudoPrefix(t *testing.T, want string, got []string) {
+	t.Helper()
 
-	mach := newTestMachine()
-	mach.Bootstrap.Kexec.SSHPort = 22
-	mach.State.Store(&State{ActiveSSH: SSHTypeKexec})
+	if want == "" {
+		assert.Empty(t, got)
 
-	assert.Panics(t, func() {
-		mach.GetActiveSSH()
-	})
+		return
+	}
+
+	assert.Equal(t, []string{want}, got)
 }
-
-// --- MaybeSudo ---
-
-func TestMaybeSudo_IsRoot(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.MetaInspect.Store(&MetaInspect{IsRoot: true})
-
-	result := mach.MaybeSudo()
-
-	assert.Empty(t, result)
-}
-
-func TestMaybeSudo_NotRoot_DefaultSudo(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.MetaInspect.Store(&MetaInspect{IsRoot: false})
-
-	result := mach.MaybeSudo()
-
-	assert.Equal(t, []string{"sudo"}, result)
-}
-
-func TestMaybeSudo_CustomSudoProgram(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.SudoProgram = attributes.SudoProgram("doas")
-	mach.MetaInspect.Store(&MetaInspect{IsRoot: false})
-
-	result := mach.MaybeSudo()
-
-	assert.Equal(t, []string{"doas"}, result)
-}
-
-func TestMaybeSudo_IsRootIgnoresSudoProgram(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.SudoProgram = attributes.SudoProgram("doas")
-	mach.MetaInspect.Store(&MetaInspect{IsRoot: true})
-
-	result := mach.MaybeSudo()
-
-	assert.Empty(t, result, "when IsRoot, sudo program is not needed")
-}
-
-// --- MaybeSudoFor ---
 
 func TestMaybeSudoFor_EmptyUserDelegatesToMaybeSudo(t *testing.T) {
 	t.Parallel()
@@ -368,55 +248,34 @@ func TestMaybeSudoFor_EmptyUserDelegatesToMaybeSudo(t *testing.T) {
 	assert.Equal(t, mach.MaybeSudo(), mach.MaybeSudoFor(""))
 }
 
-func TestMaybeSudoFor_NonRootUser(t *testing.T) {
+// Named non-root target users need elevation even when the SSH user is root:
+// su -l drops privileges to run as that user.
+func TestMaybeSudoFor_NamedUser(t *testing.T) {
 	t.Parallel()
 
-	mach := newTestMachine()
-	mach.MetaInspect.Store(&MetaInspect{IsRoot: false})
+	tests := []struct {
+		name    string
+		user    string
+		program attributes.SudoProgram
+		isRoot  bool
+		want    string
+	}{
+		{name: "NonRootUser", user: "alice", want: "sudo"},
+		{name: "IndependentOfSSHRootness", user: "bob", isRoot: true, want: "sudo"},
+		{name: "RootUserNeedsNoElevation", user: "root", program: "doas"},
+	}
 
-	// Named target users need elevation even when the SSH user is root:
-	// su -l drops privileges to run as that user.
-	result := mach.MaybeSudoFor("alice")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	assert.Equal(t, []string{"sudo"}, result)
-}
+			mach := newTestMachine()
+			mach.SudoProgram = tt.program
+			mach.MetaInspect.Store(&MetaInspect{IsRoot: tt.isRoot})
 
-// Named-user elevation ignores IsRoot: su -l always drops privileges, so the
-// sudo program is required regardless.
-func TestMaybeSudoFor_NamedUserIsIndependentOfSSHRootness(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.MetaInspect.Store(&MetaInspect{IsRoot: true})
-
-	result := mach.MaybeSudoFor("bob")
-
-	assert.Equal(t, []string{"sudo"}, result)
-}
-
-// Unknown rootness (nothing stored in MetaInspect, e.g. before Machine.Init
-// seeds it) must assume elevation is needed.
-func TestMaybeSudo_NilMetaInspectFailsClosed(t *testing.T) {
-	t.Parallel()
-
-	mach := &Machine{MetaInspect: &atomicpointer.AtomicPointer[MetaInspect]{}}
-	require.Nil(t, mach.MetaInspect.Load(), "precondition: nothing stored in the atomic")
-
-	result := mach.MaybeSudo()
-
-	assert.Equal(t, []string{"sudo"}, result)
-}
-
-func TestMaybeSudoFor_RootUserNeedsNoElevation(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.SudoProgram = attributes.SudoProgram("doas")
-	mach.MetaInspect.Store(&MetaInspect{IsRoot: false})
-
-	result := mach.MaybeSudoFor("root")
-
-	assert.Empty(t, result, "root needs no elevation regardless of SSH user or sudo program")
+			assertSudoPrefix(t, tt.want, mach.MaybeSudoFor(tt.user))
+		})
+	}
 }
 
 // --- MaybeBootstrappingPath / NixOSBootstrappingInProgress ---
@@ -515,265 +374,140 @@ func TestMaybeBootstrappingPath_BootstrapModes(t *testing.T) {
 	}
 }
 
-// --- ValidateSecretsPaths ---
-
-func TestValidateSecretsPaths_NoSecrets(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-
-	err := mach.ValidateSecretsPaths()
-
-	assert.NoError(t, err)
+type transferPathCase struct {
+	name         string
+	sources      []attributes.TransferSource
+	wantMissing  []string
+	wantExcluded string
 }
 
-func TestValidateSecretsPaths_ExistingFile(t *testing.T) {
+func TestValidateSecretsPaths(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
-	secretFile := filepath.Join(tmpDir, "secret.key")
-	require.NoError(t, os.WriteFile(secretFile, []byte("secret"), 0600))
+	localDir := t.TempDir()
+	secretDir := filepath.Join(localDir, "secrets")
+	require.NoError(t, os.Mkdir(secretDir, 0o700))
 
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Secrets = []attributes.TransferSource{
-		{LocalPath: secretFile, RemotePath: "/etc/secret.key"},
+	fileAndCommand := testTransferFile(t, localDir, "/etc", "secret.key")
+	fileAndCommand.Command = "cat $PANIX_SECRET_LOCAL_PATH"
+	commandOnly := attributes.TransferSource{Command: "echo secret", RemotePath: "/etc/command.key"}
+	missing := attributes.TransferSource{LocalPath: filepath.Join(localDir, "missing", "secret.key"), RemotePath: "/etc/secret.key"}
+
+	tests := append(commonTransferPathCases(t, "/etc", "secret.key", "vault kv get -field=password secret/app"),
+		transferPathCase{
+			name:    "ExistingDirectory",
+			sources: []attributes.TransferSource{{LocalPath: secretDir, RemotePath: "/etc/secrets"}},
+		},
+		transferPathCase{
+			// A local path still gets checked when it is also passed to a command.
+			name:    "LocalPathAndCommand",
+			sources: []attributes.TransferSource{fileAndCommand},
+		},
+		transferPathCase{
+			name:        "CommandOnlyDoesNotMaskMissingPath",
+			sources:     []attributes.TransferSource{commandOnly, missing},
+			wantMissing: []string{missing.LocalPath},
+		},
+	)
+
+	runTransferPathCases(t, tests, "fleet/flake/cfg/machine: secrets local path does not exist: ",
+		func(mach *Machine, sources []attributes.TransferSource) error {
+			mach.Secrets = sources
+
+			return mach.ValidateSecretsPaths()
+		})
+}
+
+func TestValidateBootstrapSecretsPaths(t *testing.T) {
+	t.Parallel()
+
+	tests := commonTransferPathCases(t, "/tmp", "disk-encryption.key", "pass show disk/key")
+	runTransferPathCases(t, tests, "fleet/flake/cfg/machine: bootstrap disk encryption key local path does not exist: ",
+		func(mach *Machine, sources []attributes.TransferSource) error {
+			mach.Bootstrap.DiskEncryptionKeys = sources
+
+			return mach.ValidateBootstrapSecretsPaths()
+		})
+}
+
+func commonTransferPathCases(t *testing.T, remoteDir, filename, command string) []transferPathCase {
+	t.Helper()
+
+	localDir := t.TempDir()
+	file := testTransferFile(t, localDir, remoteDir, filename)
+	key1 := testTransferFile(t, localDir, remoteDir, "key1")
+	key2 := testTransferFile(t, localDir, remoteDir, "key2")
+	existing := testTransferFile(t, localDir, remoteDir, "existing.key")
+	commandOnly := attributes.TransferSource{Command: command, RemotePath: file.RemotePath}
+	missingFile := attributes.TransferSource{LocalPath: filepath.Join(localDir, "missing", filename), RemotePath: file.RemotePath}
+	missingFileAndCommand := missingFile
+	missingFileAndCommand.Command = "cat $PANIX_SECRET_LOCAL_PATH"
+	missingKey := attributes.TransferSource{LocalPath: filepath.Join(localDir, "missing.key"), RemotePath: filepath.Join(remoteDir, "missing.key")}
+
+	return []transferPathCase{
+		{name: "NoSources"},
+		{name: "ExistingFile", sources: []attributes.TransferSource{file}},
+		{name: "CommandOnlySkipped", sources: []attributes.TransferSource{commandOnly}},
+		{name: "MultipleSources_AllExist", sources: []attributes.TransferSource{key1, key2}},
+		{
+			name:        "NonExistentFile",
+			sources:     []attributes.TransferSource{missingFile},
+			wantMissing: []string{missingFile.LocalPath},
+		},
+		{
+			name:         "MultipleSources_OneMissing",
+			sources:      []attributes.TransferSource{existing, missingKey},
+			wantMissing:  []string{missingKey.LocalPath},
+			wantExcluded: "existing.key",
+		},
+		{
+			name:        "MultipleMissingPathsReportedInOrder",
+			sources:     []attributes.TransferSource{missingKey, file, missingFileAndCommand},
+			wantMissing: []string{missingKey.LocalPath, missingFile.LocalPath},
+		},
 	}
-
-	err := mach.ValidateSecretsPaths()
-
-	assert.NoError(t, err)
 }
 
-func TestValidateSecretsPaths_ExistingDirectory(t *testing.T) {
-	t.Parallel()
+func testTransferFile(t *testing.T, localDir, remoteDir, name string) attributes.TransferSource {
+	t.Helper()
 
-	tmpDir := t.TempDir()
-	secretDir := filepath.Join(tmpDir, "secrets")
-	require.NoError(t, os.Mkdir(secretDir, 0700))
+	localPath := filepath.Join(localDir, name)
+	require.NoError(t, os.WriteFile(localPath, []byte("fixture"), 0o600))
 
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Secrets = []attributes.TransferSource{
-		{LocalPath: secretDir, RemotePath: "/etc/secrets"},
+	return attributes.TransferSource{LocalPath: localPath, RemotePath: filepath.Join(remoteDir, name)}
+}
+
+func runTransferPathCases(
+	t *testing.T, tests []transferPathCase, diagnostic string,
+	validate func(*Machine, []attributes.TransferSource) error,
+) {
+	t.Helper()
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mach := &Machine{Attributes: attributes.Attributes{Xpath: xpath.New("fleet/flake/cfg/machine")}}
+
+			err := validate(mach, tt.sources)
+			if len(tt.wantMissing) == 0 {
+				assert.NoError(t, err)
+
+				return
+			}
+
+			var messages []string
+			for _, path := range tt.wantMissing {
+				messages = append(messages, diagnostic+path)
+			}
+
+			require.EqualError(t, err, strings.Join(messages, "\n"))
+
+			if tt.wantExcluded != "" {
+				assert.NotContains(t, err.Error(), tt.wantExcluded)
+			}
+		})
 	}
-
-	err := mach.ValidateSecretsPaths()
-
-	assert.NoError(t, err)
-}
-
-func TestValidateSecretsPaths_NonExistentFile(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Secrets = []attributes.TransferSource{
-		{LocalPath: "/nonexistent/path/secret.key", RemotePath: "/etc/secret.key"},
-	}
-
-	err := mach.ValidateSecretsPaths()
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "secrets local path does not exist")
-	assert.Contains(t, err.Error(), "/nonexistent/path/secret.key")
-}
-
-func TestValidateSecretsPaths_MultipleSecrets_OneMissing(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	existingFile := filepath.Join(tmpDir, "existing.key")
-	require.NoError(t, os.WriteFile(existingFile, []byte("key"), 0600))
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Secrets = []attributes.TransferSource{
-		{LocalPath: existingFile, RemotePath: "/etc/existing.key"},
-		{LocalPath: "/nonexistent/missing.key", RemotePath: "/etc/missing.key"},
-	}
-
-	err := mach.ValidateSecretsPaths()
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "missing.key")
-	assert.NotContains(t, err.Error(), "existing.key")
-}
-
-func TestValidateSecretsPaths_MultipleSecrets_AllExist(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	file1 := filepath.Join(tmpDir, "key1")
-	file2 := filepath.Join(tmpDir, "key2")
-
-	require.NoError(t, os.WriteFile(file1, []byte("1"), 0600))
-	require.NoError(t, os.WriteFile(file2, []byte("2"), 0600))
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Secrets = []attributes.TransferSource{
-		{LocalPath: file1, RemotePath: "/etc/key1"},
-		{LocalPath: file2, RemotePath: "/etc/key2"},
-	}
-
-	err := mach.ValidateSecretsPaths()
-
-	assert.NoError(t, err)
-}
-
-// Command-only sources produce their content at transfer time, so there is no
-// local path to stat.
-func TestValidateSecretsPaths_CommandOnlySkipped(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Secrets = []attributes.TransferSource{
-		{Command: "vault kv get -field=password secret/app", RemotePath: "/etc/secret.key"},
-	}
-
-	assert.NoError(t, mach.ValidateSecretsPaths())
-}
-
-// A source with both a local path and a command still stats the local path,
-// because it is exported to the command as PANIX_SECRET_LOCAL_PATH.
-func TestValidateSecretsPaths_LocalPathAndCommand(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	secretFile := filepath.Join(tmpDir, "secret.key")
-	require.NoError(t, os.WriteFile(secretFile, []byte("secret"), 0600))
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Secrets = []attributes.TransferSource{
-		{LocalPath: secretFile, Command: "cat $PANIX_SECRET_LOCAL_PATH", RemotePath: "/etc/secret.key"},
-	}
-
-	assert.NoError(t, mach.ValidateSecretsPaths())
-}
-
-// Command-only sources are skipped without masking missing local paths of
-// other secrets.
-func TestValidateSecretsPaths_CommandOnlyDoesNotMaskMissingPath(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Secrets = []attributes.TransferSource{
-		{Command: "echo secret", RemotePath: "/etc/command.key"},
-		{LocalPath: "/nonexistent/path/secret.key", RemotePath: "/etc/secret.key"},
-	}
-
-	err := mach.ValidateSecretsPaths()
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "/nonexistent/path/secret.key")
-}
-
-// --- ValidateBootstrapSecretsPaths ---
-
-func TestValidateBootstrapSecretsPaths_NoKeys(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-
-	err := mach.ValidateBootstrapSecretsPaths()
-
-	assert.NoError(t, err)
-}
-
-func TestValidateBootstrapSecretsPaths_ExistingFile(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	keyFile := filepath.Join(tmpDir, "disk-encryption.key")
-	require.NoError(t, os.WriteFile(keyFile, []byte("key"), 0600))
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Bootstrap.DiskEncryptionKeys = []attributes.TransferSource{
-		{LocalPath: keyFile, RemotePath: "/tmp/disk-encryption.key"},
-	}
-
-	err := mach.ValidateBootstrapSecretsPaths()
-
-	assert.NoError(t, err)
-}
-
-func TestValidateBootstrapSecretsPaths_NonExistentFile(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Bootstrap.DiskEncryptionKeys = []attributes.TransferSource{
-		{LocalPath: "/nonexistent/disk-encryption.key", RemotePath: "/tmp/disk-encryption.key"},
-	}
-
-	err := mach.ValidateBootstrapSecretsPaths()
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "bootstrap disk encryption key local path does not exist")
-	assert.Contains(t, err.Error(), "/nonexistent/disk-encryption.key")
-}
-
-func TestValidateBootstrapSecretsPaths_MultipleKeys_AllExist(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	key1 := filepath.Join(tmpDir, "key1")
-	key2 := filepath.Join(tmpDir, "key2")
-
-	require.NoError(t, os.WriteFile(key1, []byte("1"), 0600))
-	require.NoError(t, os.WriteFile(key2, []byte("2"), 0600))
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Bootstrap.DiskEncryptionKeys = []attributes.TransferSource{
-		{LocalPath: key1, RemotePath: "/tmp/key1"},
-		{LocalPath: key2, RemotePath: "/tmp/key2"},
-	}
-
-	err := mach.ValidateBootstrapSecretsPaths()
-
-	assert.NoError(t, err)
-}
-
-// Command-only disk encryption keys have no local path to stat.
-func TestValidateBootstrapSecretsPaths_CommandOnlySkipped(t *testing.T) {
-	t.Parallel()
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Bootstrap.DiskEncryptionKeys = []attributes.TransferSource{
-		{Command: "pass show disk/key", RemotePath: "/tmp/disk-encryption.key"},
-	}
-
-	assert.NoError(t, mach.ValidateBootstrapSecretsPaths())
-}
-
-func TestValidateBootstrapSecretsPaths_MultipleKeys_OneMissing(t *testing.T) {
-	t.Parallel()
-
-	tmpDir := t.TempDir()
-	existingKey := filepath.Join(tmpDir, "existing.key")
-	require.NoError(t, os.WriteFile(existingKey, []byte("key"), 0600))
-
-	mach := newTestMachine()
-	mach.Xpath = xpath.New("fleet/flake/cfg/machine")
-	mach.Bootstrap.DiskEncryptionKeys = []attributes.TransferSource{
-		{LocalPath: existingKey, RemotePath: "/tmp/existing.key"},
-		{LocalPath: "/nonexistent/missing.key", RemotePath: "/tmp/missing.key"},
-	}
-
-	err := mach.ValidateBootstrapSecretsPaths()
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "missing.key")
-	assert.NotContains(t, err.Error(), "existing.key")
 }
 
 // --- PostUnmarshalInit ---
@@ -783,7 +517,7 @@ func TestPostUnmarshalInit_NilLogsAndState(t *testing.T) {
 
 	mach := &Machine{} // Logs and State are nil
 
-	mach.PostUnmarshalInit("", nil)
+	mach.PostUnmarshalInit()
 
 	assertion := assert.New(t)
 	assertion.NotNil(mach.Logs, "Logs should be created")
@@ -793,13 +527,13 @@ func TestPostUnmarshalInit_NilLogsAndState(t *testing.T) {
 func TestPostUnmarshalInit_ExistingLogs_GetsInitialized(t *testing.T) {
 	t.Parallel()
 
-	// Logs exists but has nil internal fields (e.g. after YAML unmarshal)
+	// Logs exists but has nil internal fields (e.g. after JSON unmarshal).
 	existingLogs := &logs.Logs{}
 	mach := &Machine{
 		Logs: existingLogs,
 	}
 
-	mach.PostUnmarshalInit("", nil)
+	mach.PostUnmarshalInit()
 
 	assertion := assert.New(t)
 	assertion.Same(existingLogs, mach.Logs, "existing Logs pointer should be preserved")
@@ -817,7 +551,7 @@ func TestPostUnmarshalInit_ExistingLogsAndState_Preserved(t *testing.T) {
 		State: existingState,
 	}
 
-	mach.PostUnmarshalInit("", nil)
+	mach.PostUnmarshalInit()
 
 	assertion := assert.New(t)
 	assertion.Same(existingLogs, mach.Logs, "existing Logs should not be replaced")
@@ -831,7 +565,7 @@ func TestPostUnmarshalInit_NilState_Only(t *testing.T) {
 		Logs: logs.New(),
 	}
 
-	mach.PostUnmarshalInit("", nil)
+	mach.PostUnmarshalInit()
 
 	assertion := assert.New(t)
 	assertion.NotNil(mach.State, "State should be created")
@@ -846,7 +580,7 @@ func TestPostUnmarshalInit_NilLogs_ExistingState(t *testing.T) {
 		State: existingState,
 	}
 
-	mach.PostUnmarshalInit("", nil)
+	mach.PostUnmarshalInit()
 
 	assertion := assert.New(t)
 	assertion.NotNil(mach.Logs, "Logs should be created when nil")
@@ -858,37 +592,43 @@ func TestPostUnmarshalInit_NilLogs_ExistingState(t *testing.T) {
 func TestInit_CreatesInternalState(t *testing.T) {
 	t.Parallel()
 
-	parent := &attributes.Attributes{
-		SudoProgram: attributes.SudoProgram("doas"),
-		Tags:        []string{"infrastructure"},
-	}
-
-	mach := &Machine{}
-	err := mach.Init("test-machine", parent)
-
-	require.NoError(t, err)
+	mach := &Machine{Tags: []string{"custom"}}
+	mach.Init("test-machine", nil)
 
 	assertion := assert.New(t)
 	assertion.NotNil(mach.MetaInspect, "MetaInspect should be created")
 	assertion.NotNil(mach.State, "State should be created")
 	assertion.NotNil(mach.Logs, "Logs should be created")
 	assertion.Equal("test-machine", mach.Name.String())
-	assertion.Contains(mach.Tags, "test-machine", "machine name should be added as tag")
-	assertion.Contains(mach.Tags, "infrastructure", "parent tags should be inherited")
+	assertion.Equal("test-machine", mach.Xpath.String())
+	assertion.Equal([]string{"custom"}, mach.Tags)
 }
 
-func TestInit_InheritsParentSudoProgram(t *testing.T) {
+func TestInitKeepsExplicitMachinePolicy(t *testing.T) {
 	t.Parallel()
 
-	parent := &attributes.Attributes{
-		SudoProgram: attributes.SudoProgram("doas"),
+	mach := &Machine{
+		SudoProgram:       "doas",
+		RsyncCommand:      []string{"rsync-wrapper", "--quiet"},
+		RsyncDefaultFlags: []string{},
+		HardwareConfig: attributes.HardwareConfig{
+			Generate: attributes.Generator{Command: []string{"nixos-facter"}, Args: []string{}},
+		},
+		Bootstrap: attributes.Bootstrap{
+			Nix:   attributes.NixConfig{Args: []string{}, CurlCommand: []string{"curl-wrapper"}},
+			Kexec: attributes.KexecConfig{TarCommand: []string{"bsdtar"}},
+		},
 	}
+	mach.Init("box", nil)
 
-	mach := &Machine{}
-	err := mach.Init("m1", parent)
-
-	require.NoError(t, err)
 	assert.Equal(t, "doas", mach.SudoProgram.String())
+	assert.Equal(t, []string{"rsync-wrapper", "--quiet"}, mach.RsyncCommand)
+	assert.Equal(t, []string{}, mach.RsyncDefaultFlags)
+	assert.Equal(t, []string{"nixos-facter"}, mach.HardwareConfig.Generate.Command)
+	assert.Equal(t, []string{}, mach.HardwareConfig.Generate.Args)
+	assert.Equal(t, []string{}, mach.Bootstrap.Nix.Args)
+	assert.Equal(t, []string{"curl-wrapper"}, mach.Bootstrap.Nix.CurlCommand)
+	assert.Equal(t, []string{"bsdtar"}, mach.Bootstrap.Kexec.TarCommand)
 }
 
 func TestInit_SetsXpath(t *testing.T) {
@@ -899,16 +639,15 @@ func TestInit_SetsXpath(t *testing.T) {
 	}
 
 	mach := &Machine{}
-	err := mach.Init("my-machine", parent)
+	mach.Init("my-machine", parent)
 
-	require.NoError(t, err)
 	assert.Equal(t, "fleet/my-flake/my-config/my-machine", mach.Xpath.String())
 }
 
 func TestInit_OverwritesExistingInternalState(t *testing.T) {
 	t.Parallel()
 
-	// Internal state is always recreated, even if already set (e.g. YAML unmarshal).
+	// Live initialization starts with fresh runtime state.
 	oldState := atomicpointer.New[State]()
 	oldState.Store(&State{ActiveSSH: SSHTypeBootstrap})
 
@@ -916,27 +655,6 @@ func TestInit_OverwritesExistingInternalState(t *testing.T) {
 		State: oldState,
 	}
 
-	err := mach.Init("m1", &attributes.Attributes{})
-
-	require.NoError(t, err)
+	mach.Init("m1", nil)
 	assert.NotSame(t, oldState, mach.State, "State should be replaced with fresh instance")
-}
-
-func TestInit_EmptyName(t *testing.T) {
-	t.Parallel()
-
-	parent := &attributes.Attributes{
-		Tags:  []string{"parent-tag"},
-		Xpath: xpath.New("fleet"),
-	}
-
-	mach := &Machine{}
-	err := mach.Init("", parent)
-
-	require.NoError(t, err)
-
-	assertion := assert.New(t)
-	assertion.Empty(mach.Name.String(), "name should be empty when not provided")
-	assertion.NotContains(mach.Tags, "", "empty string should not be added as tag")
-	assertion.Equal("fleet", mach.Xpath.String(), "xpath should inherit from parent when name is empty")
 }

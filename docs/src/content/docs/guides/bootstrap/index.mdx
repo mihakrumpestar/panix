@@ -5,57 +5,51 @@ sidebar:
   order: 1
 ---
 
-Bootstrap provisions a target before the regular deploy workflow continues: it converts a bare-metal or existing system into a freshly installed NixOS machine without physical access or installation media, or it installs Nix itself so profile deployments can run on targets that lack it.
+Bootstrap prepares a host you can already reach over SSH. Panix can install NixOS from an installer environment or install Nix on the existing OS. To update a host that's already running NixOS, start with the [Quick Start](/getting-started/) instead.
+
+:::caution[Full NixOS bootstrap can erase disks]
+Check the disks named by your disko configuration, back up data you need, and make sure you have recovery access. First-time NixOS bootstrap can partition disks even with `allow_destructive_actions` unset. That flag is required for **forced** bootstrap, not for disko on a new target.
+:::
 
 ## Demo
 
 <iframe title="Panix bootstrap with kexec" style="aspect-ratio: 16/9; width: 100%; height: auto; border: 0px;" src="https://spectra.video/videos/embed/t2j1bDbQGS2TgLGm1RqfPH?warningTitle=0" allow="fullscreen" sandbox="allow-same-origin allow-scripts allow-popups allow-forms"></iframe>
 
 :::note
-The demo bootstraps with kexec over an existing Arch install and auto-enrolls Lanzaboote with TPM2 disk encryption bound to Secure Boot. It does not show enabling Secure Boot Audit/Setup mode in BIOS, do that before following along.
-
-Note that it was made with an older version of TUI, and therefore looks different from the current one.
+This recording shows an older Panix version provisioning over Arch with kexec. It includes a host-specific Secure Boot and disk encryption setup, not a generic recipe to copy.
 :::
 
 ## Two Bootstrap Modes
 
-The Bootstrap phase runs one of two modes, picked by the installable type's bootstrap mode (built-in types infer it, custom types declare `bootstrap_mode`, see [Output Types](/configuration/output-types/)):
+The installable type selects the bootstrap mode. [Built-in output types](/configuration/output-types/) have a preset; custom types opt in with `bootstrap_mode` under `output_types`. Targets without a bootstrap mode must already have Nix.
 
 | Mode | Types | What runs |
 |------|-------|-----------|
-| **NixOS bootstrap** | `nixosConfigurations`, custom types with `bootstrap_mode: nixos` | kexec into a NixOS installer (if needed), disko partitioning, `nixos-install`, reboot |
-| **Nix installer bootstrap** | `systemConfigs`, `homeConfigurations`, `darwinConfigurations`, `nixOnDroidConfigurations`, `packages`, `maidConfigurations`, custom types with `bootstrap_mode: nix-install` | fetch and run the Nix installer when the target lacks `nix`, before Build, Transfer, Secrets, and Activate |
-
-Custom output types are not bootstrapped by default: their targets must already have Nix. They opt in by declaring `bootstrap_mode` in their `output_types` declaration (see [Output Types](/configuration/output-types/)).
+| **NixOS bootstrap** | `nixosConfigurations`, custom types with `bootstrap_mode = "nixos";` | kexec into a NixOS installer (if needed), disko partitioning, `nixos-install`, reboot |
+| **Nix installer bootstrap** | All other built-in types, custom types with `bootstrap_mode = "nix-install";` | fetch and run the Nix installer when the target lacks `nix`, before Build, Transfer, Secrets, and Activate |
 
 ## NixOS Bootstrap
 
 ### The Bootstrap Flow
 
-1. **Inspect** phase detects the target OS; if not NixOS, **kexec** boots into a NixOS installer image
-2. **Disko** partitions disks according to your configuration
-3. **Transfer** the system closure
-4. **nixos-install** lays down the system
-5. **Reboot** into your new NixOS system
+Start from an SSH-accessible Linux host that can kexec or a running NixOS installer. Set up [bootstrap SSH](/guides/bootstrap/ssh/) and the regular SSH connection you'll use after installation. The flake needs the system output and, unless you skip partitioning, that output's disko script.
 
-Disk encryption keys are transferred before disko runs, and hooks can run at several points in between:
+1. **Inspect** checks the current environment and whether the target needs kexec. It can capture hardware config when the target is already an installer.
+2. **Bootstrap** uses **kexec** if needed, captures hardware config on the installer, and transfers any disk encryption keys before running **disko** to prepare the disks. Post-bootstrap hooks run after partitioning.
+3. **Build**, **Transfer**, and **Secrets** build the system and copy the closure and regular secrets to the future system under `/mnt`.
+4. **Activate** runs `nixos-install` and post-install hooks, then reboots unless configured not to. Provisioned hooks can run after reboot.
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
+After attempting the automatic reboot, Panix will not retry installer activation in the same run. If reconnect or a provisioned hook fails, check the installed system and the hook's effects before recovering or starting another deployment.
 
-```yaml
-machines:
-  bare-metal:
-    ssh:
-      hostname: 192.168.1.100
-    bootstrap:
-      disk_encryption_keys:       # Transferred BEFORE disko runs
-        - local_path: ./secrets/luks.key
-          remote_path: /tmp/luks-key
-      post_bootstrap_hooks:       # Run after disko partitioning
-        - systemd-cryptenroll --tpm2-device=auto /dev/nvme0n1p2
+If the disks are already prepared, `bootstrap.disable_disko = true;` skips the disko build, copy, partitioning, and pre-disko key transfer. Prepare and mount the intended filesystem layout at `/mnt` yourself in that case.
+
+Select just the target you're provisioning, for example by assigning it a dedicated `bootstrap-new-server` [tag](/configuration/tag-filtering/). Check the selection before running the live command:
+
+```sh
+panix config eval --tags bootstrap-new-server
 ```
 
-See [Bootstrap SSH](/guides/bootstrap/ssh/) for SSH configuration, [Kexec](/guides/bootstrap/kexec/) for custom images and local tarballs, [Bootstrap Hooks](/guides/bootstrap/hooks/) for hook points, and [Force Reinstall](/guides/reinstall/) for redoing already running systems.
+This check doesn't verify the target disks or the installer connection. See [Kexec](/guides/bootstrap/kexec/) for installer images, [Bootstrap Hooks](/guides/bootstrap/hooks/) for hook points, and [Force Reinstall](/guides/reinstall/) for already installed systems.
 
 ### Hardware Config
 
@@ -77,20 +71,32 @@ After writing the file, Panix marks it for addition (`git add -N`, forced when g
 
 ### Encryption Password
 
-If your bootstrap uses disk encryption, create the password file:
+If your disko configuration needs a key file, set [`bootstrap.disk_encryption_keys`](/configuration/options/?query=disk_encryption_keys) on the machine. Use a protected local source or decrypt an encrypted file at runtime. The destination must match the path the disko configuration reads in the installer:
+
+```nix
+{
+  bootstrap.disk_encryption_keys = [
+    {
+      command = ''sops --decrypt --extract '["luks_password"]' ./secrets/server.enc.yaml'';
+      remote_path = "/run/panix/luks-key";
+      permissions = "0600";
+    }
+  ];
+}
+```
+
+Provision the decryption identity separately. Don't put a plaintext password in `panix.nix`, a flake, or a checked-in file. See [Secrets](/guides/secrets/#command-sources) for source and logging behavior.
+
+For a disposable test, create a dummy key file to use as `local_path` instead of `command`:
 
 ```sh
 # `-n` prevents adding newline (problematic for password enrollment)
 echo -n "test" > /tmp/disko-encryption-password.txt
 ```
 
-When specified as a disk encryption key in config, this file is transferred to the target during bootstrap, before disko runs.
-
 ## Nix Installer Bootstrap
 
-Every non-NixOS built-in type, and every custom type with `bootstrap_mode: nix-install`, is bootstrappable via a Nix installer step: when the target lacks `nix`, the Bootstrap phase installs it before Build, Transfer, Secrets, and Activate run. This covers `systemConfigs` (system-manager), `homeConfigurations`, `darwinConfigurations`, `nixOnDroidConfigurations`, `packages`, and `maidConfigurations` targets, including Debian, Ubuntu, or macOS machines that were never Nix machines.
-
-The flow:
+This mode installs Nix when it is missing, including on Debian, Ubuntu, and macOS targets:
 
 1. **Inspect** probes `nix` on the target; a missing Nix is expected and tolerated (unless `disable_nix_install` is set, see below)
 2. **Bootstrap** fetches the installer to the target (with `curl` for URLs, with `rsync` for local paths) and marks it executable, runs it elevated with the configured args (a shell script runs via its shebang, an installer binary runs directly), verifies `nix` works, then runs `post_bootstrap_hooks`
@@ -100,25 +106,29 @@ The step is zero-config by default: the installer from `https://install.determin
 
 ### Configuration
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`. Like all `bootstrap` settings, `nix` and `disable_nix_install` inherit down from fleet, flake, or installable level. Both apply to the Nix installer bootstrap only; for the NixOS bootstrap (`nixosConfigurations`, custom types with `bootstrap_mode: nixos`) they have no effect.
+Set these options under the machine's `bootstrap`. They apply only to the Nix installer bootstrap, not the NixOS bootstrap. The values shown are the defaults:
 
-```yaml
-bootstrap:
-  nix:
-    url: https://install.determinate.systems/nix     # default; shell script or installer binary, https URL or local path
-    args: ["install", "--no-confirm"]                # default; full replacement of the installer args
-    curl_default_flags: ["--fail", "-#", "-L"]       # default; base curl flags for the download
-  disable_nix_install: false                         # default; opt out of the automatic install
+```nix
+{
+  bootstrap = {
+    nix = {
+      url = "https://install.determinate.systems/nix";
+      args = [ "install" "--no-confirm" ];
+      curl_default_flags = [ "--fail" "-#" "-L" ];
+    };
+    disable_nix_install = false;
+  };
+}
 ```
 
 - `nix.url`: installer source, a shell script or the `nix-installer` binary. An https URL is downloaded on the target with `curl`; a local path is transferred with `rsync` (see [Requirements](/getting-started/requirements/)). Any other URL scheme is rejected.
-- `nix.args`: the argument list passed to the installer after its path. It is a full replacement of the default `["install", "--no-confirm"]`, not an append, so keep the subcommand and flags you want (for example `install --no-confirm`) in the value. An explicitly empty list (`[]`) runs the installer with no arguments.
-- `nix.curl_default_flags`: base flags for `curl` when `nix.url` is downloaded on the target. Default `["--fail", "-#", "-L"]`; set to `[]` to clear them. Same semantics as [`bootstrap.kexec.curl_default_flags`](/configuration/nix-flags/). Resume flags (`-C`, `-C-`, `--continue-at`) are always stripped from bootstrap artifact downloads, even when added back here: each run downloads into a fresh, private per-run staging path, and the root-executed artifact must never resume bytes left by an earlier run.
-- `disable_nix_install: true` opts out of the automatic install. A target without Nix then fails at Inspect with the `nix not found on remote machine` error, which mentions the opt-out. Install Nix manually, or unset the flag.
+- `nix.args`: replaces the full installer argument list, so keep any subcommand and flags you want. Set `[ ]` to run the installer with no arguments.
+- `nix.curl_default_flags`: base flags for `curl` when `nix.url` is downloaded on the target. Set `[ ]` to clear them. Same semantics as [`bootstrap.kexec.curl_default_flags`](/configuration/nix-flags/). Resume flags (`-C`, `-C-`, `--continue-at`) are always stripped: each run downloads into a fresh, private staging path.
+- `disable_nix_install = true;` opts out of the automatic install. A target without Nix then fails at Inspect. Install Nix manually, or unset the flag.
 
 For machines without internet access, stage the installer binary locally and point `nix.url` at its path; Panix transfers it with `rsync` and runs it directly. The `nix-installer` binary is self-contained (it bundles the Nix it installs), so nothing is downloaded on the target.
 
-Custom output types become bootstrappable at the type level: declare `bootstrap_mode` under `output_types`, `nix-install` for this Nix installer bootstrap or `nixos` for the full NixOS bootstrap (which requires `system_level: true` and `build_path: config.system.build.toplevel`: the output must be a standard NixOS system evaluation, since nixos-install installs the built system closure and disko resolves `config.system.build.diskoScript` under the same flake output); omitted means no bootstrap. Per-installable `preset:` values are ignored (see [Output Types](/configuration/output-types/)).
+For custom output types, set `bootstrap_mode` in the [type declaration](/configuration/output-types/). Full NixOS bootstrap needs a NixOS system output: Panix builds its `config.system.build.toplevel` for `nixos-install` and its `config.system.build.diskoScript` for partitioning.
 
 ### Planner Arguments
 
@@ -126,21 +136,20 @@ Panix invokes the installer with `install --no-confirm`, the canonical unattende
 
 ### Pinning and Idempotence
 
-- Pin the installer for reproducible provisioning with a versioned installer URL, e.g. `url: https://install.determinate.systems/nix/tag/v3.23.0`.
+- Pin the installer for reproducible provisioning with a versioned installer URL, e.g. `url = "https://install.determinate.systems/nix/tag/v3.23.0";`.
 - Re-running the installer with settings matching `/nix/receipt.json` on the target succeeds (exit 0); changed settings require an uninstall first.
 
 ### Forcing a Re-run
 
-`force_bootstrap: true` re-runs the installer even when Nix is already present. Like the NixOS bootstrap it requires `allow_destructive_actions: true`:
+`force_bootstrap = true;` re-runs the installer even when Nix is already present. Like the NixOS bootstrap it requires `allow_destructive_actions` on the machine:
 
-Fragment: nest under `fleet.flakes.<flake>.installables.<type>.<name>.machines`.
-
-```yaml
-machines:
-  server:
-    bootstrap:
-      allow_destructive_actions: true  # Required for force_bootstrap
-      force_bootstrap: true            # Re-run the Nix installer even when Nix is present
+```nix
+{
+  bootstrap = {
+    allow_destructive_actions = true;
+    force_bootstrap = true;
+  };
+}
 ```
 
 See [Force Reinstall](/guides/reinstall/) for the NixOS counterpart and the full flag set.

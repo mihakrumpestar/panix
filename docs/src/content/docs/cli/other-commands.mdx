@@ -1,17 +1,17 @@
 ---
 title: Other Commands
-description: Reference for panix init, schema, template, eval, inspect, build, hardware-config, secrets, rollback, snapshot, and completion; secrets and rollback also run Inspect first.
+description: Reference for panix init, config eval, eval, inspect, build, hardware-config, secrets, rollback, snapshot, and completion.
 sidebar:
   order: 4
 ---
 
-Run every panix command besides deploy: scaffold config, validate it, run single phases, capture the hardware config, and roll back.
+Scaffold or validate a project, evaluate its build targets, run single phases, capture the hardware config, or roll back.
 
 inspect, build, hardware-config, secrets, and rollback accept the same flags as `panix deploy` (see [Deploy Flags](/cli/deploy/)); rollback additionally accepts `--gen`.
 
 ## init
 
-Initialize a new `panix.yml` configuration file:
+Write an example `panix.nix` configuration file:
 
 ```sh
 panix init
@@ -19,58 +19,39 @@ panix init
 
 Flags:
 
-- `-o/--output`: output path (default: `panix.yml`)
+- `-o/--output`: output path (default: `panix.nix`)
 - `-f/--force`: overwrite an existing file; without it a second `panix init` fails with a hint to use `--force`
 
-## schema
+## config eval
 
-Generate YAML schema for configuration files:
-
-```sh
-panix schema
-```
-
-Writes `panix-schema.yaml` to the current directory. See [IDE Support](/configuration/ide-support/) for usage with editors.
-
-## template
-
-Previews the processed YAML configuration with templates evaluated and anchors resolved, without performing validation:
+Validate a Panix project and write its resolved configuration as JSON. This never runs deployment phases.
 
 ```sh
-panix template                    # Output to stdout (colorized)
-panix template -o processed.yaml  # Output to file (plain YAML)
+panix config eval                         # JSON on stdout
+panix config eval --output resolved.json  # JSON to a file
+panix config eval --tags production       # Restrict the resolved fleet
 ```
 
-What it does:
+`config eval` checks the project schema and [custom themes](/configuration/themes/), applies flag precedence and target filters, and honors `--local-machine-hostname` (`PANIX_LOCAL_MACHINE_HOSTNAME`). It rejects unknown `skip_phases` names but does not select a command's workflow or check its phase dependencies.
 
-- Resolves all `{{...}}` template expressions
-- Merges YAML anchors
-- Outputs the `flags`, `fleet`, and `output_types` (when defined) top level keys
+The JSON retains the `fleet.flakes` and `installables` collections. Those wrappers are part of the JSON format, not `panix.nix`.
 
-Use it to debug template expressions, verify anchor merging, or feed plain YAML to other tools. For full validation, use [eval](#eval) instead.
+`config eval` always validates the selected target flakes, output keys, and local bootstrap secret source paths. For workflow commands, those checks are opt-in (`--validate.flakes` and `--validate.bootstrap-secrets`). Project evaluation is offline. Target flake checks may need the network but do not write lock files.
+
+When given a file path, `--output` creates a new private file and refuses an existing path. The JSON is unredacted on stdout and in files: it can include config-supplied environment values, command text, and paths. Treat it as sensitive. Validation checks secret paths without reading secret contents or running secret source commands for the report.
 
 ## eval
 
-Fully evaluates and validates the configuration, preparing it for execution:
+Evaluate the selected build targets without building them:
 
 ```sh
-panix eval                    # Output to stdout (colorized)
-panix eval -o processed.yaml  # Output to file (plain YAML)
-panix eval -t <tag>           # Evaluate only machines matching the tag
+panix eval
+panix eval --tags production --output derivations.json
 ```
 
-Everything [template](#template) does, plus:
+`eval` loads the project and applies its target filters. It prints a JSON array with the `installable` reference and `drv_path` for each distinct build target. The `.drv` path identifies the derivation, not a built system or package. Use `-c/--config` (or `PANIX_CONFIG`) to select the project and `--timeout` to set the time limit per target. `--output` has the same new-file-only behavior as `config eval`.
 
-- Loads and validates the full configuration
-- Validates flake URLs and configuration keys
-- Validates bootstrap disk encryption key local paths
-- Resolves inherited attributes, tags, and secrets
-- Filters out disabled and untagged parts of the configuration
-- Outputs the fully resolved configuration
-
-The `--validate.flakes` and `--validate.bootstrap-secrets` flags are opt-in on workflow commands (see [Deploy Flags](/cli/deploy/)); `panix eval` forces both on unconditionally.
-
-Use it to validate configuration before deploying, see the resolved configuration after inheritance and tag filtering, debug inheritance issues (which secrets, tags, and settings each machine receives), or as a CI/CD validation step.
+Evaluation uses the same flake output paths as `panix build`, but runs locally without custom build commands, build flags, or `build_on` routing. It may fetch flake inputs, but does not write lock files or contact the deployment machines. Outputs that require import from derivation fail rather than triggering a build. Use `panix config eval` for configuration and deployment preflight checks.
 
 ## inspect
 
@@ -80,7 +61,11 @@ Inspect machines (reachability, OS, architecture, generations):
 panix inspect
 ```
 
-Runs only the Inspect phase. Useful for verifying SSH connectivity and machine states before a full deploy.
+Runs only Inspect. To preview it without contacting targets, use `panix inspect --dry-run`.
+
+:::caution
+On a NixOS installer target with `hardware_config.path` set, Inspect can generate or replace a local hardware file and mark it for Git addition. `--dry-run-with-inspect` also runs Inspect for real.
+:::
 
 ## build
 
@@ -92,7 +77,7 @@ panix build
 
 Runs only the Build phase. Useful for pre-building without deploying.
 
-Pass `--out-links` (or set `flags.out_links` in `panix.yml`) to also leave GC-rooted outlinks for the built installables, so they survive garbage collection and are easy to inspect on disk. See [Build Outlinks](/configuration/nix-flags/#build-outlinks) for details.
+Pass `--out-links` (or set `flags.out_links = true;` in `panix.nix`) to leave GC-rooted outlinks for locally built installables. See [Build Outlinks](/configuration/nix-flags/#build-outlinks) for details.
 
 ## hardware-config
 
@@ -102,11 +87,11 @@ Regenerate the hardware config, without a deploy:
 panix hardware-config
 ```
 
-Use it when switching generators or migrating to another tool: changing `hardware_config.generate` and re-running replaces the stored file without a build, transfer, or activation.
+Use it when switching generators or migrating to another tool: changing `hardware_config.generate` and re-running replaces the stored file without a build, transfer, or activation. Panix marks the file for addition to Git, on a best-effort basis.
 
-It runs Inspect and then a hardware-config phase, so it has the usual TUI, console, and JSON output. The phase is not part of a deploy: Inspect already generates the file for a machine it finds in the NixOS installer, so this phase covers machines that are already installed. Machines without `hardware_config.path`, non-NixOS output types, and installer machines are skipped with the reason logged; a pre-kexec machine is an error, because the generator only exists inside the installer. Two machines may not share one path, and a run with no target fails instead of doing nothing.
+It runs Inspect and then a hardware-config phase. This phase is for already installed machines on types that support NixOS bootstrap. Inspect already captures hardware config for machines in the NixOS installer. A target that still needs kexec cannot run this command; bootstrap it instead. Set a distinct `hardware_config.path` for each target.
 
-`--dry-run` previews the commands without executing any. A generator that writes instead of printing is refused before any machine is contacted. See [Other Hardware Config Generators](/configuration/nix-flags/#other-hardware-config-generators).
+`--dry-run` previews the commands without running them. Panix rejects `nixos-generate-config` without `--show-hardware-config`. If you supply a different generator, make sure it prints a config to stdout and doesn't modify the target. See [Other Hardware Config Generators](/configuration/nix-flags/#other-hardware-config-generators).
 
 ## secrets
 
@@ -120,16 +105,16 @@ Runs Inspect, then the Secrets phase. Useful for updating secrets without a full
 
 ## rollback
 
-Rollback to a previous generation:
+Activate a selected generation. Rollback runs after Inspect and skips output types without a profile path:
 
 ```sh
-panix rollback               # Default: previous generation (--gen=-1)
+panix rollback               # Default: current generation number minus 1
 panix rollback --gen=0       # Current generation
-panix rollback --gen=-2      # Two generations before current
+panix rollback --gen=-2      # Current generation number minus 2
 panix rollback --gen=5       # Specific generation number
 ```
 
-`--gen` semantics: `0` is the current generation, `-N` is the Nth generation before current, and a positive `N` is a specific generation number.
+`--gen` counts generation numbers, not entries in a list. If the current generation is `10` and `9` was deleted, `--gen=-1` fails instead of selecting `8`.
 
 For rolling back automatically after a failed deploy, see [Auto Rollback](/guides/auto-rollback/).
 
@@ -141,7 +126,7 @@ View a snapshot in TUI:
 panix snapshot --path <snapshot-file.json>
 ```
 
-`--path` (`-p`) is required and points at a snapshot JSON file. See [Snapshots](/guides/snapshots/) for taking snapshots and the file format.
+`--path` (`-p`) is required and points at a snapshot JSON file. `--tui.themes-file` overrides the theme file path saved in the snapshot; pass `--tui.themes-file=` to use default theme discovery. Older snapshots still replay without their original project configuration. See [Snapshots](/guides/snapshots/) for theme lookup, capture, and file format details.
 
 ## completion
 

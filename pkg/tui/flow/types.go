@@ -119,7 +119,6 @@ type animationState struct {
 // with animated gradient backgrounds and status count lines beneath them.
 type PhaseFlow struct {
 	width         int
-	phases        []string
 	phaseNames    [][]byte
 	data          []PhaseData
 	styles        Styles
@@ -127,10 +126,8 @@ type PhaseFlow struct {
 	zonePrefix    string
 	zoneIDs       []zeroterm.ZoneID
 
-	cacheData   []PhaseData
-	cacheWidth  int
-	cacheSelIdx int
-	outDirty    bool
+	cacheData []PhaseData
+	outDirty  bool
 
 	content   *buffer.LinesBuf
 	animation animationState
@@ -142,7 +139,7 @@ type PhaseFlow struct {
 	zonedBuf   *buffer.LinesBuf
 	arrowBuf   *buffer.LinesBuf
 	joinBuf    *buffer.LinesBuf
-	lineBuf    *buffer.LineBuf
+	countBytes []byte
 	statusLine *buffer.LinesBuf
 	cellBufs   []*buffer.LinesBuf
 	parts      []*buffer.LinesBuf
@@ -160,7 +157,6 @@ func New() *PhaseFlow {
 		zonedBuf:      buffer.NewLinesBuf(),
 		arrowBuf:      buffer.NewLinesBuf(),
 		joinBuf:       buffer.NewLinesBuf(),
-		lineBuf:       buffer.NewLineBuf(),
 		statusLine:    buffer.NewLinesBuf(),
 	}
 }

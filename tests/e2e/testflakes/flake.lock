@@ -103,17 +103,17 @@
     },
     "nix-maid": {
       "locked": {
-        "lastModified": 1788342320,
-        "narHash": "sha256-mhjKZ+PqNInkCO9SFCQo0JO6H8FPosdokT1wePFvhxI=",
-        "owner": "viperML",
-        "repo": "nix-maid",
-        "rev": "92f983d34e183c32703aefd63d0884535988a53a",
-        "type": "github"
+        "lastModified": 1795368880,
+        "narHash": "sha256-KwipEAmXRwCpFccoUXkE7bw4Rg3Fqlm0GpSVNLlvCTU=",
+        "ref": "refs/heads/master",
+        "rev": "d104b7497d15a593c3b5d6200d392320d626892a",
+        "revCount": 139,
+        "type": "git",
+        "url": "https://codeberg.org/viperML/nix-maid"
       },
       "original": {
-        "owner": "viperML",
-        "repo": "nix-maid",
-        "type": "github"
+        "type": "git",
+        "url": "https://codeberg.org/viperML/nix-maid"
       }
     },
     "nixos-images": {

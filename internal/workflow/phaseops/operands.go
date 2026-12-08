@@ -4,8 +4,17 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/mihakrumpestar/panix/internal/runtimevars"
 	"github.com/pkg/errors"
 )
+
+// ExpandFlags names the config field on expansion errors. Each caller chooses
+// the variables it supplies and which expanded operands it must check.
+func ExpandFlags(field string, flags []string, vars runtimevars.Vars) ([]string, error) {
+	expanded, err := vars.ExpandList(flags)
+
+	return expanded, errors.Wrap(err, field)
+}
 
 // CommandInvokes reports whether command runs the named executable at any
 // position, through a wrapper such as env(1) or an absolute path.

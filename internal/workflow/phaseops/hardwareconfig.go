@@ -15,6 +15,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
+	"github.com/mihakrumpestar/panix/pkg/argv"
 	"github.com/mihakrumpestar/panix/pkg/shellquote"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog/log"
@@ -46,14 +47,13 @@ func GenerateHardwareConfig(exc *executioner.Executioner, machineI *machine.Mach
 		return ErrWriteModeGenerator
 	}
 
-	argv := append(machineI.MaybeSudo(), machineI.HardwareConfig.Generate.Command...)
-	argv = append(argv, machineI.HardwareConfig.Generate.Args...)
+	generator := machineI.HardwareConfig.Generate
 
 	err := exc.Exec(
 		"generate config",
 		"generating hardware config",
-		strings.Join(machineI.HardwareConfig.Generate.Command, " ")+" failed",
-		argv,
+		strings.Join(generator.Command, " ")+" failed",
+		argv.Argv(machineI.MaybeSudo(), generator.Command, generator.Args),
 		executioner.OnSuccess(func(commandLog *command.CommandLog) error {
 			writeErr := writeHardwareConfig(machineI.HardwareConfig.Path, commandLog.Output.String())
 			if writeErr != nil {
@@ -71,11 +71,8 @@ func GenerateHardwareConfig(exc *executioner.Executioner, machineI *machine.Mach
 		}),
 		executioner.OnDryRun(func() {}),
 	)
-	if err != nil {
-		return errors.Wrap(err, "hardware config generation failed")
-	}
 
-	return nil
+	return errors.Wrap(err, "hardware config generation failed")
 }
 
 // writeHardwareConfig validates captured output before writing it to path,
@@ -175,7 +172,7 @@ func IsWriteModeGenerator(generator attributes.Generator) bool {
 		return false
 	}
 
-	return !slices.Contains(slices.Concat(generator.Command, generator.Args), "--show-hardware-config")
+	return !slices.Contains(generator.Command, "--show-hardware-config") && !slices.Contains(generator.Args, "--show-hardware-config")
 }
 
 // hardwareConfigFromOutput validates captured output before it is written: the
@@ -196,13 +193,7 @@ func hardwareConfigFromOutput(output string) ([]byte, error) {
 	case strings.HasPrefix(trimmed, "{"):
 		// A module can also start with `{`, so a JSON parse failure falls
 		// through to the module checks instead of rejecting it here.
-		err := validateJSONReport(trimmed, firstLine)
-		if err == nil {
-			return []byte(trimmed + "\n"), nil
-		}
-
-		err = validateNixModule(trimmed, firstLine)
-		if err != nil {
+		if !isJSONReport(trimmed) && validateNixModule(trimmed, firstLine) != nil {
 			return nil, errors.Errorf("unexpected hardware config output (first line %q), it is neither a JSON report "+
 				"nor a NixOS module, so the captured PTY stream was cut off or polluted by stderr", firstLine)
 		}
@@ -219,23 +210,13 @@ func hardwareConfigFromOutput(output string) ([]byte, error) {
 	return []byte(trimmed + "\n"), nil
 }
 
-// validateJSONReport accepts a JSON object emitted by a report generator such as
-// nixos-facter. Parsing is the check: a truncated or stderr-polluted capture
-// fails it.
-func validateJSONReport(trimmed, firstLine string) error {
+// A report must be a nonempty JSON object, not a truncated or stderr-polluted capture.
+func isJSONReport(trimmed string) bool {
 	var report map[string]any
 
 	err := json.Unmarshal([]byte(trimmed), &report)
-	if err != nil {
-		return errors.Errorf("unexpected hardware config output (first line %q), it starts like a JSON report "+
-			"but does not parse, so the captured PTY stream was cut off or polluted by stderr: %v", firstLine, err)
-	}
 
-	if len(report) == 0 {
-		return errors.Errorf("unexpected hardware config output (first line %q), the JSON report is empty", firstLine)
-	}
-
-	return nil
+	return err == nil && len(report) != 0
 }
 
 // validateNixModule accepts nixos-generate-config's --show-hardware-config

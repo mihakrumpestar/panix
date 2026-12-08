@@ -30,30 +30,33 @@ func TestWaitTriggered(t *testing.T) {
 	assert.NoError(t, retry.Wait(ctx))
 }
 
-func TestWaitContextCanceled(t *testing.T) {
+func TestWaitContextErrors(t *testing.T) {
 	t.Parallel()
 
-	retry := NewTaskRetry()
-	ctx, cancel := context.WithCancel(context.Background())
+	t.Run("canceled", func(t *testing.T) {
+		t.Parallel()
 
-	cancel()
+		retry := NewTaskRetry()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
 
-	err := retry.Wait(ctx)
-	require.Error(t, err)
-	require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, retry.Wait(ctx), context.Canceled)
+	})
+
+	t.Run("deadline", func(t *testing.T) {
+		t.Parallel()
+
+		requireWaitDeadline(t, NewTaskRetry(), 5*time.Millisecond)
+	})
 }
 
-func TestWaitContextDeadline(t *testing.T) {
-	t.Parallel()
+func requireWaitDeadline(t *testing.T, retry *Retry, timeout time.Duration) {
+	t.Helper()
 
-	retry := NewTaskRetry()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	err := retry.Wait(ctx)
-	require.Error(t, err)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, retry.Wait(ctx), context.DeadlineExceeded)
 }
 
 func TestTriggerWakesOneWaiter(t *testing.T) {
@@ -62,83 +65,83 @@ func TestTriggerWakesOneWaiter(t *testing.T) {
 	retry := NewTaskRetry()
 	ctx := context.Background()
 
-	woken := make(chan struct{}, 1)
+	woken := make(chan error, 1)
 
 	go func() {
-		err := retry.Wait(ctx)
-		assert.NoError(t, err)
-
-		woken <- struct{}{}
+		woken <- retry.Wait(ctx)
 	}()
 
 	time.Sleep(5 * time.Millisecond)
 	retry.Trigger()
 
 	select {
-	case <-woken:
+	case err := <-woken:
+		require.NoError(t, err)
 	case <-time.After(100 * time.Millisecond):
 		assert.Fail(t, "waiter was not woken by Trigger")
 	}
 }
 
-func TestMultipleWaitTriggerCycles(t *testing.T) {
+func TestWaitTriggerCycles(t *testing.T) {
 	t.Parallel()
 
-	retry := NewTaskRetry()
-	ctx := context.Background()
+	tests := []struct {
+		name   string
+		cycles int
+		delay  time.Duration
+	}{
+		{"multiple cycles", 3, 2 * time.Millisecond},
+		{"wake then reset", 2, 5 * time.Millisecond},
+	}
 
-	for range 3 {
-		done := make(chan struct{})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-		go func() {
-			defer close(done)
+			retry := NewTaskRetry()
+			ctx := context.Background()
 
-			assert.NoError(t, retry.Wait(ctx))
-		}()
+			for idx := range tt.cycles {
+				done := make(chan error, 1)
 
-		time.Sleep(2 * time.Millisecond)
-		retry.Trigger()
+				go func() {
+					done <- retry.Wait(ctx)
+				}()
 
-		<-done
+				time.Sleep(tt.delay)
+				retry.Trigger()
+				assert.NoError(t, <-done, "cycle %d", idx+1)
+			}
+		})
 	}
 }
 
-func TestTriggerMultipleTimesSequential(t *testing.T) {
+func TestTriggerWakesAllWaiters(t *testing.T) {
 	t.Parallel()
 
 	retry := NewTaskRetry()
 	ctx := context.Background()
 
-	var waitGroup sync.WaitGroup
+	var wg sync.WaitGroup
 
-	count := 3
-	results := make([]error, count)
+	results := make([]error, 3)
 
-	for idx := range count {
-		waitGroup.Add(1)
-
-		go func(idx int) {
-			defer waitGroup.Done()
-
+	for idx := range results {
+		wg.Go(func() {
 			results[idx] = retry.Wait(ctx)
-		}(idx)
+		})
 	}
 
 	time.Sleep(5 * time.Millisecond)
 	retry.Trigger()
 
-	waitGroup.Wait()
+	wg.Wait()
 
 	for i, err := range results {
 		require.NoError(t, err, "wait goroutine %d", i)
 	}
 
-	ctx2, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-
-	err := retry.Wait(ctx2)
-	require.Error(t, err)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	requireWaitDeadline(t, retry, 10*time.Millisecond)
 }
 
 func TestConcurrentWaitAndTrigger(t *testing.T) {
@@ -150,27 +153,13 @@ func TestConcurrentWaitAndTrigger(t *testing.T) {
 	var waitGroup sync.WaitGroup
 
 	waitGroup.Go(func() {
-		err := retry.Wait(ctx)
-		assert.NoError(t, err)
+		assert.NoError(t, retry.Wait(ctx))
 	})
 
 	time.Sleep(5 * time.Millisecond)
 	retry.Trigger()
 
 	waitGroup.Wait()
-}
-
-func TestWaitReturnsWrappedError(t *testing.T) {
-	t.Parallel()
-
-	retry := NewTaskRetry()
-	ctx, cancel := context.WithCancel(context.Background())
-
-	cancel()
-
-	err := retry.Wait(ctx)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, context.Canceled)
 }
 
 func TestConcurrentTriggerNoPanic(t *testing.T) {
@@ -193,68 +182,13 @@ func TestConcurrentTriggerNoPanic(t *testing.T) {
 	waitGroup.Wait()
 }
 
-func TestTriggerBeforeWaitIsConsumed(t *testing.T) {
+func TestTriggerBeforeWaitIsNotQueued(t *testing.T) {
 	t.Parallel()
 
 	retry := NewTaskRetry()
-
 	retry.Trigger()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-
-	err := retry.Wait(ctx)
-	require.Error(t, err)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-}
-
-func TestTriggerBeforeWaitConsumedOnce(t *testing.T) {
-	t.Parallel()
-
-	retry := NewTaskRetry()
-
-	retry.Trigger()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-
-	err := retry.Wait(ctx)
-	require.Error(t, err)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel2()
-
-	err = retry.Wait(ctx2)
-	require.Error(t, err)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-}
-
-func TestTriggerWakesWaitThenResets(t *testing.T) {
-	t.Parallel()
-
-	retry := NewTaskRetry()
-	ctx := context.Background()
-
-	waitDone := make(chan error, 1)
-
-	go func() {
-		waitDone <- retry.Wait(ctx)
-	}()
-
-	time.Sleep(5 * time.Millisecond)
-	retry.Trigger()
-
-	require.NoError(t, <-waitDone)
-
-	newWaitDone := make(chan error, 1)
-
-	go func() {
-		newWaitDone <- retry.Wait(ctx)
-	}()
-
-	time.Sleep(5 * time.Millisecond)
-	retry.Trigger()
-
-	assert.NoError(t, <-newWaitDone)
+	for range 2 {
+		requireWaitDeadline(t, retry, 10*time.Millisecond)
+	}
 }
