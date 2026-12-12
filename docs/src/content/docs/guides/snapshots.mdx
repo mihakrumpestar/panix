@@ -11,16 +11,16 @@ Save a deployment's state and logs from the live TUI, then reopen them later to 
 Snapshots include resolved settings, command text, paths, and retained log output. Private file permissions are not redaction. Review and remove sensitive data before sending a snapshot to anyone or attaching it to an issue.
 :::
 
-A snapshot is a JSON replay record, not a `panix.nix` example. The [`examples`](https://github.com/mihakrumpestar/panix/tree/main/examples) directory contains past captures. This one is a trimmed historical example from Panix 0.12.0:
+Like [`config eval`](/cli/other-commands/#config-eval), snapshots store the fleet and custom output types as objects keyed by name. The `phases` array records the workflow plan. Each `phaseLogs` array preserves that scope's log order. An entry's `key` names a phase and its `value` contains the log, including the ordered `commandLogs` array. Here is a trimmed example:
 
 ```json
 {
   "nix": "nix (Nix) 2.35.3",
   "snapshot": {
-    "panix_version": "0.12.0",
-    "start_time": "2026-08-15T16:46:07.799909311+02:00",
+    "panixVersion": "<Panix version>",
+    "startTime": "2026-08-15T16:46:07.799909311+02:00",
     "reason": "manual",
-    "snapshot_time": "2026-08-15T16:47:10.796833231+02:00"
+    "snapshotTime": "2026-08-15T16:47:10.796833231+02:00"
   },
   "phases": ["inspect", "build", "transfer", "activate"],
   "flags": {
@@ -29,134 +29,57 @@ A snapshot is a JSON replay record, not a `panix.nix` example. The [`examples`](
     "output": "tui"
   },
   "fleet": {
-    "flakes": [
-      {
-        "key": "infra",
-        "value": {
-          "url": "../infra",
-          "installables": [
-            {
-              "key": "nixosConfigurations",
-              "value": [
-                {
-                  "key": "workstation",
-                  "value": {
-                    "machines": [
+    "flakes": {
+      "infra": {
+        "url": "../infra",
+        "installables": {
+          "nixosConfigurations": {
+            "workstation": {
+              "metaBuild": { "closure": "/nix/store/...-nixos-system-workstation" },
+              "machines": {
+                "workstation": {
+                  "ssh": { "hostname": "192.0.2.48", "port": 2222, "username": "root" },
+                  "metaInspect": {
+                    "sshConnectable": true,
+                    "isRoot": true,
+                    "architecture": "x86_64",
+                    "generations": { "current": 205 }
+                  },
+                  "logs": {
+                    "phaseLogs": [
                       {
-                        "key": "workstation",
+                        "key": "inspect",
                         "value": {
-                          "ssh": { "hostname": "192.0.2.48", "port": 2222, "username": "root" },
-                          "meta_inspect": {
-                            "reachable": true,
-                            "is_root": true,
-                            "bootstrapped": true,
-                            "architecture": "x86_64",
-                            "generations": { "current": 205 },
-                            "nixos": "26.11 (Zokor)",
-                            "kernel": "7.1.5"
-                          },
-                          "logs": {
-                            "phase_logs": [
-                              {
-                                "key": "inspect",
-                                "value": {
-                                  "command_logs": [
-                                    {
-                                      "description": "bootstrap detection",
-                                      "command": "ssh ... workstation 'cat' '/etc/os-release'",
-                                      "output": ["ID=nixos", "PRETTY_NAME=\"NixOS 26.11 (Zokor)\"", "VERSION=\"26.11 (Zokor)\""],
-                                      "time_and_state": { "duration": 11652245 }
-                                    }
-                                  ]
-                                }
-                              },
-                              {
-                                "key": "activate",
-                                "value": {
-                                  "command_logs": [
-                                    {
-                                      "description": "activate",
-                                      "command": "ssh ... workstation '/nix/store/.../bin/switch-to-configuration' 'switch'",
-                                      "output": [
-                                        "activating the configuration...",
-                                        "setting up /etc...",
-                                        "restarting the following user units: nixos-activation.service",
-                                        "the following new units were started: NetworkManager-dispatcher.service"
-                                      ],
-                                      "time_and_state": { "duration": 7738726666 }
-                                    }
-                                  ]
-                                }
-                              }
-                            ]
-                          },
-                          "machine_state": { "status": "done", "phase": "activate", "active_ssh": "regular" }
+                          "commandLogs": [{ "description": "inspect", "output": ["connected"] }]
                         }
                       },
                       {
-                        "key": "offline-host",
+                        "key": "activate",
                         "value": {
-                          "ssh": { "hostname": "offline-host", "port": 22, "username": "root" },
-                          "meta_inspect": {},
-                          "logs": {
-                            "phase_logs": [
-                              {
-                                "key": "inspect",
-                                "value": {
-                                  "command_logs": [
-                                    {
-                                      "description": "SSH reachability check",
-                                      "command": "",
-                                      "output": [],
-                                      "time_and_state": { "duration": 66892226, "end_error": "regular SSH is unreachable" }
-                                    }
-                                  ]
-                                }
-                              }
-                            ]
-                          },
-                          "machine_state": {
-                            "status": "failed",
-                            "status_msg": "SSH unreachable",
-                            "phase": "inspect",
-                            "error": "reachability check failed: regular SSH is unreachable"
-                          }
+                          "commandLogs": [
+                            {
+                              "description": "activate",
+                              "output": ["activating the configuration...", "setting up /etc..."],
+                              "timeAndState": { "duration": 7738726666 }
+                            }
+                          ]
                         }
                       }
-                    ],
-                    "meta_build": {
-                      "closure": "/nix/store/bh3m91dqz2390fwgmvda408f2dnl8p0s-nixos-system-workstation-26.11.20260802.6438090"
-                    },
-                    "logs": {
-                      "phase_logs": [
-                        {
-                          "key": "build",
-                          "value": {
-                            "command_logs": [
-                              {
-                                "description": "build system closure",
-                                "command": "nix ... build --no-link --print-out-paths ../infra#nixosConfigurations.workstation.config.system.build.toplevel",
-                                "output": ["/nix/store/...-nixos-system-workstation-..."],
-                                "time_and_state": { "duration": 51724055792 }
-                              }
-                            ]
-                          }
-                        }
-                      ]
-                    }
-                  }
+                    ]
+                  },
+                  "machineState": { "status": "done", "phase": "activate", "activeSsh": "regular" }
                 }
-              ]
+              }
             }
-          ]
+          }
         }
       }
-    ]
+    }
   }
 }
 ```
 
-Each machine carries `meta_inspect` (reachability, OS, architecture, generations), `machine_state` (status, phase, error), and `logs.phase_logs` with full command outputs; the installable adds `meta_build.closure` with the built store path.
+Each machine carries `metaInspect` (reachability, OS, architecture, generations), `machineState` (status, phase, error), and `logs.phaseLogs` with retained command outputs; the installable adds `metaBuild.closure` with the built store path.
 
 ## Taking Snapshots
 
@@ -178,13 +101,15 @@ Where `<reason>` is `manual`, `retry`, or `exit`, and `<suffix>` is a short rand
 
 ## Replaying a Snapshot
 
+To ensure compatibility, replay a snapshot with the same Panix version that captured it.
+
 ```sh
 panix snapshot --path panix-snapshot-1776379281-1776379290-manual-x7k2m9.json
 ```
 
 Replay opens the familiar TUI view with all phase statuses, build logs, command outputs, and machine stats frozen at the time the snapshot was taken. Phases and commands that were running at capture time also appear as running (loading spinners). The `r` (retry) and `ctrl+r` (restart) keybinds are disabled since the workflow is not running.
 
-Replay looks up the saved theme name using the standard [Nix theme lookup](/configuration/themes/). If the snapshot records an explicit `flags.tui.themes_file`, it replaces the local `panix-themes.nix`. Relative paths resolve from your working directory, not the snapshot's directory. Pass `--tui.themes-file ./other-themes.nix` to replace that path, or `--tui.themes-file=` to ignore it and discover themes in your working directory and user config.
+Replay looks up the saved theme name using the standard [Nix theme lookup](/configuration/themes/). The saved `flags.tui.themesFile`, if set, replaces the local `panix-themes.nix` on replay. Relative paths resolve from your working directory, not the snapshot's directory. Pass `--tui.themes-file ./other-themes.nix` to replace that path, or `--tui.themes-file=` to ignore it and discover themes in your working directory and user config.
 
 Missing or invalid theme files do not stop replay. If the saved theme cannot be found, Panix uses the built-in `panix` theme.
 
@@ -198,8 +123,8 @@ For the `panix snapshot` command, see [Other Commands](/cli/other-commands/); fo
 {
   flags.snapshot = {
     dir = "."; # Relative to where you run Panix.
-    on_retry = true;
-    on_exit = true;
+    onRetry = true;
+    onExit = true;
   };
 }
 ```

@@ -2,7 +2,7 @@ package tui
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"strings"
 	"sync"
 	"testing"
@@ -11,7 +11,6 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/flags"
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
@@ -337,7 +336,7 @@ func makeHeadlessProgressTestConfig(t *testing.T) *config.Config {
 
 	second := &machine.Machine{}
 	second.Init("m1", &first.Installable.Attributes)
-	first.Installable.Machines = append(first.Installable.Machines, tree.Entry[*machine.Machine]{Key: "m1", Value: second})
+	first.Installable.Machines.Set("m1", second)
 
 	for leaf := range conf.Fleet.AllMachines() {
 		leaf.Machine.SSH.Hostname = "localhost"

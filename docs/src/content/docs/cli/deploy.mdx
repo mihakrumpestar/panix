@@ -66,8 +66,8 @@ Flags:
                                    ($PANIX_DRY_RUN_WITH_INSPECT)
       --out-links                  Create GC root outlinks for built
                                    installables (like 'nix build --out-link')
-                                   in out_links_dir, structured as
-                                   <flake>/<output_type>/<name>. Nix skips
+                                   under <flake>/<output-type>/<name> in
+                                   the --out-links-dir directory. Nix skips
                                    outlinks for remote (non-local) build stores
                                    ($PANIX_OUT_LINKS)
       --out-links-dir=".panix"     Directory for build outlinks

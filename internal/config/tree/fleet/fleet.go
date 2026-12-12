@@ -1,23 +1,24 @@
 package fleet
 
 import (
+	"cmp"
 	"iter"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 )
 
 type Fleet struct {
 	attributes.Attributes
 
-	Flakes tree.Entries[*flake.Flake] `json:"flakes"`
+	Flakes *atomicorderedmap.Dict[*flake.Flake] `json:"flakes"`
 
 	// Internal
-	Logs *logs.Logs `json:"logs,omitempty"`
+	Logs *logs.Logs `json:"logs,omitzero"`
 
 	// Machine rows in topology order, reused by the progress/render caller.
 	CacheMachineInfos []MachineInfo `json:"-"`
@@ -28,33 +29,36 @@ func (f *Fleet) Init() {
 	f.Logs = logs.New()
 }
 
-// PostUnmarshalInit recomputes derived state that is not serialized (json:"-").
-// Must be called after JSON deserialization (e.g. snapshot loading).
+// PostUnmarshalInit fills missing snapshot identities and restores derived state.
 func (f *Fleet) PostUnmarshalInit() {
 	f.RebuildPhaseXpaths()
 	f.Logs.PostUnmarshalInit()
 
-	for _, entry := range f.Flakes {
-		flakeV := entry.Value
+	for flakeKey, flakeV := range f.Flakes.All {
 		if flakeV == nil {
 			continue
 		}
 
+		flakeV.FillMissingIdentity(flakeKey, &f.Attributes)
 		flakeV.RebuildPhaseXpaths()
 		flakeV.Logs.PostUnmarshalInit()
 
-		for _, installableEntry := range flakeV.AllInstallables() {
+		for typeKey, installableEntry := range flakeV.AllInstallables() {
 			cfg := installableEntry.Value
 			if cfg == nil {
 				continue
 			}
 
+			cfg.FillMissingIdentity(installableEntry.Key, &flakeV.Attributes, typeKey)
+			cfg.Name = cmp.Or(cfg.Name, installable.AttributeName(installableEntry.Key))
+			cfg.Type = cmp.Or(cfg.Type, installable.FlakeOutputType(typeKey))
 			cfg.RebuildPhaseXpaths()
 			cfg.Logs.PostUnmarshalInit()
 
-			for _, mach := range cfg.Machines {
-				if mach.Value != nil {
-					mach.Value.PostUnmarshalInit()
+			for machineKey, mach := range cfg.Machines.All {
+				if mach != nil {
+					mach.FillMissingIdentity(machineKey, &cfg.Attributes)
+					mach.PostUnmarshalInit()
 				}
 			}
 		}
@@ -65,17 +69,16 @@ func (f *Fleet) ResetState() {
 	f.Logs.Clear()
 	f.CacheMachineInfos = nil
 
-	for _, flakeEntry := range f.Flakes {
-		flakeV := flakeEntry.Value
+	for _, flakeV := range f.Flakes.All {
 		flakeV.Logs.Clear()
 
 		for _, installableEntry := range flakeV.AllInstallables() {
 			inst := installableEntry.Value
 			inst.Logs.Clear()
 
-			for _, mach := range inst.Machines {
-				mach.Value.Logs.Clear()
-				mach.Value.MetaInspect.Clear()
+			for _, mach := range inst.Machines.All {
+				mach.Logs.Clear()
+				mach.MetaInspect.Clear()
 			}
 		}
 	}
@@ -89,10 +92,11 @@ type FleetLeaf struct {
 	Machine     *machine.Machine
 }
 
+// AllMachines visits non-nil machine leaves in topology order.
+// The maps being traversed are read-locked while yielding. Do not call their methods inside the loop.
 func (f *Fleet) AllMachines() iter.Seq[*FleetLeaf] {
 	return func(yield func(*FleetLeaf) bool) {
-		for _, flakeEntry := range f.Flakes {
-			flakeV := flakeEntry.Value
+		for _, flakeV := range f.Flakes.All {
 			if flakeV == nil {
 				continue
 			}
@@ -103,8 +107,8 @@ func (f *Fleet) AllMachines() iter.Seq[*FleetLeaf] {
 					continue
 				}
 
-				for _, mach := range inst.Machines {
-					if mach.Value != nil && !yield(&FleetLeaf{flakeV, inst, mach.Value}) {
+				for _, mach := range inst.Machines.All {
+					if mach != nil && !yield(&FleetLeaf{flakeV, inst, mach}) {
 						return
 					}
 				}

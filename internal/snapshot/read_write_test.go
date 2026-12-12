@@ -1,6 +1,8 @@
 package snapshot
 
 import (
+	"encoding/json/v2"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,115 +15,191 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/theme"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
+	"github.com/mihakrumpestar/panix/internal/logs/stats"
 	"github.com/mihakrumpestar/panix/internal/phase"
+	"github.com/mihakrumpestar/panix/pkg/jsonerror"
+	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-//nolint:paralleltest // isolateReadEnvironment uses t.Chdir/t.Setenv.
-func TestReadReplaysLegacyExample(t *testing.T) {
-	example, err := filepath.Abs(filepath.Join("..", "..", "examples", "panix-snapshot-1786805167-1786805230-manual-x7k2m9.json"))
+//nolint:paralleltest // isolateReadEnvironment and nixInvocationCanary use t.Chdir/t.Setenv.
+func TestReadRejectsInvalidFleetBeforeResolvingThemes(t *testing.T) {
+	workDir, _ := isolateReadEnvironment(t)
+	marker := nixInvocationCanary(t)
+
+	path := writeReadFixture(t, workDir, "invalid.json", `{"flags":{"tui":{"theme":"custom"}},"fleet":[]}`)
+	themesFile := writeReadFixture(t, workDir, "theme.nix", "{ themes.custom = {}; }")
+	conf, err := Read(path, &themesFile)
+	require.ErrorContains(t, err, "failed to decode snapshot")
+	assert.Nil(t, conf)
+	require.NoFileExists(t, marker, "an invalid snapshot must not resolve themes")
+}
+
+func TestReadReplaysFixture(t *testing.T) {
+	t.Parallel()
+
+	themesFile := filepath.Join(t.TempDir(), "missing-themes.nix")
+	conf, err := Read(filepath.Join("testdata", "replay.json"), &themesFile)
 	require.NoError(t, err)
 
-	isolateReadEnvironment(t)
+	assertReplayMachineRows(t, conf)
 
-	conf, err := Read(example, nil)
+	replay, err := Read(writeSnapshot(t, t.TempDir(), conf), &themesFile)
 	require.NoError(t, err)
-	requireBuiltinTheme(t, conf, theme.DefaultName)
+	requireBuiltinTheme(t, replay, theme.DefaultName)
 
-	assert.Equal(t, []phase.Phase{phase.Inspect, phase.Build, phase.Transfer, phase.Activate}, conf.Phases)
-	require.NotNil(t, conf.Fleet)
-	require.Len(t, conf.Fleet.CacheMachineInfos, 2)
-	assert.Nil(t, conf.Fleet.Logs, "the older snapshot lacks the live fleet log")
+	assert.Equal(t, "fixture", replay.Snapshot.PanixVersion)
+	assert.Equal(t, "2024-01-01T00:00:00Z", replay.Snapshot.StartTime.Format(time.RFC3339))
+	assert.Equal(t, "2024-01-01T00:00:08Z", replay.Snapshot.SnapshotTime.Format(time.RFC3339))
+	require.NotNil(t, replay.Snapshot.WorkflowError)
+	assert.Equal(t, "recorded probe failure", replay.Snapshot.WorkflowError.Error())
 
-	const capturedDuration = 42 * time.Second
-
-	for leaf := range conf.Fleet.AllMachines() {
-		assert.NotEmpty(t, leaf.Machine.PhaseXpaths[phase.Transfer].String())
-		assert.NotEmpty(t, leaf.Installable.PhaseXpaths[phase.Build].String())
-		assert.Positive(t, leaf.Machine.Logs.PhaseLogs.Len())
-
-		if leaf.Machine.Name.String() == "workstation" {
-			// Give the recording values a live fold would not produce.
-			leaf.Machine.State.Update(func(state *machine.State) { state.StatusMsg = "captured status" })
-			leaf.Machine.Logs.TAS.SetDuration(capturedDuration)
-		}
-	}
-
-	replay, err := Read(writeSnapshot(t, t.TempDir(), conf), nil)
-	require.NoError(t, err)
-
-	rows := replay.Fleet.CacheMachineInfos
-	require.Len(t, rows, 2)
-	assert.Equal(t, "workstation", rows[0].MachineName.String())
-	assert.Equal(t, "x86_64", rows[0].MetaInspect.Architecture.String())
-	assert.Equal(t, "captured status", rows[0].State.StatusMsg.String())
-	assert.Equal(t, capturedDuration, rows[0].Duration)
-	assert.Equal(t, "offline-host", rows[1].MachineName.String())
-	assert.Equal(t, "SSH unreachable", rows[1].State.StatusMsg.String())
+	_, exists := replay.OutputTypes.Get("exampleOutputs")
+	assert.True(t, exists)
+	assert.Equal(t, []phase.Phase{phase.Inspect, phase.Build}, replay.Phases)
+	require.NotNil(t, replay.Fleet)
+	assert.Nil(t, replay.Fleet.Logs, "the recording lacks the live fleet log")
+	assertReplayMachineRows(t, replay)
 
 	for leaf := range replay.Fleet.AllMachines() {
-		if leaf.Machine.Name.String() == "workstation" {
-			assertLegacyInspectCommands(t, leaf.Machine)
+		assert.NotEmpty(t, leaf.Machine.PhaseXpaths[phase.Transfer].String())
+		assert.NotEmpty(t, leaf.Installable.PhaseXpaths[phase.Build].String())
+
+		if leaf.Machine.Name.String() != "sample-node" {
+			continue
 		}
+
+		require.NotNil(t, leaf.Installable.MetaBuild)
+		assert.Equal(t, "fixture-output", leaf.Installable.MetaBuild.Closure)
+		requireReplayCommand(t, leaf.Installable.Logs, phase.Build, "demo/nixosConfigurations/demo-system/build/0/assemble")
+		cmd := requireReplayCommand(t, leaf.Machine.Logs, phase.Inspect, "demo/nixosConfigurations/demo-system/sample-node/inspect/0/probe")
+		assert.Equal(t, "probe", cmd.Description)
+		require.NotNil(t, cmd.TimeAndState)
+		duration, durationErr := cmd.TimeAndState.Load().Duration()
+		require.NoError(t, durationErr)
+		assert.Equal(t, time.Second, duration)
 	}
 }
 
-func assertLegacyInspectCommands(t *testing.T, m *machine.Machine) {
+func assertReplayMachineRows(t *testing.T, replay *config.Config) {
 	t.Helper()
 
-	log, ok := m.Logs.PhaseLogs.Get(phase.Inspect)
+	const capturedDuration = 42 * time.Second // Unlike the wall-clock delta in the fixture, which is 7s.
+
+	rows := replay.Fleet.CacheMachineInfos
+	require.Len(t, rows, 2)
+
+	offline, sample := rows[0], rows[1]
+	assert.Equal(t, "offline-node", offline.MachineName.String(), "names determine row order, not JSON member order")
+	assert.Equal(t, stats.Failed, offline.State.Status)
+	assert.Equal(t, "recorded unreachable", offline.State.StatusMsg.String())
+	assert.Equal(t, "sample-node", sample.MachineName.String())
+	assert.Equal(t, "aarch64", sample.MetaInspect.Architecture.String())
+	assert.True(t, sample.MetaInspect.SSHConnectable)
+	assert.True(t, sample.MetaInspect.IsRoot)
+	assert.Equal(t, stats.Done, sample.State.Status)
+	assert.Equal(t, machine.SSHTypeRegular, sample.State.ActiveSSH)
+	assert.Equal(t, "recorded ready", sample.State.StatusMsg.String())
+	assert.Equal(t, capturedDuration, sample.Duration)
+}
+
+func TestReadKeepsRecordedIdentities(t *testing.T) {
+	t.Parallel()
+
+	const fixture = `{"fleet":{"flakes":{"flake-key":{
+		"name":"saved flake","xpath":"archive/root",
+		"installables":{"group-key":{"output-key":{
+			"name":"saved output","type":"saved type","xpath":"archive/output",
+			"preset":{"buildPath":"saved.path"},
+			"machines":{
+				"host-key":{"name":"saved host","xpath":"archive/host"},
+				"other-key":{"name":"other host"}
+			}
+		}}}
+	}}}}`
+
+	path := writeReadFixture(t, t.TempDir(), "identities.json", fixture)
+	conf, err := Read(path, nil)
+	require.NoError(t, err)
+
+	rows := conf.Fleet.CacheMachineInfos
+	require.Len(t, rows, 2)
+	assert.Equal(t, "saved flake", rows[0].FlakeName.String())
+	assert.Equal(t, "saved type", rows[0].OutputType.String())
+	assert.Equal(t, "saved output", rows[0].OutputName.String())
+	assert.Equal(t, "saved host", rows[0].MachineName.String())
+	assert.Equal(t, "archive/host", rows[0].Xpath.String())
+	assert.Equal(t, "other host", rows[1].MachineName.String())
+	assert.Equal(t, "archive/output/other-key", rows[1].Xpath.String())
+
+	for leaf := range conf.Fleet.AllMachines() {
+		assert.Equal(t, "saved.path", leaf.Installable.Preset.BuildPath)
+		assert.Equal(t, "archive/root/inspect", leaf.Flake.PhaseXpaths[phase.Inspect].String())
+		assert.Equal(t, "archive/output/build", leaf.Installable.PhaseXpaths[phase.Build].String())
+		assert.Equal(t, leaf.Machine.Xpath.String()+"/inspect", leaf.Machine.PhaseXpaths[phase.Inspect].String())
+	}
+}
+
+func requireReplayCommand(t *testing.T, recordedLogs *logs.Logs, logPhase phase.Phase, xpath string) *command.CommandLog {
+	t.Helper()
+
+	require.NotNil(t, recordedLogs)
+	log, ok := recordedLogs.PhaseLogs.Get(logPhase)
 	require.True(t, ok)
+	require.NotNil(t, log)
 
-	var descriptions []string
+	cmd, ok := log.CommandLogs.Get(0)
+	require.True(t, ok)
+	require.NotNil(t, cmd)
+	assert.Equal(t, xpath, cmd.Xpath.String())
+	assert.Equal(t, xpath+"/label", cmd.LabelXpath.String())
+	assert.Equal(t, xpath+"/output", cmd.OutputXpath.String())
+	assert.Equal(t, xpath+"/error", cmd.ErrorXpath.String())
 
-	log.CommandLogs.ForEach(func(_ int, cmd *command.CommandLog) bool {
-		descriptions = append(descriptions, cmd.Description)
-		assert.NotEmpty(t, cmd.Xpath.String())
-		assert.Equal(t, cmd.Xpath.NewXpathWithAppend("label"), cmd.LabelXpath)
-		assert.Equal(t, cmd.Xpath.NewXpathWithAppend("output"), cmd.OutputXpath)
-		assert.Equal(t, cmd.Xpath.NewXpathWithAppend("error"), cmd.ErrorXpath)
-
-		return true
-	})
-	assert.Equal(t, []string{
-		"SSH reachability check", "SSH connect", "architecture", "superuser check",
-		"bootstrap detection", "validate SSH config upon detected machine state",
-		"system info", "kernel version", "list generations",
-	}, descriptions)
+	return cmd
 }
 
 func TestReadRestoresFleetAndFlakeCommandXpaths(t *testing.T) {
 	t.Parallel()
 
 	const fixture = `{
+  "extraMetadata": true,
   "fleet": {
-    "logs": {"phase_logs": [
-      {"key": "inspect", "value": {"command_logs": [{"xpath": "inspect/0/check", "output": ["fleet"]}, null]}}
+    "logs": {"phaseLogs": [
+      {"key": "inspect", "value": {"commandLogs": [{"xpath": "inspect/0/check", "output": ["fleet"], "extraField": 1}, null]}}
     ]},
-    "flakes": [
-      {"key": "example", "value": {
+    "flakes": {
+      "example": {
         "xpath": "example",
-        "logs": {"phase_logs": [
-          {"key": "build", "value": {"command_logs": [{"xpath": "example/build/0/check", "output": ["flake"]}]}},
+        "logs": {"phaseLogs": [
+          {"key": "build", "value": {"commandLogs": [{"xpath": "example/build/0/check", "output": ["flake"]}]}},
           {"key": "inspect", "value": null},
-          {"key": "activate", "value": {"command_logs": null}}
+          {"key": "activate", "value": {"commandLogs": null}}
         ]},
-        "installables": [{"key": "nixosConfigurations", "value": [{"key": "workstation", "value": {}}]}]
-      }},
-      {"key": "legacy", "value": {"logs": null}}
-    ]
+        "installables": {"nixosConfigurations": {"workstation": {"extraField": 1}}}
+      },
+      "legacy": {"logs": null}
+    }
   }
 }`
 
 	path := writeReadFixture(t, t.TempDir(), "scoped-logs.json", fixture)
 	conf, err := Read(path, nil)
 	require.NoError(t, err)
-	require.Len(t, conf.Fleet.Flakes, 2)
+	require.Equal(t, 2, conf.Fleet.Flakes.Len())
 
-	exampleFlake := conf.Fleet.Flakes[0].Value
-	assert.Nil(t, exampleFlake.Installables[0].Value[0].Value.Logs, "the installable lacks recorded logs")
-	assert.Nil(t, conf.Fleet.Flakes[1].Value.Logs, "the flake lacks recorded logs")
+	exampleFlake, ok := conf.Fleet.Flakes.Get("example")
+	require.True(t, ok)
+	configurations, ok := exampleFlake.Installables.Get("nixosConfigurations")
+	require.True(t, ok)
+	workstation, ok := configurations.Get("workstation")
+	require.True(t, ok)
+	assert.Nil(t, workstation.Logs, "the installable lacks recorded logs")
+
+	legacy, ok := conf.Fleet.Flakes.Get("legacy")
+	require.True(t, ok)
+	assert.Nil(t, legacy.Logs, "the flake lacks recorded logs")
 
 	for _, scope := range []struct {
 		logs  *logs.Logs
@@ -131,16 +209,99 @@ func TestReadRestoresFleetAndFlakeCommandXpaths(t *testing.T) {
 		{conf.Fleet.Logs, phase.Inspect, "inspect/0/check"},
 		{exampleFlake.Logs, phase.Build, "example/build/0/check"},
 	} {
-		phaseLog, ok := scope.logs.PhaseLogs.Get(scope.phase)
-		require.True(t, ok)
-
-		cmd, ok := phaseLog.CommandLogs.Get(0)
-		require.True(t, ok)
-		assert.Equal(t, scope.xpath, cmd.Xpath.String())
-		assert.Equal(t, scope.xpath+"/label", cmd.LabelXpath.String())
-		assert.Equal(t, scope.xpath+"/output", cmd.OutputXpath.String())
-		assert.Equal(t, scope.xpath+"/error", cmd.ErrorXpath.String())
+		requireReplayCommand(t, scope.logs, scope.phase, scope.xpath)
 	}
+}
+
+func TestSnapshotRoundTripKeepsPhaseLogOrderAtEveryScope(t *testing.T) {
+	t.Parallel()
+
+	const records = `{"phaseLogs":[
+		{"key":"transfer","value":null},
+		{"key":"inspect","value":null},
+		{"key":"activate","value":null},
+		{"key":"future","value":null}
+	]}`
+
+	const fixture = `{
+		"phases": ["inspect", "transfer"],
+		"fleet": {
+			"logs": %s,
+			"flakes": {"example": {"logs": %s, "installables": {
+				"packages": {"app": {"logs": %s, "machines": {"host": {"logs": %s}}}}
+			}}}
+		}
+	}`
+
+	path := writeReadFixture(t, t.TempDir(), "order.json", fmt.Sprintf(fixture, records, records, records, records))
+	conf, err := Read(path, nil)
+	require.NoError(t, err)
+
+	replay, err := Read(writeSnapshot(t, t.TempDir(), conf), nil)
+	require.NoError(t, err)
+	assert.Equal(t, []phase.Phase{phase.Inspect, phase.Transfer}, replay.Phases)
+
+	flk, ok := replay.Fleet.Flakes.Get("example")
+	require.True(t, ok)
+	packages, ok := flk.Installables.Get("packages")
+	require.True(t, ok)
+	output, ok := packages.Get("app")
+	require.True(t, ok)
+	host, ok := output.Machines.Get("host")
+	require.True(t, ok)
+
+	for _, scope := range []*logs.Logs{replay.Fleet.Logs, flk.Logs, output.Logs, host.Logs} {
+		require.NotNil(t, scope)
+
+		var actual []phase.Phase
+
+		for p, log := range scope.PhaseLogs.All {
+			assert.Nil(t, log, "null log for %s must stay null", p)
+
+			actual = append(actual, p)
+		}
+
+		assert.Equal(t, []phase.Phase{phase.Transfer, phase.Inspect, phase.Activate, "future"}, actual)
+	}
+}
+
+func TestSnapshotRoundTripKeepsCommandLists(t *testing.T) {
+	t.Parallel()
+
+	const fixture = `{"fleet":{"logs":{"phaseLogs":[
+		{"key":"build","value":{"commandLogs":[]}},
+		{"key":"inspect","value":{"commandLogs":null}},
+		{"key":"transfer","value":{}},
+		{"key":"activate","value":{"commandLogs":[null,{"description":"switch"},null]}}
+	]}}}`
+
+	path := writeReadFixture(t, t.TempDir(), "commands.json", fixture)
+	conf, err := Read(path, nil)
+	require.NoError(t, err)
+
+	replay, err := Read(writeSnapshot(t, t.TempDir(), conf), nil)
+	require.NoError(t, err)
+
+	records := replay.Fleet.Logs.PhaseLogs.Records()
+	for _, key := range []phase.Phase{phase.Build, phase.Inspect, phase.Transfer, phase.Activate} {
+		require.NotNil(t, records[key], "missing %s log", key)
+	}
+
+	assert.NotNil(t, records[phase.Build].CommandLogs, "an explicit empty array must not become null")
+	assert.Zero(t, records[phase.Build].CommandLogs.Length())
+	assert.Nil(t, records[phase.Inspect].CommandLogs, "null must not become an empty array")
+	assert.Nil(t, records[phase.Transfer].CommandLogs, "an absent list must not become an empty array")
+
+	commands := records[phase.Activate].CommandLogs
+	require.Equal(t, 3, commands.Length())
+	first, _ := commands.Get(0)
+	middle, _ := commands.Get(1)
+	last, _ := commands.Get(2)
+
+	assert.Nil(t, first)
+	require.NotNil(t, middle)
+	assert.Equal(t, "switch", middle.Description)
+	assert.Nil(t, last)
 }
 
 //nolint:paralleltest // isolateReadEnvironment and nixInvocationCanary use t.Chdir/t.Setenv.
@@ -168,6 +329,31 @@ func newSnapshotTestConfig() *config.Config {
 	conf.Snapshot.Reason = config.SnapshotReasonManual
 
 	return conf
+}
+
+func TestWriteMatchesConfigJSON(t *testing.T) {
+	t.Parallel()
+
+	conf := newSnapshotTestConfig()
+	path := writeSnapshot(t, t.TempDir(), conf)
+	data, err := os.ReadFile(path) //nolint:gosec // path is the test-produced snapshot
+	require.NoError(t, err)
+
+	configJSON, err := json.Marshal(conf, json.FormatNilMapAsNull(true), json.FormatNilSliceAsNull(true))
+	require.NoError(t, err)
+	assert.JSONEq(t, string(configJSON), string(data))
+}
+
+func TestSnapshotRoundTripWithNonUTF8CommandError(t *testing.T) {
+	t.Parallel()
+
+	conf := newSnapshotTestConfig()
+	conf.Snapshot.WorkflowError = jsonerror.New(errors.New("probe failed: a\xffb"))
+
+	replay, err := Read(writeSnapshot(t, t.TempDir(), conf), nil)
+	require.NoError(t, err)
+	require.EqualError(t, replay.Snapshot.WorkflowError, "probe failed: a\ufffdb")
+	require.EqualError(t, conf.Snapshot.WorkflowError, "probe failed: a\xffb")
 }
 
 // TestWriteCreatesMissingDir pins the contract snapshot.dir validation relies

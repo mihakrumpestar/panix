@@ -1,8 +1,8 @@
 {
   flags = {
     tags = [ "web" ];
-    dry_run = true;
+    dryRun = true;
     output = "json";
-    skip_phases = [ "activate" ];
+    skipPhases = [ "activate" ];
   };
 }

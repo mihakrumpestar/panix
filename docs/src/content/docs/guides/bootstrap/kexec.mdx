@@ -11,13 +11,13 @@ Kexec loads the installer kernel and initramfs into memory, bypassing the BIOS/U
 
 ## SSH After Kexec
 
-Panix reconnects using the bootstrap SSH endpoint, or regular SSH for a forced run without an alternate endpoint, with `bootstrap.kexec.ssh_port` (default `22`). If you rely on a port change, use an explicit endpoint rather than an SSH alias. Verify the installer host key before trusting the new connection.
+Panix reconnects using the bootstrap SSH endpoint, or regular SSH for a forced run without an alternate endpoint, with `bootstrap.kexec.sshPort` (default `22`). If you rely on a port change, use an explicit endpoint rather than an SSH alias. Verify the installer host key before trusting the new connection.
 
 If your custom kexec installer uses a different SSH port, set it on the machine:
 
 ```nix
 {
-  bootstrap.kexec.ssh_port = 22222;
+  bootstrap.kexec.sshPort = 22222;
 }
 ```
 
@@ -29,8 +29,8 @@ To use a custom kexec tarball, set its URL on the machine:
 {
   bootstrap.kexec = {
     image = "https://example.com/custom-kexec-$PANIX_ARCH.tar.gz";
-    extra_flags = [ "--no-sync" ];
-    ssh_port = 22;
+    extraFlags = [ "--no-sync" ];
+    sshPort = 22;
   };
 }
 ```

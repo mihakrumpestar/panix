@@ -1,7 +1,7 @@
 package atomictimeandstate
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"sync"
 	"testing"
 	"time"
@@ -187,7 +187,23 @@ func TestMarshalJSON(t *testing.T) {
 
 	require.NoError(t, json.Unmarshal(data, &result), "unmarshal result error")
 
-	assert.Contains(t, result, "start_time", "MarshalJSON() missing start_time field")
+	assert.Contains(t, result, "startTime", "MarshalJSON() missing startTime field")
+}
+
+func TestTimeAndStateJSON(t *testing.T) {
+	t.Parallel()
+
+	var state TimeAndState
+
+	// One nanosecond past the largest consecutive integer representable by float64.
+	require.NoError(t, json.Unmarshal([]byte(`{"duration":9007199254740993,"endError":""}`), &state))
+	assert.Equal(t, time.Duration(9_007_199_254_740_993), state.DurationCache)
+	require.NotNil(t, state.EndError)
+
+	data, err := json.Marshal(state)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"duration":9007199254740993`)
+	assert.Contains(t, string(data), `"endError":""`)
 }
 
 func TestUnmarshalJSON(t *testing.T) {
@@ -206,27 +222,29 @@ func TestUnmarshalJSON(t *testing.T) {
 			startTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 			endTime := time.Date(2024, 1, 1, 0, 0, 5, 0, time.UTC)
 			data := map[string]any{
-				"start_time": startTime.Format(time.RFC3339Nano),
-				"end_time":   endTime.Format(time.RFC3339Nano),
-				"duration":   5_000_000_000,
+				"startTime": startTime.Format(time.RFC3339Nano),
+				"endTime":   endTime.Format(time.RFC3339Nano),
+				"duration":  5_000_000_000,
 			}
 
 			if tt.expectedErr != "" {
-				data["end_error"] = tt.expectedErr
+				data["endError"] = tt.expectedErr
 			}
 
 			jsonData, err := json.Marshal(data)
 			require.NoError(t, err, "marshal test data error")
 
-			tas := New()
-			require.NoError(t, json.Unmarshal(jsonData, tas), "UnmarshalJSON() error")
+			var tas AtomicTimeAndState
+
+			require.NoError(t, json.Unmarshal(jsonData, &tas), "UnmarshalJSON() error")
 
 			loaded := tas.Load()
+			assert.Equal(t, 5*time.Second, loaded.DurationCache)
 			assert.True(t, loaded.HasStarted(), "UnmarshalJSON() should set StartTime")
 			assert.True(t, loaded.IsFinished(), "UnmarshalJSON() should set EndTime")
 
 			if tt.expectedErr == "" {
-				assert.Nil(t, loaded.EndError, "EndError without end_error in JSON")
+				assert.Nil(t, loaded.EndError, "EndError without endError in JSON")
 			} else {
 				require.NotNil(t, loaded.EndError, "UnmarshalJSON() should set EndError")
 				assert.Equal(t, tt.expectedErr, loaded.EndError.Error(), "EndError.Error()")
@@ -240,7 +258,7 @@ func TestUnmarshalJSONNilReceiver(t *testing.T) {
 
 	var tas *AtomicTimeAndState
 
-	err := json.Unmarshal([]byte(`{"start_time":"2024-01-01T00:00:00Z"}`), tas)
+	err := json.Unmarshal([]byte(`{"startTime":"2024-01-01T00:00:00Z"}`), tas)
 	assert.Error(t, err, "UnmarshalJSON on nil receiver should return error")
 }
 

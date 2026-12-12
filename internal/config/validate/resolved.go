@@ -36,9 +36,9 @@ func validateResolvedValues(fleetConfig *fleet.Fleet, effective *flags.Flags) er
 	validateEffectiveFlags(&issues, effective)
 
 	// This precheck applies even when Nix probes are disabled.
-	for _, entry := range fleetConfig.Flakes {
-		if url := entry.Value.URL; scalarValidator.Var(url, "omitempty,uri|dir") != nil {
-			issues.add(fmt.Sprintf("fleet.%q.url", entry.Key),
+	for name, flk := range fleetConfig.Flakes.All {
+		if url := flk.URL; scalarValidator.Var(url, "omitempty,uri|dir") != nil {
+			issues.add(fmt.Sprintf("fleet.%q.url", name),
 				"must be a valid URL or an existing local directory, got: "+url)
 		}
 	}
@@ -72,7 +72,7 @@ func validateEffectiveFlags(issues *resolvedErrors, effective *flags.Flags) {
 		issues.add("flags.snapshot.dir", fmt.Sprintf("must be a directory path, got: %q", dir))
 	}
 
-	issues.filePath("flags.logging.log_file", effective.LogFile)
+	issues.filePath("flags.logging.logFile", effective.LogFile)
 	issues.filePath("flags.profile.cpu", effective.Profile.CPU)
 	issues.filePath("flags.profile.mem", effective.Profile.Mem)
 	issues.filePath("flags.profile.block", effective.Profile.Block)
@@ -80,7 +80,7 @@ func validateEffectiveFlags(issues *resolvedErrors, effective *flags.Flags) {
 	issues.filePath("flags.profile.goroutine", effective.Profile.Goroutine)
 
 	if interval := effective.ProgressInterval; interval != nil && *interval < 0 {
-		issues.add("flags.logging.progress_interval", "must be nonnegative (0s disables progress logs)")
+		issues.add("flags.logging.progressInterval", "must be nonnegative (0s disables progress logs)")
 	}
 
 	validateRuntimeTimeouts(issues, effective.Runtime)
@@ -88,19 +88,19 @@ func validateEffectiveFlags(issues *resolvedErrors, effective *flags.Flags) {
 
 func validateRuntimeTimeouts(issues *resolvedErrors, runtime flags.Runtime) {
 	if runtime.DisconnectTimeout == 0 {
-		issues.add("flags.runtime.disconnect_timeout", "must not be zero")
+		issues.add("flags.runtime.disconnectTimeout", "must not be zero")
 	}
 
 	if runtime.ReconnectTimeout == 0 {
-		issues.add("flags.runtime.reconnect_timeout", "must not be zero")
+		issues.add("flags.runtime.reconnectTimeout", "must not be zero")
 	}
 
 	if runtime.SSHReachabilityTimeout == 0 {
-		issues.add("flags.runtime.ssh_reachability_timeout", "must not be zero")
+		issues.add("flags.runtime.sshReachabilityTimeout", "must not be zero")
 	}
 
 	if runtime.FlakeValidationTimeout == 0 {
-		issues.add("flags.runtime.flake_validation_timeout", "must not be zero")
+		issues.add("flags.runtime.flakeValidationTimeout", "must not be zero")
 	}
 }
 
@@ -112,15 +112,15 @@ func validateMachine(issues *resolvedErrors, mach *machine.Machine) {
 	validateSSH(issues, path+"bootstrap.ssh", &bootstrap.SSH)
 
 	if bootstrap.ForceBootstrapKexec && !bootstrap.ForceBootstrap {
-		issues.add(path+"bootstrap.force_bootstrap", "must be true when force_bootstrap_kexec is enabled")
+		issues.add(path+"bootstrap.forceBootstrap", "must be true when forceBootstrapKexec is enabled")
 	}
 
 	if (bootstrap.ForceBootstrap || bootstrap.ForceBootstrapKexec) && !bootstrap.AllowDestructiveActions {
-		issues.add(path+"bootstrap.allow_destructive_actions", "must be true when force_bootstrap or force_bootstrap_kexec is enabled")
+		issues.add(path+"bootstrap.allowDestructiveActions", "must be true when forceBootstrap or forceBootstrapKexec is enabled")
 	}
 
 	validateTransfers(issues, path+"secrets", mach.Secrets)
-	validateTransfers(issues, path+"bootstrap.disk_encryption_keys", bootstrap.DiskEncryptionKeys)
+	validateTransfers(issues, path+"bootstrap.diskEncryptionKeys", bootstrap.DiskEncryptionKeys)
 	validateArtifactSource(issues, path+"bootstrap.nix.url", bootstrap.Nix.URL)
 	validateArtifactSource(issues, path+"bootstrap.kexec.image", string(bootstrap.Kexec.Image))
 }
@@ -131,21 +131,21 @@ func validateSSH(issues *resolvedErrors, field string, client *ssh.SSHClient) {
 	}
 
 	// Bootstrap SSH can supply paths without enabling a separate connection.
-	issues.filePath(field+".identity_file", client.IdentityFile)
-	issues.filePath(field+".known_hosts_file", string(client.KnownHostsFile))
+	issues.filePath(field+".identityFile", client.IdentityFile)
+	issues.filePath(field+".knownHostsFile", string(client.KnownHostsFile))
 }
 
 func validateTransfers(issues *resolvedErrors, field string, sources []attributes.TransferSource) {
 	for idx, source := range sources {
 		path := fmt.Sprintf("%s[%d]", field, idx)
 		if source.LocalPath == "" && source.Command == "" {
-			issues.add(path, "one of command or local_path is required")
+			issues.add(path, "one of command or localPath is required")
 		}
 
 		if source.RemotePath == "" {
-			issues.add(path+".remote_path", "is required")
+			issues.add(path+".remotePath", "is required")
 		} else if !filepath.IsAbs(source.RemotePath) {
-			issues.add(path+".remote_path", fmt.Sprintf("must be an absolute path, got: %q", source.RemotePath))
+			issues.add(path+".remotePath", fmt.Sprintf("must be an absolute path, got: %q", source.RemotePath))
 		}
 
 		switch {

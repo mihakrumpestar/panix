@@ -1,0 +1,36 @@
+{
+  "phases": ["inspect", "build"],
+  "fleet": {
+    "flakes": {
+      "demo": {
+        "installables": {
+          "nixosConfigurations": {
+            "system": {
+              "logs": {"phaseLogs": [{"key": "build", "value": {}}]},
+              "machines": {
+                "host": {
+                  "logs": {
+                    "phaseLogs": [
+                      {"key": "bootstrap", "value": null},
+                      {"key": "inspect", "value": {
+                        "commandLogs": [{"description": "probe", "output": ["connected"]}, null]
+                      }},
+                      {"key": "activate", "value": {
+                        "timeAndState": {"startTime": "2024-01-01T00:00:02Z", "endTime": "2024-01-01T00:00:07Z", "duration": 5000000000},
+                        "commandLogs": [
+                          null,
+                          {"description": "switch profile", "output": ["activation started"]},
+                          {"description": "cleanup", "timeAndState": {}, "output": null}
+                        ]
+                      }}
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

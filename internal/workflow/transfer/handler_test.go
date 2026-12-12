@@ -3,7 +3,6 @@ package transfer
 import (
 	"testing"
 
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -11,6 +10,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
 	"github.com/mihakrumpestar/panix/internal/workflow/build"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,7 +41,7 @@ func TestTransferChecksLiveAndFutureStoresEvenOnBuilder(t *testing.T) {
 	leaf.Machine.MetaInspect.Store(&machine.MetaInspect{Bootstrapped: true})
 
 	other := newTransferMachine(t, "other", "10.0.0.1", "", info)
-	leaf.Installable.Machines = append(leaf.Installable.Machines, tree.Entry[*machine.Machine]{Key: "other", Value: other})
+	leaf.Installable.Machines.Set("other", other)
 	assert.False(t, handler.ShouldSkip(leaf), "Nix checks even equal remote store URLs")
 
 	exc, phaseLog = testutil.NewDryRunExecutioner(t, leaf.Machine, phase.Transfer)
@@ -76,7 +76,7 @@ func TestTransferRejectsActiveLocalTargetForRemoteBuild(t *testing.T) {
 
 	target := newTransferMachine(t, "app", "10.0.0.1", "local-test", info)
 	target.State.Store(&machine.State{ActiveSSH: machine.SSHTypeBootstrap})
-	leaf.Installable.Machines = append(leaf.Installable.Machines, tree.Entry[*machine.Machine]{Key: "app", Value: target})
+	leaf.Installable.Machines.Set("app", target)
 	leaf.Machine = target
 
 	exc, phaseLog := testutil.NewDryRunExecutioner(t, target, phase.Transfer)
@@ -124,7 +124,7 @@ func newRemoteBuildLeaf(t *testing.T, info nixver.Info) *fleet.FleetLeaf {
 	out := &installable.Installable{
 		BuildOn:  "builder",
 		Nix:      *testutil.NewNixConfig(),
-		Machines: tree.Entries[*machine.Machine]{{Key: "builder", Value: builder}},
+		Machines: atomicorderedmap.DictFromMap(map[string]*machine.Machine{"builder": builder}),
 	}
 
 	return &fleet.FleetLeaf{Flake: &flake.Flake{URL: "path:/test"}, Installable: out, Machine: builder}

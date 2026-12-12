@@ -11,11 +11,11 @@ Activation hooks follow the [shell and privilege rules for bootstrap hooks](/gui
 
 ## Configuration
 
-Set [`activation_hooks`](/configuration/options/?query=activation_hooks) on the machine. For example, inside an installable:
+Set [`activationHooks`](/configuration/options/?query=activationHooks) on the machine. For example, inside an installable:
 
 ```nix
 {
-  machines.web-01.activation_hooks = {
+  machines.web-01.activationHooks = {
     pre = [ ''echo "Activating $PANIX_CLOSURE on $PANIX_MACHINE"'' ];
     post = [ "systemctl is-active my-service" ];
   };
@@ -62,7 +62,7 @@ Show what changes before switching, using `nvd` via `nix run` so it does not nee
 
 ```nix
 {
-  machines.web-01.activation_hooks.pre = [
+  machines.web-01.activationHooks.pre = [
     ''nix run nixpkgs#nvd -- diff /run/current-system "$PANIX_CLOSURE"''
   ];
 }

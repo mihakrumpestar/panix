@@ -14,7 +14,7 @@ let
 
   mkInstallable = machines: {
     inherit machines;
-    nix.build_flags = [
+    nix.buildFlags = [
       "--option"
       "eval-cache"
       "false"
@@ -27,8 +27,8 @@ let
       inherit port;
       hostname = "127.0.0.1";
       username = "root";
-      identity_file = inputs.keyPath;
-      disable_strict_key_checking = true;
+      identityFile = inputs.keyPath;
+      disableStrictKeyChecking = true;
     };
   }) inputs.ports;
 
@@ -51,28 +51,28 @@ let
     // lib.optionalAttrs isBootstrap {
       bootstrap = {
         inherit (machine) ssh;
-        post_bootstrap_provisioned_hooks = [ "waitForOnline" ] ++ hooks;
+        postBootstrapProvisionedHooks = [ "waitForOnline" ] ++ hooks;
       }
       // lib.optionalAttrs kexec {
         kexec = {
           image = inputs.kexecInstallerPath;
-          ssh_port = machine.ssh.port;
+          sshPort = machine.ssh.port;
         };
       };
     }
     // lib.optionalAttrs (isBootstrap && hardwareConfigPath != null) {
-      hardware_config.path = hardwareConfigPath;
+      hardwareConfig.path = hardwareConfigPath;
     };
 
-  rootFileSecret = local_path: remote_path: permissions: {
-    inherit local_path remote_path permissions;
+  rootFileSecret = localPath: remotePath: permissions: {
+    inherit localPath remotePath permissions;
     uid = 0;
     gid = 0;
   };
   isoSecretDir = "/var/lib/panix-e2e";
   commandSecret = name: command: {
     inherit command;
-    remote_path = "${isoSecretDir}/${name}";
+    remotePath = "${isoSecretDir}/${name}";
     permissions = "0600";
   };
 
@@ -85,7 +85,7 @@ let
     (commandSecret "command" "printf 'panix-e2e-command-secret\\n'")
     (
       commandSecret "command-local-path" ''cat "$PANIX_SECRET_LOCAL_PATH"''
-      // { local_path = fixtureSecretPath; }
+      // { localPath = fixtureSecretPath; }
     )
     (commandSecret "age" "age -d -i ${ageKeyArg} ${lib.escapeShellArg "${cacheDir}/secret.age"}")
     (commandSecret "sops" "SOPS_AGE_KEY_FILE=${ageKeyArg} sops -d ${lib.escapeShellArg "${cacheDir}/secret.sops.yaml"}")
@@ -94,10 +94,10 @@ in
 {
   flags = {
     timeout = "600s";
-    require_all_success = true;
-    local_machine_hostname = "not-this-host";
+    requireAllSuccess = true;
+    localMachineHostname = "not-this-host";
     snapshot = {
-      on_exit = true;
+      onExit = true;
       dir = "${inputs.e2eDir}/log";
     };
   }
@@ -137,7 +137,7 @@ in
           installable
           // lib.optionalAttrs isBootstrap {
             nix = installable.nix // {
-              build_command = [
+              buildCommand = [
                 "sh"
                 "${inputs.e2eDir}/testdata/prebuild-kexec.sh"
                 "${cacheDir}/test-vm-kexec-prebuilt"
@@ -152,13 +152,13 @@ in
             kexec-vm-remote = mkInstallerMachine sshMachines.kexec-vm-remote { kexec = true; };
           }
           // {
-            build_on = "nixos-iso-vm-remote";
+            buildOn = "nixos-iso-vm-remote";
           };
       }
       // lib.optionalAttrs isLocalDeploy {
         test-vm-failing = mkInstallable {
           nixos-iso-vm-failing = sshMachines.nixos-iso-vm // {
-            auto_rollback = true;
+            autoRollback = true;
           };
         };
       };

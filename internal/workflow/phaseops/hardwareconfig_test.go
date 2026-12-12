@@ -428,7 +428,7 @@ func TestStageHardwareConfig_FailureWarns(t *testing.T) {
 }
 
 // A report generator such as nixos-facter (JSON, no flags) is a supported
-// hardware_config.generate.command: its report is written as-is, while a truncated or
+// hardwareConfig.generate.command: its report is written as-is, while a truncated or
 // stderr-polluted capture is still rejected.
 func TestHardwareConfigFromOutput_JSONReport(t *testing.T) {
 	t.Parallel()

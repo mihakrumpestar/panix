@@ -50,7 +50,7 @@ const NixOSDiskoScriptPath = "config.system.build.diskoScript"
 //     "name".
 //  3. Otherwise "type.name" (e.g. "nixosConfigurations.server1").
 //
-// An explicit output_type_attr takes precedence over omit_type_from_attr_path.
+// An explicit outputTypeAttr takes precedence over omitTypeFromAttrPath.
 func ResolveFlakeAttrBase(outputType FlakeOutputType, attrName AttributeName, preset Preset) string {
 	key := flakeAttrKey(attrName.String())
 
@@ -77,7 +77,7 @@ func flakeAttrKey(key string) string {
 }
 
 // ValidateFlakeAttrKeys rejects literal keys the CLI selection syntax cannot
-// reliably express. Explicit output_type_attr and build_path are CLI attrpaths,
+// reliably express. Explicit outputTypeAttr and buildPath are CLI attrpaths,
 // not literal keys, and are passed through as specified.
 func ValidateFlakeAttrKeys(outputType FlakeOutputType, attrName AttributeName, preset Preset) error {
 	err := validateFlakeAttrKey("output key", attrName.String())

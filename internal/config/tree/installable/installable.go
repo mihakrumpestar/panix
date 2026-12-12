@@ -4,26 +4,29 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
 	"github.com/mihakrumpestar/panix/internal/config/nix"
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/pkg/errors"
 )
+
+type Outputs = atomicorderedmap.Dict[*Installable]
 
 type Installable struct {
 	attributes.Attributes
 
-	Nix            nix.NixConfig                  `json:"nix"`
-	BuildOn        string                         `json:"build_on,omitempty"`
-	User           string                         `json:"user,omitempty"`
-	ActivationMode string                         `json:"activation_mode,omitempty"`
-	Machines       tree.Entries[*machine.Machine] `json:"machines"`
+	Nix            nix.NixConfig `json:"nix"`
+	BuildOn        string        `json:"buildOn,omitempty"`
+	User           string        `json:"user,omitempty"`
+	ActivationMode string        `json:"activationMode,omitempty"`
+
+	Machines *atomicorderedmap.Dict[*machine.Machine] `json:"machines"`
 
 	// Internal
 	Type      FlakeOutputType `json:"type"`
 	Name      AttributeName   `json:"name"`
 	Preset    Preset          `json:"preset"`
-	MetaBuild *MetaBuild      `json:"meta_build,omitempty"`
-	Logs      *logs.Logs      `json:"logs,omitempty"`
+	MetaBuild *MetaBuild      `json:"metaBuild,omitzero"`
+	Logs      *logs.Logs      `json:"logs,omitzero"`
 }
 
 type MetaBuild struct {
@@ -58,11 +61,11 @@ func (i *Installable) RemoteBuilder() (*machine.Machine, error) {
 
 	builder, _ := i.Machines.Get(i.BuildOn)
 	if builder == nil {
-		return nil, errors.Errorf("%s: build_on %q must name a machine in this installable after filtering", i.Xpath, i.BuildOn)
+		return nil, errors.Errorf("%s: buildOn %q must name a machine in this installable after filtering", i.Xpath, i.BuildOn)
 	}
 
 	if !builder.SSH.IsInitialized() || builder.SSH.IsLocal() {
-		return nil, errors.Errorf("%s: build_on %q requires a non-local SSH connection", i.Xpath, i.BuildOn)
+		return nil, errors.Errorf("%s: buildOn %q requires a non-local SSH connection", i.Xpath, i.BuildOn)
 	}
 
 	return builder, nil

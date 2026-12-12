@@ -74,7 +74,7 @@ func LoadEvalTargets(args flags.Args) ([]string, time.Duration, error) {
 		return nil, 0, err
 	}
 
-	if len(conf.Fleet.Flakes) == 0 {
+	if conf.Fleet.Flakes.Len() == 0 {
 		return nil, 0, errEmptySelection
 	}
 
@@ -82,14 +82,14 @@ func LoadEvalTargets(args flags.Args) ([]string, time.Duration, error) {
 
 	var refs []string
 
-	for _, flakeEntry := range conf.Fleet.Flakes {
-		url := flakeEntry.Value.ResolvedURL()
-		for typeKey, output := range flakeEntry.Value.AllInstallables() {
+	for flakeName, flk := range conf.Fleet.Flakes.All {
+		url := flk.ResolvedURL()
+		for typeKey, output := range flk.AllInstallables() {
 			typ := installable.FlakeOutputType(typeKey)
 
 			typeErr := validate.OutputType(typ, conf.OutputTypes)
 			if typeErr != nil {
-				return nil, 0, errors.Wrapf(typeErr, "%s/%s/%s", flakeEntry.Key, typeKey, output.Key)
+				return nil, 0, errors.Wrapf(typeErr, "%s/%s/%s", flakeName, typeKey, output.Key)
 			}
 
 			preset := typ.ResolvePreset(conf.OutputTypes)
@@ -149,22 +149,21 @@ func (c *Config) initRunOptions(eval bool) error {
 
 func (c *Config) initSelectedFleet() error {
 	// Report no match here, after run options for deployment and config eval.
-	if len(c.Fleet.Flakes) == 0 {
+	if c.Fleet.Flakes.Len() == 0 {
 		return errEmptySelection
 	}
 
 	c.Fleet.Init()
 
-	for _, flakeEntry := range c.Fleet.Flakes {
-		flake := flakeEntry.Value
-		flake.Init(flakeEntry.Key, &c.Fleet.Attributes)
+	for flakeName, flk := range c.Fleet.Flakes.All {
+		flk.Init(flakeName, &c.Fleet.Attributes)
 
-		for typeKey, entry := range flake.AllInstallables() {
+		for typeKey, entry := range flk.AllInstallables() {
 			output := entry.Value
-			output.Init(installable.FlakeOutputType(typeKey), entry.Key, &flake.Attributes, c.OutputTypes)
+			output.Init(installable.FlakeOutputType(typeKey), entry.Key, &flk.Attributes, c.OutputTypes)
 
-			for _, machineEntry := range output.Machines {
-				machineEntry.Value.Init(machineEntry.Key, &output.Attributes)
+			for name, mach := range output.Machines.All {
+				mach.Init(name, &output.Attributes)
 			}
 		}
 	}

@@ -7,7 +7,6 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
-	configtree "github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -15,6 +14,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
 	"github.com/mihakrumpestar/panix/internal/tui/statstable"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
@@ -75,7 +75,7 @@ func initPhaseXpaths(xp xpath.Xpath) map[phase.Phase]xpath.Xpath {
 func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 	const outputType = installable.FlakeOutputType("nixosConfigurations")
 
-	flakes := make(configtree.Entries[*flake.Flake], 0, flakesCount)
+	flakes := atomicorderedmap.NewDictWithCap[*flake.Flake](flakesCount)
 
 	for flakeIdx := range flakesCount {
 		flakeName := "flake" + strconv.Itoa(flakeIdx)
@@ -84,7 +84,7 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 		flakeObj.Xpath = xpath.New(flakeName)
 		flakeObj.PhaseXpaths = initPhaseXpaths(flakeObj.Xpath)
 		flakeObj.Logs = logs.New()
-		outputs := make(configtree.Entries[*installable.Installable], 0, configsCount)
+		outputs := atomicorderedmap.NewDictWithCap[*installable.Installable](configsCount)
 
 		for confIdx := range configsCount {
 			cfgName := "cfg" + strconv.Itoa(confIdx)
@@ -94,7 +94,7 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 			out.Xpath = xpath.New(flakeName, cfgName)
 			out.PhaseXpaths = initPhaseXpaths(out.Xpath)
 			out.Logs = logs.New()
-			out.Machines = make(configtree.Entries[*machine.Machine], 0, machinesN)
+			out.Machines = atomicorderedmap.NewDictWithCap[*machine.Machine](machinesN)
 
 			for machIdx := range machinesN {
 				machName := "m" + strconv.Itoa(machIdx)
@@ -103,16 +103,16 @@ func makeTestConfig(flakesCount, configsCount, machinesN int) *config.Config {
 				mach.Name = stringbyte.StringByte(machName)
 				mach.Xpath = xpath.New(flakeName, cfgName, machName)
 				mach.PhaseXpaths = initPhaseXpaths(mach.Xpath)
-				out.Machines = append(out.Machines, configtree.Entry[*machine.Machine]{Key: machName, Value: mach})
+				out.Machines.Set(machName, mach)
 			}
 
-			outputs = append(outputs, configtree.Entry[*installable.Installable]{Key: cfgName, Value: out})
+			outputs.Set(cfgName, out)
 		}
 
-		flakeObj.Installables = configtree.Entries[configtree.Entries[*installable.Installable]]{
-			{Key: outputType.String(), Value: outputs},
-		}
-		flakes = append(flakes, configtree.Entry[*flake.Flake]{Key: flakeName, Value: flakeObj})
+		flakeObj.Installables = atomicorderedmap.DictFromPairs(
+			atomicorderedmap.Pair[string, *installable.Outputs]{Key: outputType.String(), Value: outputs},
+		)
+		flakes.Set(flakeName, flakeObj)
 	}
 
 	fleetInst := &fleet.Fleet{

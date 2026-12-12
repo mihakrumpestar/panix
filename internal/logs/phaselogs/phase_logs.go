@@ -1,6 +1,9 @@
 package phaselogs
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/pkg/errors"
@@ -14,12 +17,12 @@ func NewPhaseLogs() *PhaseLogs {
 	return &PhaseLogs{atomicorderedmap.New[phase.Phase, *PhaseLog]()}
 }
 
-func (pl *PhaseLogs) UnmarshalJSON(data []byte) error {
+func (pl *PhaseLogs) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if pl.AtomicOrderedMap == nil {
 		pl.AtomicOrderedMap = atomicorderedmap.New[phase.Phase, *PhaseLog]()
 	}
 
-	return errors.Wrap(pl.AtomicOrderedMap.UnmarshalJSON(data), "unmarshal phase logs")
+	return errors.Wrap(json.UnmarshalDecode(dec, pl.AtomicOrderedMap), "unmarshal phase logs")
 }
 
 // GetOrCreate retrieves or creates a PhaseLog for the given phase.

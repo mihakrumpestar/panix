@@ -1,11 +1,12 @@
 package phaselogs
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"sync"
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/logs/command"
+	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -75,7 +76,7 @@ func TestPhaseLogCommandListWireAndReset(t *testing.T) {
 
 		return false
 	})
-	require.ErrorContains(t, json.Unmarshal([]byte(`{"command_logs":[false]}`), &restored), "unmarshal atomic slice")
+	require.ErrorContains(t, json.Unmarshal([]byte(`{"commandLogs":[false]}`), &restored), "unmarshal atomic slice")
 	stillLast, ok := restored.CommandLogs.Last()
 	require.True(t, ok)
 	assert.Same(t, last, stillLast, "invalid JSON cannot replace existing logs")
@@ -88,16 +89,73 @@ func TestPhaseLogCommandListWireAndReset(t *testing.T) {
 	assert.Equal(t, phaseXpath.NewXpathWithAppend("0", "activate"), next.Xpath)
 }
 
-func TestPhaseLogLegacyEmptyCommandLists(t *testing.T) {
+func TestPhaseLogEmptyCommandLists(t *testing.T) {
 	t.Parallel()
 
-	for _, wire := range []string{`{}`, `{"command_logs":null}`, `{"command_logs":[]}`} {
+	for _, wire := range []string{`{}`, `{"commandLogs":null}`, `{"commandLogs":[]}`} {
 		var log PhaseLog
 
 		require.NoError(t, json.Unmarshal([]byte(wire), &log))
 		assert.Zero(t, log.CommandLogs.Length(), "%s", wire)
-		assert.Equal(t, wire != `{"command_logs":[]}`, log.CommandLogs == nil, "%s", wire)
+		assert.Equal(t, wire != `{"commandLogs":[]}`, log.CommandLogs == nil, "%s", wire)
 	}
+
+	var list commandList
+
+	for _, wire := range []string{`[]`, `null`} {
+		require.NoError(t, json.Unmarshal([]byte(wire), &list))
+		data, err := json.Marshal(&list)
+		require.NoError(t, err)
+		assert.Equal(t, wire, string(data))
+	}
+}
+
+func TestPhaseLogsInheritOptions(t *testing.T) {
+	t.Parallel()
+
+	var logs PhaseLogs
+
+	const input = `[{"key":"build","value":{"commandLogs":[{"timeAndState":{"duration":"42"}}]}}]`
+
+	require.NoError(t, json.Unmarshal([]byte(input), &logs, json.StringifyNumbers(true)))
+	data, err := json.Marshal(&logs, json.StringifyNumbers(true))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"duration":"42"`)
+
+	const invalid = `[{"key":"build","value":{"commandLogs":[{"timeAndState":{"typo":1}}]}}]`
+
+	err = json.Unmarshal([]byte(invalid), &logs, json.RejectUnknownMembers(true))
+	require.ErrorIs(t, err, json.ErrUnknownName)
+}
+
+func TestPhaseLogsKeepArrayOrder(t *testing.T) {
+	t.Parallel()
+
+	const wire = `[
+		{"key": "transfer", "value": null},
+		{"key": "inspect", "value": {
+			"commandLogs": [{"description": "one", "output": null}, {"description": "two", "output": null}],
+			"timeAndState": null
+		}},
+		{"key": "activate", "value": null}
+	]`
+
+	var logs PhaseLogs
+
+	require.NoError(t, json.Unmarshal([]byte(wire), &logs))
+
+	entries := logs.Pairs()
+	require.Len(t, entries, 3)
+	assert.Equal(t, phase.Transfer, entries[0].Key)
+	assert.Equal(t, phase.Inspect, entries[1].Key)
+	assert.Equal(t, phase.Activate, entries[2].Key)
+
+	encoded, err := json.Marshal(&logs)
+	require.NoError(t, err)
+	assert.JSONEq(t, wire, string(encoded))
+
+	require.Error(t, json.Unmarshal([]byte(`{"build":null}`), &logs))
+	assert.Equal(t, entries, logs.Pairs(), "a malformed recording must not replace the logs")
 }
 
 func TestPhaseLogConcurrentAppendAndSnapshot(t *testing.T) {

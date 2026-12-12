@@ -286,7 +286,7 @@ func TestInitRejectsEndpointOverridesFromMachineFlags(t *testing.T) {
 		client := SSHClient{Hostname: "app.example.test", ExtraFlags: args}
 
 		err := client.Init("app", "local-test", nixver.Info{}, "")
-		if assert.ErrorContains(t, err, "ssh.extra_flags cannot set HostName, User or Port") {
+		if assert.ErrorContains(t, err, "ssh.extraFlags cannot set HostName, User or Port") {
 			assert.NotContains(t, err.Error(), "redacted-")
 		}
 	}

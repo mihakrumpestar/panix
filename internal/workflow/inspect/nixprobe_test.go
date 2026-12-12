@@ -47,7 +47,7 @@ func TestRunBootstrapModeInspect_NixProbe(t *testing.T) {
 			name:           "missing nix when installation is disabled",
 			mode:           installable.BootstrapNixInstall,
 			disableInstall: true,
-			wantError:      `"bootstrap.disable_nix_install" prevents installing it`,
+			wantError:      `"bootstrap.disableNixInstall" prevents installing it`,
 			wantOutput:     absentNixOutput,
 		},
 		{

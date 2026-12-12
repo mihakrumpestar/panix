@@ -1,7 +1,7 @@
 package phaseops
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,13 +9,13 @@ import (
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config/nix"
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 	"github.com/mihakrumpestar/panix/pkg/shellquote"
 	"github.com/stretchr/testify/assert"
@@ -98,10 +98,8 @@ func namedBuilderTestLeaf(t *testing.T, info nixver.Info) *fleet.FleetLeaf {
 	require.NoError(t, builder.InitSSH("local-test", info, nixOptions))
 
 	inst := newLocalInstallable(t)
-	inst.Machines = tree.Entries[*machine.Machine]{
-		{Key: "app", Value: target},
-		{Key: "z-builder", Value: builder},
-	}
+	inst.Machines.Set("app", target)
+	inst.Machines.Set("z-builder", builder)
 	inst.BuildOn = "z-builder"
 
 	return &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: target}
@@ -163,7 +161,7 @@ func TestBuildInstallable_RejectsConflictingStore(t *testing.T) {
 
 	inst := newLocalInstallable(t)
 	inst.BuildOn = "builder"
-	inst.Machines = tree.Entries[*machine.Machine]{{Key: "builder", Value: builder}}
+	inst.Machines.Set("builder", builder)
 	inst.Nix.BuildFlags = []string{"--store", "local"}
 
 	leaf := &fleet.FleetLeaf{Flake: &flake.Flake{}, Installable: inst, Machine: builder}
@@ -191,7 +189,7 @@ func newLocalInstallable(t *testing.T) *installable.Installable {
 
 	return &installable.Installable{
 		Nix:      *testutil.NewNixConfig(),
-		Machines: tree.Entries[*machine.Machine]{},
+		Machines: atomicorderedmap.NewDict[*machine.Machine](),
 	}
 }
 

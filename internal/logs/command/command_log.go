@@ -19,10 +19,10 @@ type CommandLog struct {
 	Description     string          `json:"description,omitempty"`
 	StatusIfRunning string          `json:"-"`
 	StatusIfFailed  string          `json:"-"`
-	Command         *buffer.LineBuf `json:"command,omitempty"`
+	Command         *buffer.LineBuf `json:"command,omitzero"`
 
 	Output       *buffer.LinesBufVer                    `json:"output"`
-	TimeAndState *atomictimeandstate.AtomicTimeAndState `json:"time_and_state,omitempty"`
+	TimeAndState *atomictimeandstate.AtomicTimeAndState `json:"timeAndState,omitzero"`
 
 	Xpath       xpath.Xpath `json:"xpath,omitzero"`
 	LabelXpath  xpath.Xpath `json:"-"`
@@ -63,9 +63,12 @@ func (cl *CommandLog) Epoch() uint64 {
 	return cl.epoch
 }
 
-// PostUnmarshalInit recomputes the derived xpaths that json:"-" omits; call it
-// after JSON deserialization.
+// PostUnmarshalInit restores the derived xpaths and an unstarted timer if none was recorded.
 func (cl *CommandLog) PostUnmarshalInit() {
+	if cl.TimeAndState == nil {
+		cl.TimeAndState = atomictimeandstate.New()
+	}
+
 	cl.initDerivedXpaths()
 }
 

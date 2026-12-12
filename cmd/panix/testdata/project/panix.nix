@@ -3,8 +3,8 @@
 
   fleet.local.nixosConfigurations = {
     web = {
-      build_on = "z-builder";
-      nix.build_command = [
+      buildOn = "z-builder";
+      nix.buildCommand = [
         "sh"
         "-c"
         "touch unexpected-build; exit 7"

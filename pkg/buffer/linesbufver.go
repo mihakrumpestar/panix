@@ -1,7 +1,8 @@
 package buffer
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"sync"
 
 	"github.com/mihakrumpestar/panix/pkg/no"
@@ -233,33 +234,41 @@ func (b *LinesBufVer) Snapshot() *LinesBuf {
 
 // JSON
 
-// MarshalJSON implements json.Marshaler.
-func (b *LinesBufVer) MarshalJSON() ([]byte, error) {
+func (b *LinesBufVer) MarshalJSONTo(enc *jsontext.Encoder) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 
 	lines := make([]string, b.inner.Len())
 	for i := range lines {
 		lines[i] = string(b.inner.Line(i))
 	}
 
-	return json.Marshal(lines) //nolint:wrapcheck // JSON serialization has no actionable wrapping
+	b.mu.Unlock()
+
+	return errors.Wrap(json.MarshalEncode(enc, lines), "marshal lines")
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (b *LinesBufVer) UnmarshalJSON(data []byte) error {
+func (b *LinesBufVer) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	var lines []string
 
-	err := json.Unmarshal(data, &lines)
+	err := json.UnmarshalDecode(dec, &lines)
 	if err != nil {
 		return errors.Wrap(err, "unmarshal lines")
 	}
 
-	b.inner = NewLinesBuf()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.inner == nil {
+		b.inner = NewLinesBuf()
+	} else {
+		b.inner.Reset()
+	}
 
 	for _, line := range lines {
-		b.Write([]byte(line))
+		b.inner.WriteString(line)
 	}
+
+	b.version++
 
 	return nil
 }

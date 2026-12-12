@@ -1,0 +1,72 @@
+{
+  "snapshot": {
+    "panixVersion": "fixture",
+    "startTime": "2024-01-01T00:00:00Z",
+    "reason": "manual",
+    "snapshotTime": "2024-01-01T00:00:08Z",
+    "workflowError": "recorded probe failure"
+  },
+  "phases": ["inspect", "build"],
+  "flags": {"tui": {"theme": "unavailable-demo-theme", "commandOutputMaxHeight": 8}},
+  "outputTypes": {"exampleOutputs": {}},
+  "fleet": {
+    "flakes": {
+      "demo": {
+        "name": "demo",
+        "xpath": "demo",
+        "installables": {
+          "nixosConfigurations": {
+            "demo-system": {
+              "type": "nixosConfigurations",
+              "name": "demo-system",
+              "xpath": "demo/nixosConfigurations/demo-system",
+              "metaBuild": {"closure": "fixture-output"},
+              "logs": {
+                "phaseLogs": [{
+                  "key": "build",
+                  "value": {
+                    "timeAndState": {"startTime": "2024-01-01T00:00:02Z", "endTime": "2024-01-01T00:00:07Z", "duration": 5000000000},
+                    "commandLogs": [{
+                      "description": "assemble",
+                      "xpath": "demo/nixosConfigurations/demo-system/build/0/assemble",
+                      "output": ["assembling demo", "artifact ready"],
+                      "timeAndState": {"startTime": "2024-01-01T00:00:02Z", "endTime": "2024-01-01T00:00:07Z", "duration": 5000000000}
+                    }]
+                  }
+                }]
+              },
+              "machines": {
+                "sample-node": {
+                  "name": "sample-node",
+                  "xpath": "demo/nixosConfigurations/demo-system/sample-node",
+                  "metaInspect": {"architecture": "aarch64", "sshConnectable": true, "isRoot": true},
+                  "machineState": {"status": "done", "statusMsg": "recorded ready", "phase": "build", "activeSsh": "regular"},
+                  "logs": {
+                    "timeAndState": {"startTime": "2024-01-01T00:00:00Z", "endTime": "2024-01-01T00:00:07Z", "duration": 42000000000},
+                    "phaseLogs": [{
+                      "key": "inspect",
+                      "value": {
+                        "timeAndState": {"startTime": "2024-01-01T00:00:00Z", "endTime": "2024-01-01T00:00:01Z", "duration": 1000000000},
+                        "commandLogs": [{
+                          "description": "probe",
+                          "xpath": "demo/nixosConfigurations/demo-system/sample-node/inspect/0/probe",
+                          "output": ["probe recorded"],
+                          "timeAndState": {"startTime": "2024-01-01T00:00:00Z", "endTime": "2024-01-01T00:00:01Z", "duration": 1000000000}
+                        }]
+                      }
+                    }]
+                  }
+                },
+                "offline-node": {
+                  "name": "offline-node",
+                  "xpath": "demo/nixosConfigurations/demo-system/offline-node",
+                  "machineState": {"status": "failed", "statusMsg": "recorded unreachable", "phase": "inspect"}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

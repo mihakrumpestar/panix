@@ -53,7 +53,7 @@ func TestActivate_ProfileProbeFailureStopsBeforeMutation(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrPackageActivationPreflight)
 			require.ErrorContains(t, err, tt.wantErr)
-			require.ErrorContains(t, err, "nix.profile_add_command")
+			require.ErrorContains(t, err, "nix.profileAddCommand")
 			assert.Equal(t, []string{"nix --version"}, testutil.CommandLines(t, phaseLog))
 			assert.NoFileExists(t, profileArgv)
 

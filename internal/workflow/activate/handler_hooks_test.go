@@ -324,7 +324,7 @@ func TestExecuteActivation_PackageProbeFailureSkipsRollback(t *testing.T) {
 
 	exc, phaseLog := realActivation(t, leaf.Machine)
 	err := runHookTestActivation(exc, leaf, filepath.Join(base, "closure"), flags.ActivationMode{})
-	require.ErrorContains(t, err, "nix.profile_add_command")
+	require.ErrorContains(t, err, "nix.profileAddCommand")
 
 	lines := testutil.CommandLines(t, phaseLog)
 	require.Len(t, lines, 1, "failed probe must not set the profile, install, or roll back")

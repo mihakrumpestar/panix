@@ -8,12 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mihakrumpestar/panix/internal/config/theme"
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/logs/stats"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/stringbyte"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
 )
@@ -21,18 +21,18 @@ import (
 // testFleet builds a fleet with machineCount machines and no machine infos:
 // MachineCount only walks the tree.
 func testFleet(machineCount int) *fleet.Fleet {
-	out := &installable.Installable{Machines: make(tree.Entries[*machine.Machine], 0, machineCount)}
+	out := &installable.Installable{Machines: atomicorderedmap.NewDictWithCap[*machine.Machine](machineCount)}
 	for i := range machineCount {
-		out.Machines = append(out.Machines, tree.Entry[*machine.Machine]{Key: fmt.Sprintf("m%d", i), Value: &machine.Machine{}})
+		out.Machines.Set(fmt.Sprintf("m%d", i), &machine.Machine{})
 	}
 
 	flakeObj := &flake.Flake{
-		Installables: tree.Entries[tree.Entries[*installable.Installable]]{
-			{Key: "nixosConfigurations", Value: tree.Entries[*installable.Installable]{{Key: "cfg0", Value: out}}},
-		},
+		Installables: atomicorderedmap.DictFromMap(map[string]*installable.Outputs{
+			"nixosConfigurations": atomicorderedmap.DictFromMap(map[string]*installable.Installable{"cfg0": out}),
+		}),
 	}
 
-	return &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
+	return &fleet.Fleet{Flakes: atomicorderedmap.DictFromMap(map[string]*flake.Flake{"flake0": flakeObj})}
 }
 
 func setMachineInfos(f *fleet.Fleet) {

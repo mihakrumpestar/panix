@@ -19,6 +19,9 @@ env -i \
   PATH="$scratch/bin" HOME="$scratch/home" NIX_CONFIG='substitute = false' \
   "$package/bin/panix" config eval --config panix.nix --tags=web >"$scratch/resolved.json"
 grep -Fq '"local/nixosConfigurations/web/z-builder"' "$scratch/resolved.json"
+grep -Fq '"buildOn": "z-builder"' "$scratch/resolved.json"
+grep -Fq '"nixosConfigurations": {' "$scratch/resolved.json"
+grep -Fq '"z-builder": {' "$scratch/resolved.json"
 test ! -e flake.lock
 test ! -e unexpected-build
 printf 'Packaged config evaluation passed with only nix on PATH.\n'

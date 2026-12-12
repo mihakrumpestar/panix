@@ -1,7 +1,7 @@
 package theme
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"strings"
 	"testing"
 
@@ -20,7 +20,7 @@ func TestDecodeDerivesRenderFields(t *testing.T) {
 	themes, err := decodeNixThemes(ThemesFileName, []byte(`{
 	  "themes": {"custom": {
 	    "status": {"ok": {"fg": "#123456"}},
-	    "chars": {"phase_arrow": "=>"},
+	    "chars": {"phaseArrow": "=>"},
 	    "border": {"table": "heavy"}
 	  }}
 	}`))

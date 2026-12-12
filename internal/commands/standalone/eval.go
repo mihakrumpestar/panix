@@ -37,7 +37,7 @@ func (c *ConfigEvalCmd) Run(ctx *kong.Context) error {
 	report := struct {
 		Flags       flags.Flags                   `json:"flags"`
 		Fleet       *fleet.Fleet                  `json:"fleet"`
-		OutputTypes installable.CustomOutputTypes `json:"output_types,omitempty"`
+		OutputTypes installable.CustomOutputTypes `json:"outputTypes,omitzero"`
 	}{
 		Flags:       conf.Flags,
 		Fleet:       conf.Fleet,

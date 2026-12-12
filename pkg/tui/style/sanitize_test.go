@@ -54,10 +54,13 @@ func TestSanitizeTerminalOutput(t *testing.T) {
 func TestSanitizeTerminalOutput_ReusesDestination(t *testing.T) {
 	t.Parallel()
 
-	const want = "prefix:\x1b[31mred"
+	const (
+		prefix = "prefix:"
+		want   = prefix + "\x1b[31mred"
+	)
 
-	dst := make([]byte, 0, len(want))
-	dst = append(dst, "prefix:"...)
+	dst := make([]byte, len(prefix), len(want))
+	copy(dst, prefix)
 	got := SanitizeTerminalOutput(dst, []byte("\x1b[31mred\x1b]52;c;secret\x07"))
 
 	require.Equal(t, want, string(got))

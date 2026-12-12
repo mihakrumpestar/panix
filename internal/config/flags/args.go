@@ -74,9 +74,9 @@ func NewArgs(ctx *kong.Context) Args {
 // saved workflow options. Target tags are already resolved by Nix.
 func Resolve(saved WorkflowOptions, args Args) (Flags, error) {
 	effective := Flags{
-		ConfigFlags:     ConfigFlags{Config: args.Config},
+		Config:          args.Config,
 		WorkflowOptions: saved,
-		RollbackFlags:   RollbackFlags{Generation: args.Generation},
+		Generation:      args.Generation,
 	}
 	if len(args.overrides) == 0 {
 		return effective, nil

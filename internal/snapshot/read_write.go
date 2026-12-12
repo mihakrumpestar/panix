@@ -3,7 +3,7 @@ package snapshot
 import (
 	"bytes"
 	"crypto/rand"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,7 +29,7 @@ func Read(path string, themesFile *string) (*config.Config, error) {
 
 	// Snapshots are replay artifacts, not live config. Ignore fields added
 	// or removed between versions, while still rejecting malformed JSON.
-	err = json.Unmarshal(data, &conf) //nolint:musttag // Preserve the existing flattened snapshot format.
+	err = json.Unmarshal(data, &conf)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to decode snapshot")
 	}

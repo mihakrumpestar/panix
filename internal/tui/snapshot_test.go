@@ -17,8 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const legacySnapshotName = "panix-snapshot-1786805167-1786805230-manual-x7k2m9.json"
-
 //nolint:paralleltest // Without the replay guard this starts the process-wide CPU profiler.
 func TestNewSnapshotDoesNotWriteRecordedProfile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "recorded.prof")
@@ -36,14 +34,13 @@ func TestNewSnapshotDoesNotWriteRecordedProfile(t *testing.T) {
 	assert.True(t, bytes.Equal(sentinel, got), "replay must not overwrite the recorded profiling path")
 }
 
-func TestQuitLegacySnapshot(t *testing.T) {
+func TestQuitSnapshotWithoutFleetLogs(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join("..", "..", "examples", legacySnapshotName)
-	themesFile := filepath.Join(t.TempDir(), "missing-themes.nix") // Avoid reading the host's themes.
-	conf, err := snapshot.Read(path, &themesFile)
-	require.NoError(t, err)
-	require.Nil(t, conf.Fleet.Logs, "the older snapshot lacks the live fleet log")
+	conf := readReplaySnapshot(t)
+	require.Nil(t, conf.Fleet.Logs, "the recording lacks the live fleet log")
+	conf.Flags.Snapshot.OnExit = true
+	conf.Flags.Snapshot.Dir = t.TempDir()
 
 	mdl := model{conf: conf, isSnapshot: true}
 
@@ -51,32 +48,48 @@ func TestQuitLegacySnapshot(t *testing.T) {
 	require.NotNil(t, cmd)
 	assert.IsType(t, zeroterm.QuitCmd(), cmd())
 	require.NoError(t, mdl.err)
+
+	entries, err := os.ReadDir(conf.Flags.Snapshot.Dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "replay must not save a new snapshot on exit")
+}
+
+func TestSnapshotReplayWithoutFleet(t *testing.T) {
+	t.Parallel()
+
+	conf := &config.Config{}
+	conf.PostUnmarshalSnapshotInit(nil)
+	scheme, ok := conf.ResolveTheme()
+	require.True(t, ok)
+
+	mdl := newModel(t.Context(), conf, scheme, true)
+	mdl.applyTheme()
+	require.Empty(t, mdl.Init())
+	_ = mdl.Update(zeroterm.WindowSizeMsg{Width: 140, Height: 40})
+
+	frame := buffer.NewLinesBufDiff()
+	defer frame.Release()
+
+	mdl.Render(frame, 1)
+	assert.Contains(t, frame.String(), "Build Logs")
+	assert.Nil(t, conf.Fleet, "displaying an empty fleet must not change the recorded snapshot")
 }
 
 //nolint:paralleltest // Isolates clipboard commands on PATH and captures the terminal fallback on stdout.
 func TestSnapshotReplayCopiesSelectedLog(t *testing.T) {
-	const buildOutput = "warning: Git tree '/home/deploy/src/infra' is dirty\n" +
-		"evaluation warning: the option `services.example.enable' defined in " +
-		"`/home/deploy/src/infra/hosts/workstation.nix' has been renamed to `services.example.enabled'.\n" +
-		"/nix/store/bh3m91dqz2390fwgmvda408f2dnl8p0s-nixos-system-workstation-26.11.20260802.6438090"
-
 	tests := []struct {
 		name        string
 		showInspect bool
 		marker      string
 		want        string
 	}{
-		{name: "shared Build", marker: "warning: Git tree", want: buildOutput},
-		{name: "machine Inspect", showInspect: true, marker: "OK", want: "OK"},
+		{name: "shared Build", marker: "assembling demo", want: "assembling demo\nartifact ready"},
+		{name: "machine Inspect", showInspect: true, marker: "probe recorded", want: "probe recorded"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := filepath.Join("..", "..", "examples", legacySnapshotName)
-			themesFile := filepath.Join(t.TempDir(), "unused-themes.yml") // Select built-in themes only.
-			conf, err := snapshot.Read(path, &themesFile)
-			require.NoError(t, err)
-
+			conf := readReplaySnapshot(t)
 			scheme, ok := conf.ResolveTheme()
 			require.True(t, ok)
 
@@ -100,6 +113,17 @@ func TestSnapshotReplayCopiesSelectedLog(t *testing.T) {
 			assert.Nil(t, mdl.workflow)
 		})
 	}
+}
+
+func readReplaySnapshot(t *testing.T) *config.Config {
+	t.Helper()
+
+	path := filepath.Join("..", "snapshot", "testdata", "replay.json")
+	themesFile := filepath.Join(t.TempDir(), "missing-themes.nix") // Avoid reading the host's themes.
+	conf, err := snapshot.Read(path, &themesFile)
+	require.NoError(t, err)
+
+	return conf
 }
 
 func clickReplayOutput(t *testing.T, mdl *model, marker string) {

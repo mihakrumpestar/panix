@@ -146,8 +146,7 @@ func (b *BuildLogs) RenderInto(
 		b.widthOffset = uint64(b.contentWidth) << widthShift //nolint:gosec // G115: contentWidth is always positive
 	}
 
-	for _, entry := range b.conf.Fleet.Flakes {
-		flake := entry.Value
+	for _, flake := range b.conf.Fleet.Flakes.All {
 		if flake == nil {
 			continue
 		}
@@ -164,20 +163,17 @@ func (b *BuildLogs) RenderInto(
 }
 
 func (b *BuildLogs) buildInstallablesTree(flakeNode *tree.Node, flake *flake.Flake) {
-	for _, group := range flake.Installables {
-		if group.Value == nil {
+	for typeKey, group := range flake.Installables.All {
+		if group == nil {
 			continue
 		}
-
-		typeKey := group.Key
 
 		// Pre-compute the type's max duration so the grouping node can display it.
 		var maxTypeDuration time.Duration
 
 		typeRunning := false
 
-		for _, entry := range group.Value {
-			inst := entry.Value
+		for _, inst := range group.All {
 			if inst != nil && inst.Logs != nil {
 				maxTypeDuration = max(maxTypeDuration, inst.Logs.TAS.DurationCache)
 				typeRunning = typeRunning || !inst.Logs.TAS.IsFinished()
@@ -197,8 +193,7 @@ func (b *BuildLogs) buildInstallablesTree(flakeNode *tree.Node, flake *flake.Fla
 			return b.entityNodeContentWithDuration(depthWidth, b.theme.OutputType, typeKey, maxTypeDuration, old)
 		})
 
-		for _, entry := range group.Value {
-			inst := entry.Value
+		for _, inst := range group.All {
 			if inst == nil {
 				continue
 			}
@@ -224,8 +219,7 @@ func (b *BuildLogs) buildOutputTree(outNode *tree.Node, installable *installable
 }
 
 func (b *BuildLogs) buildMachineSelectedTree(outNode *tree.Node, installable *installable.Installable) {
-	for _, entry := range installable.Machines {
-		machine := entry.Value
+	for _, machine := range installable.Machines.All {
 		if machine == nil || machine.Xpath != b.statsTable.SelectedXpath() {
 			continue
 		}
@@ -268,8 +262,7 @@ func (b *BuildLogs) buildDefaultTree(outNode *tree.Node, installable *installabl
 }
 
 func (b *BuildLogs) addMachinesWithPhases(parent *tree.Node, inst *installable.Installable, allowed []phase.Phase) {
-	for _, entry := range inst.Machines {
-		mach := entry.Value
+	for _, mach := range inst.Machines.All {
 		if mach == nil || !b.hasVisiblePhases(mach.Logs, allowed) {
 			continue
 		}
@@ -319,9 +312,13 @@ func (b *BuildLogs) isHideable(p phase.Phase) bool {
 	return p == phase.Inspect || p == phase.Secrets
 }
 
-func (b *BuildLogs) shouldHidePhase(p phase.Phase, phaseLog *phaselogs.PhaseLog) bool {
+func (b *BuildLogs) shouldHidePhase(phaseI phase.Phase, phaseLog *phaselogs.PhaseLog) bool {
+	if phaseLog == nil {
+		return true
+	}
+
 	tas := phaseLog.TimeAndState.Load()
-	shouldHide := (!b.conf.Flags.Tui.ShowAllBuildLogs && b.isHideable(p)) || b.conf.Flags.Tui.ShowActiveOnly
+	shouldHide := (!b.conf.Flags.Tui.ShowAllBuildLogs && b.isHideable(phaseI)) || b.conf.Flags.Tui.ShowActiveOnly
 
 	return shouldHide && tas.IsFinished() && tas.EndError == nil
 }
@@ -351,7 +348,7 @@ func (b *BuildLogs) addPhase(
 	phaseLog *phaselogs.PhaseLog,
 	entityVersion uint64,
 ) bool {
-	if phaseLog == nil || b.shouldHidePhase(phaseI, phaseLog) {
+	if b.shouldHidePhase(phaseI, phaseLog) {
 		return false
 	}
 
@@ -410,10 +407,15 @@ func (b *BuildLogs) addCommands(
 	}
 
 	if !b.conf.Flags.Tui.ShowAllBuildLogs && b.isHideable(phaseI) {
-		// Keep the sampled slot even if the command list grows before Get.
-		lastIdx := cmds.Length() - 1
-		cmd, _ := cmds.Get(lastIdx)
-		emit(lastIdx, cmd)
+		// A sparse snapshot can end in null slots. Keep the recorded ordinal.
+		for idx := cmds.Length() - 1; idx >= 0; idx-- {
+			cmd, _ := cmds.Get(idx)
+			if cmd != nil {
+				emit(idx, cmd)
+
+				break
+			}
+		}
 	} else {
 		cmds.ForEach(emit)
 	}
@@ -453,7 +455,7 @@ func (b *BuildLogs) addCommand(parent *tree.Node, cmd *command.CommandLog, idx i
 
 		labelResult := b.viewports.RenderLabelViewport(cmd.LabelXpath, labelBuf, labelVersion, labelWidth)
 
-		if cmd.Output.Len() > 0 {
+		if cmd.Output != nil && cmd.Output.Len() > 0 {
 			for range labelResult.Len() - 1 {
 				b.theme.Tree.Enumerator.Style.RenderLineInto(b.cmdIconBuf, b.theme.Tree.VerticalBytes)
 			}
@@ -505,7 +507,7 @@ func (b *BuildLogs) addCommandChildren(
 	output := cmd.Output
 	outputXpath := cmd.OutputXpath
 
-	if output.Len() > 0 {
+	if output != nil && output.Len() > 0 {
 		// The epoch keeps the leaf key unique across retries; the counters grow
 		// monotonically within one attempt. Including the command state version
 		// recalculates the leaf when the command finishes, so its viewport can

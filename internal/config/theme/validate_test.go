@@ -43,7 +43,7 @@ func TestThemeValidate(t *testing.T) {
 			theme: Theme{
 				PhaseStatus: ThemePhaseStatus{Running: ThemePair{"#c4a7e7", ""}},
 			},
-			wantErrSubstrs: []string{"phase_status.running[1]", "incomplete"},
+			wantErrSubstrs: []string{"phaseStatus.running[1]", "incomplete"},
 		},
 		{
 			name: "valid border presets",
@@ -117,14 +117,14 @@ func TestThemeValidate(t *testing.T) {
 			theme: Theme{
 				PhaseStatus: ThemePhaseStatus{Done: ThemePair{"#14532D", "#zzzzzz"}},
 			},
-			wantErrSubstrs: []string{"phase_status.done[1]", `"#zzzzzz"`},
+			wantErrSubstrs: []string{"phaseStatus.done[1]", `"#zzzzzz"`},
 		},
 		{
 			name: "bad notification color",
 			theme: Theme{
 				Notification: ThemeNotification{DefaultFgColor: "#zzzzzz"},
 			},
-			wantErrSubstrs: []string{"notification.default_fg_color", `"#zzzzzz"`},
+			wantErrSubstrs: []string{"notification.defaultFgColor", `"#zzzzzz"`},
 		},
 		{
 			name: "bad entity color",
@@ -187,14 +187,14 @@ func TestThemeValidate(t *testing.T) {
 			theme: Theme{
 				PhaseStatus: ThemePhaseStatus{Pill: ThemeStyle{PadX: new(5000)}},
 			},
-			wantErrSubstrs: []string{"phase_status.pill.pad_x", "between 0 and 16", "5000"},
+			wantErrSubstrs: []string{"phaseStatus.pill.padX", "between 0 and 16", "5000"},
 		},
 		{
 			name: "negative padding",
 			theme: Theme{
 				Table: ThemeTableAndLogs{Row: ThemeStyle{PadY: new(-5)}},
 			},
-			wantErrSubstrs: []string{"table.row.pad_y", "between 0 and 16", "-5"},
+			wantErrSubstrs: []string{"table.row.padY", "between 0 and 16", "-5"},
 		},
 		{
 			name: "unknown mode",
@@ -208,7 +208,7 @@ func TestThemeValidate(t *testing.T) {
 			theme: Theme{
 				Chars: ThemeChars{PhaseArrow: "->\x1b[31m"},
 			},
-			wantErrSubstrs: []string{"chars.phase_arrow", "control characters"},
+			wantErrSubstrs: []string{"chars.phaseArrow", "control characters"},
 		},
 		{
 			name: "newline in a status icon",
@@ -247,9 +247,9 @@ func TestThemeValidate(t *testing.T) {
 		{
 			name: "wide tree glyph",
 			theme: Theme{
-				Tree: ThemeTree{Branch: "ab", BranchLast: "╰", Vertical: "│", Horizontal: "─"},
+				Tree: ThemeTree{Branch: "├", BranchLast: "ab", Vertical: "│", Horizontal: "─"},
 			},
-			wantErrSubstrs: []string{"tree.branch", "one cell"},
+			wantErrSubstrs: []string{"tree.branchLast", "one cell"},
 		},
 	}
 

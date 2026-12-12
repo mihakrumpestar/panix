@@ -97,7 +97,7 @@ func BuildInstallable(
 func prepareNixBuildEnv(out *installable.Installable, buildSSH *ssh.SSHClient, args []string, built *installable.MetaBuild) (nixPhaseEnv, error) {
 	managedStock := buildSSH != nil && nixconfig.IsStockNixBuildCommand(out.Nix.BuildCommand)
 	if managedStock && hasConflictingBuildStore(args, built.StoreURL) {
-		return nixPhaseEnv{}, errors.Errorf("%s: build_on %q requires --store %q; remove conflicting store flags",
+		return nixPhaseEnv{}, errors.Errorf("%s: buildOn %q requires --store %q; remove conflicting store flags",
 			out.Xpath, out.BuildOn, built.StoreURL)
 	}
 
@@ -139,7 +139,7 @@ func remoteBuilderSSH(out *installable.Installable) (*ssh.SSHClient, error) {
 
 	active := builder.GetActiveSSH()
 	if active.IsLocal() {
-		return nil, errors.Errorf("%s: build_on %q requires a non-local active SSH connection", out.Xpath, out.BuildOn)
+		return nil, errors.Errorf("%s: buildOn %q requires a non-local active SSH connection", out.Xpath, out.BuildOn)
 	}
 
 	return &active, nil

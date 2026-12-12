@@ -1,7 +1,7 @@
 package nix
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,13 +12,13 @@ func TestNixConfigJSONPreservesEmptyBaseFlags(t *testing.T) {
 	t.Parallel()
 
 	const emptyFlags = `{
-	  "experimental_features": [],
-	  "build_default_flags": [],
-	  "copy_default_flags": [],
-	  "nixos_install_default_flags": [],
-	  "profile_add_default_flags": [],
-	  "nix_env_list_generations_default_flags": [],
-	  "nix_env_set_default_flags": []
+	  "experimentalFeatures": [],
+	  "buildDefaultFlags": [],
+	  "copyDefaultFlags": [],
+	  "nixosInstallDefaultFlags": [],
+	  "profileAddDefaultFlags": [],
+	  "nixEnvListGenerationsDefaultFlags": [],
+	  "nixEnvSetDefaultFlags": []
 	}`
 
 	for _, tt := range []struct {
@@ -28,7 +28,7 @@ func TestNixConfigJSONPreservesEmptyBaseFlags(t *testing.T) {
 	}{
 		{name: "explicit empty stays empty", input: emptyFlags, want: emptyFlags},
 		{name: "absent stays absent", input: `{}`, want: `{}`},
-		{name: "null flags and empty wrappers omitted", input: `{"build_default_flags":null,"build_command":[]}`, want: `{}`},
+		{name: "null flags and empty wrappers omitted", input: `{"buildDefaultFlags":null,"buildCommand":[]}`, want: `{}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

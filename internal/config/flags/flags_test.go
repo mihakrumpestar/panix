@@ -89,9 +89,7 @@ func TestSkipPhasesInWorkflowFlags(t *testing.T) {
 	t.Parallel()
 
 	flags := &Flags{
-		WorkflowOptions: WorkflowOptions{
-			EvalFlags: EvalFlags{SkipPhases: []phase.Phase{phase.Inspect, phase.Build}},
-		},
+		SkipPhases: []phase.Phase{phase.Inspect, phase.Build},
 	}
 
 	assertion := assert.New(t)
@@ -210,10 +208,10 @@ func TestResolveProjectTuiThemeSettings(t *testing.T) {
 		wantTheme string
 		wantFile  string
 	}{
-		{"theme and file set", `{"tui":{"theme":"rose-pine","themes_file":"custom-themes.yml"}}`, "rose-pine", "custom-themes.yml"},
-		{"theme omitted", `{"tui":{"themes_file":"custom-themes.yml"}}`, "", "custom-themes.yml"},
+		{"theme and file set", `{"tui":{"theme":"rose-pine","themesFile":"custom-themes.nix"}}`, "rose-pine", "custom-themes.nix"},
+		{"theme omitted", `{"tui":{"themesFile":"custom-themes.nix"}}`, "", "custom-themes.nix"},
 		{"file omitted", `{"tui":{"theme":"panix"}}`, "panix", ""},
-		{"empty values", `{"tui":{"theme":"","themes_file":""}}`, "", ""},
+		{"empty values", `{"tui":{"theme":"","themesFile":""}}`, "", ""},
 	}
 
 	for _, tt := range tests {

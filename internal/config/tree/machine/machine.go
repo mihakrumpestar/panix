@@ -32,39 +32,39 @@ type Machine struct {
 	Tags    []string                    `json:"tags,omitempty"`
 	Secrets []attributes.TransferSource `json:"secrets,omitempty"`
 
-	SudoProgram       attributes.SudoProgram `json:"sudo_program,omitempty"`
-	RsyncDefaultFlags []string               `json:"rsync_default_flags,omitzero"`
-	RsyncCommand      []string               `json:"rsync_command,omitempty"`
-	AutoRollback      bool                   `json:"auto_rollback,omitempty"`
+	SudoProgram       attributes.SudoProgram `json:"sudoProgram,omitempty"`
+	RsyncDefaultFlags []string               `json:"rsyncDefaultFlags,omitzero"`
+	RsyncCommand      []string               `json:"rsyncCommand,omitempty"`
+	AutoRollback      bool                   `json:"autoRollback,omitzero"`
 
-	HardwareConfig  attributes.HardwareConfig  `json:"hardware_config"`
-	ActivationHooks attributes.ActivationHooks `json:"activation_hooks"`
+	HardwareConfig  attributes.HardwareConfig  `json:"hardwareConfig"`
+	ActivationHooks attributes.ActivationHooks `json:"activationHooks"`
 	Bootstrap       attributes.Bootstrap       `json:"bootstrap"`
 
 	// Internal
-	MetaInspect *atomicpointer.AtomicPointer[MetaInspect] `json:"meta_inspect,omitempty"` // Needs to be atomic (updates with executioner)
-	Logs        *logs.Logs                                `json:"logs,omitempty"`
+	MetaInspect *atomicpointer.AtomicPointer[MetaInspect] `json:"metaInspect,omitzero"` // Needs to be atomic (updates with executioner)
+	Logs        *logs.Logs                                `json:"logs,omitzero"`
 	// Needs to be atomic (updates from both workflow goroutines and UI).
-	State *atomicpointer.AtomicPointer[State] `json:"machine_state,omitempty"`
+	State *atomicpointer.AtomicPointer[State] `json:"machineState,omitzero"`
 }
 
 type MetaInspect struct {
-	Inspected      bool `json:"inspected,omitempty"`
-	Reachable      bool `json:"reachable,omitempty"`
-	SSHConnectable bool `json:"ssh_connectable,omitempty"`
+	Inspected      bool `json:"inspected,omitzero"`
+	Reachable      bool `json:"reachable,omitzero"`
+	SSHConnectable bool `json:"sshConnectable,omitzero"`
 	// Probed during the last RefreshSuperuser on the then-active SSH
 	// connection; not re-probed after kexec switches the active connection.
-	IsRoot bool `json:"is_root,omitempty"`
+	IsRoot bool `json:"isRoot,omitzero"`
 	// A real probe has run (vs. a dry-run placeholder), so a later dry-run
 	// re-probe does not clobber the real value.
-	IsRootProbed  bool `json:"is_root_probed,omitempty"`
-	Bootstrapped  bool `json:"bootstrapped,omitempty"`
-	RequiresKexec bool `json:"requires_kexec,omitempty"`
-	NixAvailable  bool `json:"nix_available,omitempty"`
+	IsRootProbed  bool `json:"isRootProbed,omitzero"`
+	Bootstrapped  bool `json:"bootstrapped,omitzero"`
+	RequiresKexec bool `json:"requiresKexec,omitzero"`
+	NixAvailable  bool `json:"nixAvailable,omitzero"`
 
 	OS           stringbyte.StringByte `json:"os,omitempty"`
 	Architecture stringbyte.StringByte `json:"architecture,omitempty"`
-	Generations  *Generations          `json:"generations,omitempty"`
+	Generations  *Generations          `json:"generations,omitzero"`
 	Date         stringbyte.StringByte `json:"date,omitempty"`
 	OSVersion    stringbyte.StringByte `json:"nixos,omitempty"`
 	Kernel       stringbyte.StringByte `json:"kernel,omitempty"`
@@ -72,10 +72,10 @@ type MetaInspect struct {
 
 type State struct {
 	Status    stats.StatsState      `json:"status"`
-	StatusMsg stringbyte.StringByte `json:"status_msg"`
+	StatusMsg stringbyte.StringByte `json:"statusMsg"`
 	Phase     phase.Phase           `json:"phase"`
-	Error     *jsonerror.JSONError  `json:"error,omitempty"`
-	ActiveSSH SSHType               `json:"active_ssh,omitempty"`
+	Error     *jsonerror.JSONError  `json:"error,omitzero"`
+	ActiveSSH SSHType               `json:"activeSsh,omitempty"`
 }
 
 type Generations struct {

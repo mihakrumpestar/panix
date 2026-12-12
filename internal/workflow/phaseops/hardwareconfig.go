@@ -2,7 +2,7 @@ package phaseops
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +25,7 @@ import (
 // the target instead of printing a config panix can capture.
 var ErrWriteModeGenerator = errors.New(
 	"nixos-generate-config runs without --show-hardware-config, so it writes the target's " +
-		"/etc/nixos files instead of printing the config; add the flag to hardware_config.generate " +
+		"/etc/nixos files instead of printing the config; add the flag to hardwareConfig.generate " +
 		"or configure a different generator",
 )
 
@@ -90,6 +90,7 @@ func writeHardwareConfig(path, output string) error {
 		return errors.Wrapf(err, "failed to create hardware config directory %s", dir)
 	}
 
+	// #nosec G306 -- the generated hardware config is a group-readable flake input.
 	err = os.WriteFile(path, content, filepermissions.DefaultFilePermissions)
 	if err != nil {
 		return errors.Wrapf(err, "failed to write hardware config to %s", path)

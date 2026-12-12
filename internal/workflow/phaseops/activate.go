@@ -32,7 +32,7 @@ func SetProfile(
 	targetUser string,
 	nixCfg *nix.NixConfig,
 ) error {
-	const field = "nix_env_set_default_flags"
+	const field = "nixEnvSetDefaultFlags"
 
 	profilePath, err := ResolveProfilePath(mach, preset, targetUser, profilePath)
 	if err != nil {
@@ -130,7 +130,7 @@ func packageActivationArgv(
 	targetUser string,
 	nixCfg *nix.NixConfig,
 ) ([]string, error) {
-	const field = "profile_add_default_flags"
+	const field = "profileAddDefaultFlags"
 
 	flags, err := ExpandFlags(field, nixCfg.ProfileAddDefaultFlags, runtimevars.Vars{runtimevars.Closure: closure})
 	if err != nil {
@@ -178,7 +178,7 @@ func probeProfileInstallSubcommand(exc *executioner.Executioner, probe []string)
 		}),
 	)
 
-	return subcommand, errors.Wrap(err, "cannot select package install command; set nix.profile_add_command to override")
+	return subcommand, errors.Wrap(err, "cannot select package install command; set nix.profileAddCommand to override")
 }
 
 // asUser is the quoting core of WrapAsTargetUser: it wraps a command as

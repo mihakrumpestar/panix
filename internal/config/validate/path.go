@@ -60,13 +60,13 @@ func validateHardwareConfigPathUniqueness(fleetConfig *fleet.Fleet) []string {
 
 		absPath, err := filepath.Abs(path)
 		if err != nil {
-			errs = append(errs, machine.Xpath.String()+": invalid hardware_config.path "+path)
+			errs = append(errs, machine.Xpath.String()+": invalid hardwareConfig.path "+path)
 
 			continue
 		}
 
 		if other, taken := owner[absPath]; taken {
-			errs = append(errs, other+" and "+machine.Xpath.String()+" both write hardware_config.path "+path)
+			errs = append(errs, other+" and "+machine.Xpath.String()+" both write hardwareConfig.path "+path)
 
 			continue
 		}

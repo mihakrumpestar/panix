@@ -7,7 +7,7 @@ sidebar:
 
 Use the `packages` output type to install tools into a user's Nix profile on a target. You don't need a system or Home Manager deployment for that package.
 
-Panix checks `nix --version` on the target as the user installing the package. It uses `nix profile add` on upstream Nix 2.30+ and Determinate Nix 3.3+, and `nix profile install` on Lix and earlier upstream or Determinate Nix releases. The control machine's version doesn't affect this choice. To skip detection and use a specific command, set [`nix.profile_add_command`](/configuration/nix-flags/#command-overrides).
+Panix checks `nix --version` on the target as the user installing the package. It uses `nix profile add` on upstream Nix 2.30+ and Determinate Nix 3.3+, and `nix profile install` on Lix and earlier upstream or Determinate Nix releases. The control machine's version doesn't affect this choice. To skip detection and use a specific command, set [`nix.profileAddCommand`](/configuration/nix-flags/#command-overrides).
 
 The `packages` preset does not use a separate activation script or track a profile for Panix rollback.
 
@@ -64,7 +64,7 @@ A common pattern is deploying the system config as root and user tools as the ta
 When provisioning NixOS, select just the system target with a dedicated [tag](/configuration/tag-filtering/). Deploy the packages in a separate run after reboot. Otherwise the independent package job can race the install or run against the temporary installer.
 :::
 
-Set package-specific options (`profile_add_default_flags`, `profile_add_env`) under the installable's [`nix`](/configuration/nix-flags/) settings.
+Set package-specific options (`profileAddDefaultFlags`, `profileAddEnv`) under the installable's [`nix`](/configuration/nix-flags/) settings.
 
 ## Deploying nixvim
 
@@ -123,4 +123,4 @@ Activation requires a running systemd user session and D-Bus user bus on the tar
 
 - **No rollback for `packages` and `maidConfigurations`**: Panix rollback is skipped (no profile path). For `packages`, use `nix profile history` and `nix profile rollback` on the target machine directly.
 - **No activation modes**: both types activate immediately, no `switch`, `boot`, `test`, or `dry-activate` modes.
-- **Profile conflicts** (`packages` only): the built-in command uses the user's default profile. Use `nix.profile_add_default_flags = [ "--priority" "10" "$PANIX_CLOSURE" ];` to control priority, keeping `$PANIX_CLOSURE` so Panix still passes the package.
+- **Profile conflicts** (`packages` only): the built-in command uses the user's default profile. Use `nix.profileAddDefaultFlags = [ "--priority" "10" "$PANIX_CLOSURE" ];` to control priority, keeping `$PANIX_CLOSURE` so Panix still passes the package.

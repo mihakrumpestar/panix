@@ -46,7 +46,7 @@ func TestValidateSkipPhases(t *testing.T) {
 
 	err := ValidateSkipPhases([]Phase{Build, "typo", "second-typo"})
 	require.ErrorIs(t, err, ErrUnknownPhase)
-	require.EqualError(t, err, `invalid skip_phases entry "typo": unknown phase`)
+	require.EqualError(t, err, `invalid skipPhases entry "typo": unknown phase`)
 }
 
 func TestApplySkipsKeepsCommandOrder(t *testing.T) {

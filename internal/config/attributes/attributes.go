@@ -20,8 +20,21 @@ type Attributes struct {
 // Init derives the path from the topology. An installable supplies its output
 // type as a qualifier before its name.
 func (a *Attributes) Init(name string, parent *Attributes, qualifiers ...string) {
-	a.Name = stringbyte.StringByte(name)
-	a.Xpath = xpath.Xpath{}
+	*a = Attributes{}
+	a.FillMissingIdentity(name, parent, qualifiers...)
+	a.RebuildPhaseXpaths()
+}
+
+// FillMissingIdentity uses topology keys, not recorded display names, for missing paths.
+// Call before rebuilding the phase paths.
+func (a *Attributes) FillMissingIdentity(key string, parent *Attributes, qualifiers ...string) {
+	if a.Name == "" {
+		a.Name = stringbyte.StringByte(key)
+	}
+
+	if a.Xpath.String() != "" {
+		return
+	}
 
 	if parent != nil {
 		a.Xpath = parent.Xpath
@@ -31,8 +44,7 @@ func (a *Attributes) Init(name string, parent *Attributes, qualifiers ...string)
 		a.addPathPart(qualifier)
 	}
 
-	a.addPathPart(name)
-	a.RebuildPhaseXpaths()
+	a.addPathPart(key)
 }
 
 // RebuildPhaseXpaths also works on a snapshot's deserialized path.
@@ -52,35 +64,35 @@ func (a *Attributes) addPathPart(part string) {
 }
 
 type TransferSource struct {
-	LocalPath   string   `json:"local_path,omitempty"`
+	LocalPath   string   `json:"localPath,omitempty"`
 	Command     string   `json:"command,omitempty"`
-	RemotePath  string   `json:"remote_path"`
-	UID         *uint    `json:"uid,omitempty"`
-	GID         *uint    `json:"gid,omitempty"`
-	Permissions FileMode `json:"permissions,omitempty"`
+	RemotePath  string   `json:"remotePath"`
+	UID         *uint    `json:"uid,omitzero"`
+	GID         *uint    `json:"gid,omitzero"`
+	Permissions FileMode `json:"permissions,omitzero"`
 }
 
 type Bootstrap struct {
 	SSH                           ssh.SSHClient    `json:"ssh"`
-	DiskEncryptionKeys            []TransferSource `json:"disk_encryption_keys,omitempty"`
-	PostBootstrapHooks            []HookCommand    `json:"post_bootstrap_hooks,omitempty"`
-	PostBootstrapInstallHooks     []HookCommand    `json:"post_bootstrap_install_hooks,omitempty"`
-	PostBootstrapProvisionedHooks []HookCommand    `json:"post_bootstrap_provisioned_hooks,omitempty"`
+	DiskEncryptionKeys            []TransferSource `json:"diskEncryptionKeys,omitempty"`
+	PostBootstrapHooks            []HookCommand    `json:"postBootstrapHooks,omitempty"`
+	PostBootstrapInstallHooks     []HookCommand    `json:"postBootstrapInstallHooks,omitempty"`
+	PostBootstrapProvisionedHooks []HookCommand    `json:"postBootstrapProvisionedHooks,omitempty"`
 	Kexec                         KexecConfig      `json:"kexec"`
 	Nix                           NixConfig        `json:"nix"`
-	DisableNixInstall             bool             `json:"disable_nix_install,omitempty"`
-	DisableDisko                  bool             `json:"disable_disko,omitempty"`
-	DisableAutomaticReboot        bool             `json:"disable_automatic_reboot,omitempty"`
-	ForceBootstrap                bool             `json:"force_bootstrap,omitempty"`
-	ForceBootstrapKexec           bool             `json:"force_bootstrap_kexec,omitempty"`
-	AllowDestructiveActions       bool             `json:"allow_destructive_actions,omitempty"`
+	DisableNixInstall             bool             `json:"disableNixInstall,omitzero"`
+	DisableDisko                  bool             `json:"disableDisko,omitzero"`
+	DisableAutomaticReboot        bool             `json:"disableAutomaticReboot,omitzero"`
+	ForceBootstrap                bool             `json:"forceBootstrap,omitzero"`
+	ForceBootstrapKexec           bool             `json:"forceBootstrapKexec,omitzero"`
+	AllowDestructiveActions       bool             `json:"allowDestructiveActions,omitzero"`
 }
 
 type NixConfig struct {
 	URL              string   `json:"url,omitempty"`
 	Args             []string `json:"args,omitzero"`
-	CurlDefaultFlags []string `json:"curl_default_flags,omitzero"`
-	CurlCommand      []string `json:"curl_command,omitempty"`
+	CurlDefaultFlags []string `json:"curlDefaultFlags,omitzero"`
+	CurlCommand      []string `json:"curlCommand,omitempty"`
 }
 
 const defaultNixInstallerURL = "https://install.determinate.systems/nix"
@@ -96,11 +108,11 @@ func (n NixConfig) GetURL() string {
 
 type KexecConfig struct {
 	Image            KexecImage   `json:"image,omitempty"`
-	ExtraFlags       []string     `json:"extra_flags,omitempty"`
-	SSHPort          KexecSSHPort `json:"ssh_port,omitempty"`
-	CurlDefaultFlags []string     `json:"curl_default_flags,omitzero"`
-	CurlCommand      []string     `json:"curl_command,omitempty"`
-	TarCommand       []string     `json:"tar_command,omitempty"`
+	ExtraFlags       []string     `json:"extraFlags,omitempty"`
+	SSHPort          KexecSSHPort `json:"sshPort,omitzero"`
+	CurlDefaultFlags []string     `json:"curlDefaultFlags,omitzero"`
+	CurlCommand      []string     `json:"curlCommand,omitempty"`
+	TarCommand       []string     `json:"tarCommand,omitempty"`
 }
 
 // HardwareConfig configures hardware config generation: the generator runs on the

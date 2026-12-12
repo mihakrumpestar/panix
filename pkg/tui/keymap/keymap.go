@@ -22,13 +22,6 @@ type Styles struct {
 	SelectedDesc style.Style
 }
 
-// CacheKey returns (width, stateMask), the two values that determine if
-// the rendered output changed. Callers can compare against a previous
-// cache key to skip re-rendering.
-func (k *Keymap) CacheKey() (int, uint64) {
-	return k.cacheWidth, k.stateMask()
-}
-
 type Keymap struct {
 	pairs  []Pair
 	styles Styles
@@ -46,6 +39,13 @@ func New(pairs []Pair, styles Styles) *Keymap {
 	keymap.ApplyTheme(styles)
 
 	return keymap
+}
+
+// CacheKey returns (width, stateMask), the two values that determine if
+// the rendered output changed. Callers can compare against a previous
+// cache key to skip re-rendering.
+func (k *Keymap) CacheKey() (int, uint64) {
+	return k.cacheWidth, k.stateMask()
 }
 
 // ApplyTheme re-runs the constructor styling step: replaces the render

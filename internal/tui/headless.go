@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/workflow"
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
-	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -85,12 +83,12 @@ func logWorkflowProgress(ctx context.Context, conf *config.Config, workflowDone 
 }
 
 type machineProgress struct {
-	Xpath      xpath.Xpath `json:"xpath"`
-	Status     string      `json:"status"`
-	Phase      string      `json:"phase"`
-	Duration   Duration    `json:"duration"`
-	StatusMsg  string      `json:"status_msg,omitempty"`
-	OutputTail []string    `json:"output_tail,omitempty"`
+	Xpath      string   `json:"xpath"`
+	Status     string   `json:"status"`
+	Phase      string   `json:"phase"`
+	Duration   float64  `json:"duration"` // seconds
+	StatusMsg  string   `json:"status_msg,omitempty"`
+	OutputTail []string `json:"output_tail,omitempty"`
 }
 
 func logProgressState(conf *config.Config) {
@@ -111,10 +109,10 @@ func logProgressState(conf *config.Config) {
 		}
 
 		entry := machineProgress{
-			Xpath:     row.Xpath,
+			Xpath:     row.Xpath.String(),
 			Status:    status,
 			Phase:     string(state.Phase),
-			Duration:  Duration(row.Duration),
+			Duration:  row.Duration.Seconds(),
 			StatusMsg: state.StatusMsg.String(),
 		}
 
@@ -162,19 +160,12 @@ func progressOutputTail(cmd *command.CommandLog) []string {
 	return tail
 }
 
-// Duration that outputs as float64 in seconds.
-type Duration time.Duration
-
-func (d Duration) MarshalJSON() ([]byte, error) {
-	return json.Marshal(time.Duration(d).Seconds()) //nolint:wrapcheck
-}
-
 type MachineState struct {
-	Xpath    xpath.Xpath `json:"xpath"`
-	Status   string      `json:"status"`
-	Phase    string      `json:"phase"`
-	Duration Duration    `json:"duration"`
-	Error    string      `json:"error,omitempty"`
+	Xpath    string  `json:"xpath"`
+	Status   string  `json:"status"`
+	Phase    string  `json:"phase"`
+	Duration float64 `json:"duration"` // seconds
+	Error    string  `json:"error,omitempty"`
 }
 
 func logFinalState(conf *config.Config) {
@@ -189,10 +180,10 @@ func logFinalState(conf *config.Config) {
 		machineState := &row.State
 
 		entry := MachineState{
-			Xpath:    row.Xpath,
+			Xpath:    row.Xpath.String(),
 			Status:   string(machineState.Status),
 			Phase:    string(machineState.Phase),
-			Duration: Duration(row.Duration),
+			Duration: row.Duration.Seconds(),
 		}
 
 		if machineState.Status == stats.Failed {

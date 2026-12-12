@@ -5,7 +5,7 @@ sidebar:
   order: 7
 ---
 
-Choose where the Nix closure is built for each installable. Omit [`build_on`](/configuration/options/?query=build_on) to build on the control machine, or set it to one of the machines receiving that installable.
+Choose where the Nix closure is built for each installable. Omit [`buildOn`](/configuration/options/?query=buildOn) to build on the control machine, or set it to one of the machines receiving that installable.
 
 ## Local Mode (Default)
 
@@ -15,11 +15,11 @@ Builds run on the machine executing Panix:
 nix build --no-link --print-out-paths --keep-going <flake-url>#<installable>
 ```
 
-Panix also passes the experimental features flags and any configured [Nix command flags](/configuration/nix-flags/); the same applies to the remote command below. The Transfer phase skips local targets. It copies to the future `/mnt` store when the target is a remote NixOS installer. Without `build_on`, keep the same default Nix store for build and copy: if you set a different `NIX_REMOTE` or `store` for the two phases, copy may not find the closure.
+Panix also passes the experimental features flags and any configured [Nix command flags](/configuration/nix-flags/); the same applies to the remote command below. The Transfer phase skips local targets. It copies to the future `/mnt` store when the target is a remote NixOS installer. Without `buildOn`, keep the same default Nix store for build and copy: if you set a different `NIX_REMOTE` or `store` for the two phases, copy may not find the closure.
 
 ## Remote Mode
 
-Set `build_on` to the key of a deployment target in the same installable. It's still a target and receives the output; this is not a builder-only host setting. Panix uses that machine's Nix store over SSH:
+Set `buildOn` to the key of a deployment target in the same installable. It's still a target and receives the output; this is not a builder-only host setting. Panix uses that machine's Nix store over SSH:
 
 ```sh
 nix build --eval-store auto --store ssh-ng://<builder> --option builders "" --no-link --print-out-paths --keep-going <flake-url>#<installable>
@@ -34,7 +34,7 @@ The built-in copy uses the source store recorded at build time. Even when the so
 
 Nix uses one `NIX_SSHOPTS` value at both ends of a copy. For a built-in copy between remote stores, the SSH options, selected config file, `HOME`, and `SSH_AUTH_SOCK` must match what Panix supplied to the build. Give different endpoints distinct aliases, and put host-specific settings such as jump hosts and host-key aliases in separate `Host` entries in one shared config. Keep the SSH config, connection helpers, and agent state unchanged between build and copy.
 
-A build wrapper such as `nom build` can use the built-in copy if it honors the store and SSH settings Panix supplies. If it uses a different route, or if the endpoints require different global SSH options such as separate temporary `known_hosts` files, use a custom `nix.copy_command` that selects the correct stores and verifies each endpoint.
+A build wrapper such as `nom build` can use the built-in copy if it honors the store and SSH settings Panix supplies. If it uses a different route, or if the endpoints require different global SSH options such as separate temporary `known_hosts` files, use a custom `nix.copyCommand` that selects the correct stores and verifies each endpoint.
 
 :::caution
 Prefer an already provisioned builder or bootstrap it in a separate run. Peers can reach partitioning or Build before the builder is ready. A NixOS builder can also reboot out of its temporary installer before peers finish copying from that store. See the [Bootstrap guide](/guides/bootstrap/).
@@ -45,7 +45,7 @@ Prefer an already provisioned builder or bootstrap it in a separate run. Peers c
 ```nix
 {
   fleet.my-flake.nixosConfigurations.my-server = {
-    build_on = "builder";
+    buildOn = "builder";
     machines = {
       app-01.ssh.hostname = "192.0.2.101";
       builder.ssh.hostname = "192.0.2.100";
@@ -54,9 +54,9 @@ Prefer an already provisioned builder or bootstrap it in a separate run. Peers c
 }
 ```
 
-Machine order has no effect. For each selected installable with `build_on`, Panix fails if the named builder is missing, disabled, or excluded by the tag filter. For example, `--tags my-server` selects both machines above, but `--tags app-01` excludes `builder` and fails.
+Machine order has no effect. For each selected installable with `buildOn`, Panix fails if the named builder is missing, disabled, or excluded by the tag filter. For example, `--tags my-server` selects both machines above, but `--tags app-01` excludes `builder` and fails.
 
-With `build_on`, Panix rejects any selected target whose regular or bootstrap SSH endpoint resolves to local execution, including the builder. To deploy to a local machine, omit `build_on` or put local targets in a separate installable that builds locally.
+With `buildOn`, Panix rejects any selected target whose regular or bootstrap SSH endpoint resolves to local execution, including the builder. To deploy to a local machine, omit `buildOn` or put local targets in a separate installable that builds locally.
 
 ## Advanced Distributed Builds
 

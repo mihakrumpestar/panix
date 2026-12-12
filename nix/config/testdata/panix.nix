@@ -2,10 +2,14 @@
   imports = [ ./targets.nix ];
 
   flags = {
-    activation_mode.pertype.packages = "switch";
+    activationMode.perType = {
+      packages = "switch";
+      zCustom = "test";
+    };
+    outLinks = true;
     profile.cpu = "./panix.cpu";
-    snapshot.on_retry = true;
-    tui.themes_file = "./panix-themes.nix";
+    snapshot.onRetry = true;
+    tui.themesFile = "./panix-themes.nix";
   };
 
   fleet.zeta = {
@@ -13,9 +17,9 @@
     packages.tool.machines.host = { };
   };
 
-  output_types.zCustom = {
-    system_level = false;
-    bootstrap_mode = "nix-install";
-    set_profile = false;
+  outputTypes.zCustom = {
+    systemLevel = false;
+    bootstrapMode = "nix-install";
+    setProfile = false;
   };
 }

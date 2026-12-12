@@ -1,6 +1,7 @@
 package buffer
 
 import (
+	"encoding/json/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -183,7 +184,7 @@ func TestLinesBufVerJSON(t *testing.T) {
 
 			buf := NewLinesBufVer()
 			writeVersionedBytes(buf, tt.lines...)
-			data, err := buf.MarshalJSON()
+			data, err := json.Marshal(buf)
 			require.NoError(t, err)
 			require.Equal(t, tt.wire, string(data))
 
@@ -192,7 +193,7 @@ func TestLinesBufVerJSON(t *testing.T) {
 				restored.Write([]byte("stale"))
 			}
 
-			require.NoError(t, restored.UnmarshalJSON(data))
+			require.NoError(t, json.Unmarshal(data, restored))
 			assertVersionedLines(t, buf, tt.lines...)
 			assertVersionedLines(t, restored, tt.lines...)
 		})
@@ -417,11 +418,11 @@ func TestTrimOffsetCleared(t *testing.T) {
 	offset := buf.LineOffset()
 	require.Positive(t, offset)
 
-	data, err := buf.MarshalJSON()
+	data, err := json.Marshal(buf)
 	require.NoError(t, err)
 
 	restored := NewLinesBufVer()
-	require.NoError(t, restored.UnmarshalJSON(data))
+	require.NoError(t, json.Unmarshal(data, restored))
 	assert.Zero(t, restored.LineOffset(), "JSON should not carry lineOffset")
 	assert.Equal(t, offset, buf.LineOffset(), "JSON must leave the source offset intact")
 

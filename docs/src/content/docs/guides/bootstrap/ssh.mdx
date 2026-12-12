@@ -15,12 +15,12 @@ In the installable:
     ssh = { # After bootstrap.
       hostname = "192.0.2.100";
       port = 9999;
-      identity_file = "./keys/prod.key";
+      identityFile = "./keys/prod.key";
     };
     bootstrap.ssh = {
       hostname = "192.0.2.100";
       username = "root";
-      identity_file = "./keys/temp.key";
+      identityFile = "./keys/temp.key";
     };
   };
 }
@@ -30,7 +30,7 @@ In the installable:
 
 - **Full NixOS bootstrap:** Inspect requires `bootstrap.ssh` for an uninstalled target unless forced bootstrap uses the regular connection. Remove the alternate connection for normal deploys to an installed host.
 - **Nix installer bootstrap:** the rules above do not apply. Normally use `ssh` only. If you set an alternate endpoint on a remote target, Inspect uses it and this workflow doesn't switch back to regular SSH.
-- **Privileges:** use root key access for full NixOS bootstrap. Some steps can elevate through `sudo_program`, but copying the closure into the installer's `/mnt` uses the SSH account. The Nix-only installer can use root or passwordless elevation. See [SSH Setup](/guides/ssh-config/).
+- **Privileges:** use root key access for full NixOS bootstrap. Some steps can elevate through `sudoProgram`, but copying the closure into the installer's `/mnt` uses the SSH account. The Nix-only installer can use root or passwordless elevation. See [SSH Setup](/guides/ssh-config/).
 
 ## Workflow
 
@@ -44,19 +44,19 @@ Options under a machine's `ssh` or `bootstrap.ssh` (defaults shown):
 
 ```nix
 {
-  disable_strict_key_checking = false;
-  disable_auto_add_host_key = false;
-  known_hosts_file = null; # Use the default path.
+  disableStrictKeyChecking = false;
+  disableAutoAddHostKey = false;
+  knownHostsFile = null; # Use the default path.
 }
 ```
 
 ### Behavior
 
-- **Regular SSH** uses the SSH client's known-hosts file unless you set `known_hosts_file`. By default Panix adds `StrictHostKeyChecking=accept-new`: SSH records an unknown key and rejects a changed key.
+- **Regular SSH** uses the SSH client's known-hosts file unless you set `knownHostsFile`. By default Panix adds `StrictHostKeyChecking=accept-new`: SSH records an unknown key and rejects a changed key.
 - **Bootstrap SSH** uses a temporary known-hosts file unless you supply one. Trust on first use doesn't verify that the first key belongs to the right host. Prefer a file with independently verified host keys. Panix removes only the temporary file when that target's workflow finishes.
 - **After kexec**, verify what host keys the installer actually uses, especially for custom images or a different SSH port. A non-default port needs the matching host-and-port entry.
-- `disable_auto_add_host_key = true;` stops Panix from adding `accept-new`. The rest of your SSH client's configuration still determines its behavior.
+- `disableAutoAddHostKey = true;` stops Panix from adding `accept-new`. The rest of your SSH client's configuration still determines its behavior.
 
 :::caution
-`disable_strict_key_checking = true;` bypasses host-key verification. Leave it off, particularly when provisioning over the network or transferring secrets.
+`disableStrictKeyChecking = true;` bypasses host-key verification. Leave it off, particularly when provisioning over the network or transferring secrets.
 :::

@@ -14,7 +14,7 @@ sidebar:
 - **Bootstrap:** check the [bootstrap guide](/guides/bootstrap/) for installer, privilege, and download requirements. For kexec, budget at least 1 GB RAM without relying on swap.
 
 :::caution
-macOS's bundled rsync (2.6.9 before Sequoia, openrsync from Sequoia onward) does not support the `--mkpath` flag Panix passes by default, so deploys fail until you install GNU rsync 3.2.3 or newer on the control host (for example `nix shell nixpkgs#rsync`, or `brew install rsync`). Targets need the same, since Panix pushes and `--mkpath` is forwarded to the receiving side. The flags are configurable via [`rsync_default_flags`](/configuration/nix-flags/).
+macOS's bundled rsync (2.6.9 before Sequoia, openrsync from Sequoia onward) does not support the `--mkpath` flag Panix passes by default, so deploys fail until you install GNU rsync 3.2.3 or newer on the control host (for example `nix shell nixpkgs#rsync`, or `brew install rsync`). Targets need the same, since Panix pushes and `--mkpath` is forwarded to the receiving side. The flags are configurable via [`rsyncDefaultFlags`](/configuration/nix-flags/).
 :::
 
 ## Lix Support
@@ -26,7 +26,7 @@ macOS's bundled rsync (2.6.9 before Sequoia, openrsync from Sequoia onward) does
 - **Package activation:** The target's version decides, not the control machine's. Panix runs `nix profile add` on upstream Nix 2.30+ and Determinate Nix 3.3+, and `nix profile install` on Lix and earlier releases. See [Deploying Packages](/guides/packages/) for overrides.
 
 :::caution
-Remote builds between a Nix control machine and a Lix builder, or the reverse, can hit store URL format mismatches. Leave [`build_on`](/configuration/build-modes/#remote-mode) unset to build locally and avoid that mismatch.
+Remote builds between a Nix control machine and a Lix builder, or the reverse, can hit store URL format mismatches. Leave [`buildOn`](/configuration/build-modes/#remote-mode) unset to build locally and avoid that mismatch.
 :::
 
 ## Caveats

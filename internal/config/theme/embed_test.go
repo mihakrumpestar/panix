@@ -3,7 +3,7 @@ package theme
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"maps"
 	"slices"
@@ -45,12 +45,12 @@ func TestBuiltinJSONInvariants(t *testing.T) {
 	}
 }
 
-// TestBuiltinThemeParity pins both the raw fields (including explicit false and
-// zero) and the resolved themes from before the palette encoding changed.
+// TestBuiltinThemeParity pins the raw and resolved built-in theme values,
+// including explicit false and zero. The checksum also covers JSON field names.
 func TestBuiltinThemeParity(t *testing.T) {
 	t.Parallel()
 
-	const want = "9fea5c8114e7b1d87aa7f9bc3b7be09d723d61c2ad140dae3e8ae19e520a8c88"
+	const want = "8f724544ae113ce9142ce74a4269fb98e57fb69381f4821aafcd6cbbc370edbb"
 
 	embedded := mustEmbeddedThemes()
 	registry := NewRegistry()

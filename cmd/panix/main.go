@@ -1,11 +1,11 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"reflect"
 	"strconv"
-	"strings"
 
 	"github.com/alecthomas/kong"
 	kongcompletion "github.com/jotaen/kong-completion"
@@ -91,12 +91,9 @@ func registerCompletion(parser *kong.Kong) {
 
 // Use placeholders, not Kong defaults: the saved flags are resolved by the Nix schema.
 func showWorkflowDefaults(parser *kong.Kong) error {
-	var defaults map[string]any
+	var defaults map[string]jsontext.Value
 
-	decoder := json.NewDecoder(strings.NewReader(nixconfig.WorkflowDefaultsJSON()))
-	decoder.UseNumber()
-
-	err := decoder.Decode(&defaults)
+	err := json.Unmarshal([]byte(nixconfig.WorkflowDefaultsJSON()), &defaults)
 	if err != nil {
 		return errors.Wrap(err, "decode embedded workflow defaults")
 	}
@@ -107,16 +104,23 @@ func showWorkflowDefaults(parser *kong.Kong) error {
 			return next(nil)
 		}
 
-		switch value := defaults[flag.Name].(type) {
-		case string:
+		switch raw := defaults[flag.Name]; raw.Kind() {
+		case jsontext.KindString:
+			var value string
+
+			decodeErr := json.Unmarshal(raw, &value)
+			if decodeErr != nil {
+				return errors.Wrapf(decodeErr, "decode default for %s", flag.Name)
+			}
+
 			// Quote actual strings, not durations serialized as strings by Nix.
 			if flag.Target.Kind() == reflect.String {
 				value = strconv.Quote(value)
 			}
 
 			flag.PlaceHolder = value
-		case json.Number:
-			flag.PlaceHolder = value.String()
+		case jsontext.KindNumber:
+			flag.PlaceHolder = raw.String()
 		}
 
 		return next(nil)

@@ -1,15 +1,17 @@
 package atomicorderedmap
 
 import (
-	"encoding/json"
-	"maps"
+	"cmp"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"slices"
 	"sync"
 
 	"github.com/pkg/errors"
 )
 
 var (
-	ErrAtomicOrderedMapNil = errors.New("OrderedMap.UnmarshalJSON: nil receiver")
+	ErrAtomicOrderedMapNil = errors.New("OrderedMap.UnmarshalJSONFrom: nil receiver")
 )
 
 type Pair[K comparable, V any] struct {
@@ -18,10 +20,9 @@ type Pair[K comparable, V any] struct {
 }
 
 type AtomicOrderedMap[K comparable, V any] struct {
-	mu     sync.RWMutex
-	keys   []K
-	index  map[K]int
-	values map[K]V
+	mu    sync.RWMutex
+	pairs []Pair[K, V]
+	index map[K]int
 }
 
 func New[K comparable, V any]() *AtomicOrderedMap[K, V] {
@@ -32,36 +33,77 @@ func New[K comparable, V any]() *AtomicOrderedMap[K, V] {
 // Use when the approximate size is known to avoid incremental map growth.
 func NewWithCap[K comparable, V any](n int) *AtomicOrderedMap[K, V] {
 	return &AtomicOrderedMap[K, V]{
-		keys:   make([]K, 0, n),
-		index:  make(map[K]int, n),
-		values: make(map[K]V, n),
+		pairs: make([]Pair[K, V], 0, n),
+		index: make(map[K]int, n),
 	}
+}
+
+// FromPairs inserts pairs in the supplied order. Repeated keys keep their
+// first position and take their last value.
+func FromPairs[K comparable, V any](pairs ...Pair[K, V]) *AtomicOrderedMap[K, V] {
+	result := NewWithCap[K, V](len(pairs))
+	for _, pair := range pairs {
+		result.setLocked(pair.Key, pair.Value)
+	}
+
+	return result
+}
+
+// FromSortedMap creates an ordered map in ascending key order.
+// Nil input returns nil; a non-nil empty map returns an empty ordered map.
+func FromSortedMap[K cmp.Ordered, V any](records map[K]V) *AtomicOrderedMap[K, V] {
+	if records == nil {
+		return nil
+	}
+
+	result := NewWithCap[K, V](len(records))
+	for key, value := range records {
+		result.pairs = append(result.pairs, Pair[K, V]{Key: key, Value: value})
+	}
+
+	slices.SortFunc(result.pairs, func(left, right Pair[K, V]) int {
+		return cmp.Compare(left.Key, right.Key)
+	})
+
+	for idx, pair := range result.pairs {
+		result.setIndexLocked(pair.Key, idx)
+	}
+
+	return result
 }
 
 func (m *AtomicOrderedMap[K, V]) Set(key K, value V) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.initLocked()
-
-	if _, ok := m.index[key]; !ok {
-		m.index[key] = len(m.keys)
-		m.keys = append(m.keys, key)
-	}
-
-	m.values[key] = value
+	m.setLocked(key, value)
 }
 
+// Get returns the value for key, or the zero value and false if absent or m is nil.
 func (m *AtomicOrderedMap[K, V]) Get(key K) (V, bool) {
+	var zero V
+
+	if m == nil {
+		return zero, false
+	}
+
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	val, ok := m.values[key]
+	idx, ok := m.index[key]
+	if !ok {
+		return zero, false
+	}
 
-	return val, ok
+	return m.pairs[idx].Value, true
 }
 
+// Exists reports whether key is present. It returns false if m is nil.
 func (m *AtomicOrderedMap[K, V]) Exists(key K) bool {
+	if m == nil {
+		return false
+	}
+
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
@@ -79,15 +121,11 @@ func (m *AtomicOrderedMap[K, V]) Del(key K) {
 		return
 	}
 
-	delete(m.values, key)
 	delete(m.index, key)
 
-	m.keys = append(m.keys[:idx], m.keys[idx+1:]...)
-
-	for k, i := range m.index {
-		if i > idx {
-			m.index[k] = i - 1
-		}
+	m.pairs = slices.Delete(m.pairs, idx, idx+1)
+	for offset, pair := range m.pairs[idx:] {
+		m.setIndexLocked(pair.Key, idx+offset)
 	}
 }
 
@@ -99,7 +137,7 @@ func (m *AtomicOrderedMap[K, V]) Len() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	return len(m.keys)
+	return len(m.pairs)
 }
 
 func (m *AtomicOrderedMap[K, V]) Clear() {
@@ -119,18 +157,15 @@ func (m *AtomicOrderedMap[K, V]) Pairs() []Pair[K, V] {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	result := make([]Pair[K, V], len(m.keys))
-	for i, k := range m.keys {
-		result[i] = Pair[K, V]{Key: k, Value: m.values[k]}
-	}
+	result := make([]Pair[K, V], len(m.pairs))
+	copy(result, m.pairs)
 
 	return result
 }
 
-// ForEach iterates all key-value pairs in insertion order, calling fn for
-// each. If fn returns false, iteration stops. Returns true if all pairs
-// were visited (fn never returned false). Zero allocation, prefer this
-// over Pairs() when you only need iteration.
+// ForEach iterates all key-value pairs in insertion order without copying.
+// If yield returns false, iteration stops and ForEach returns false.
+// The read lock is held for the duration; yield must not call methods on m.
 // Nil-safe: returns true if the AtomicOrderedMap is nil.
 func (m *AtomicOrderedMap[K, V]) ForEach(yield func(K, V) bool) bool {
 	if m == nil {
@@ -140,13 +175,19 @@ func (m *AtomicOrderedMap[K, V]) ForEach(yield func(K, V) bool) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	for _, k := range m.keys {
-		if !yield(k, m.values[k]) {
+	for _, pair := range m.pairs {
+		if !yield(pair.Key, pair.Value) {
 			return false
 		}
 	}
 
 	return true
+}
+
+// All supports ranging over pairs in insertion order. Like ForEach, it holds
+// the read lock during iteration and yields no pairs on a nil receiver.
+func (m *AtomicOrderedMap[K, V]) All(yield func(K, V) bool) {
+	m.ForEach(yield)
 }
 
 // Records returns a map of all key-value pairs.
@@ -159,8 +200,10 @@ func (m *AtomicOrderedMap[K, V]) Records() map[K]V {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	result := make(map[K]V, len(m.keys))
-	maps.Copy(result, m.values)
+	result := make(map[K]V, len(m.pairs))
+	for _, pair := range m.pairs {
+		result[pair.Key] = pair.Value
+	}
 
 	return result
 }
@@ -175,20 +218,25 @@ func (m *AtomicOrderedMap[K, V]) DeleteFunc(pred func(K, V) bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	idx := 0
+	next := 0
 
-	for _, key := range m.keys {
-		if pred(key, m.values[key]) {
-			delete(m.values, key)
-			delete(m.index, key)
-		} else {
-			m.keys[idx] = key
-			m.index[key] = idx
-			idx++
+	for idx, pair := range m.pairs {
+		if pred(pair.Key, pair.Value) {
+			delete(m.index, pair.Key)
+
+			continue
 		}
+
+		if idx != next {
+			m.pairs[next] = pair
+			m.setIndexLocked(pair.Key, next)
+		}
+
+		next++
 	}
 
-	m.keys = m.keys[:idx]
+	clear(m.pairs[next:])
+	m.pairs = m.pairs[:next]
 }
 
 // Last returns the last pair in insertion order.
@@ -203,31 +251,31 @@ func (m *AtomicOrderedMap[K, V]) Last() (Pair[K, V], bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	if len(m.keys) == 0 {
+	if len(m.pairs) == 0 {
 		return zero, false
 	}
 
-	k := m.keys[len(m.keys)-1]
-
-	return Pair[K, V]{Key: k, Value: m.values[k]}, true
+	return m.pairs[len(m.pairs)-1], true
 }
 
-// JSON marshaling/unmarshaling
+// MarshalJSONTo encodes the pairs as an array in insertion order.
+func (m *AtomicOrderedMap[K, V]) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if m == nil {
+		return errors.Wrap(enc.WriteToken(jsontext.Null), "marshal nil ordered map")
+	}
 
-func (m *AtomicOrderedMap[K, V]) MarshalJSON() ([]byte, error) {
-	b, err := json.Marshal(m.Pairs())
-
-	return b, errors.Wrap(err, "marshal ordered map")
+	return errors.Wrap(json.MarshalEncode(enc, m.Pairs()), "marshal ordered map")
 }
 
-func (m *AtomicOrderedMap[K, V]) UnmarshalJSON(data []byte) error {
+// UnmarshalJSONFrom replaces the map in the order of the input pair array.
+func (m *AtomicOrderedMap[K, V]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if m == nil {
 		return ErrAtomicOrderedMapNil
 	}
 
 	var pairs []Pair[K, V]
 
-	err := json.Unmarshal(data, &pairs)
+	err := json.UnmarshalDecode(dec, &pairs)
 	if err != nil {
 		return errors.Wrap(err, "unmarshal ordered map")
 	}
@@ -235,35 +283,129 @@ func (m *AtomicOrderedMap[K, V]) UnmarshalJSON(data []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.initLocked()
 	m.clearLocked()
 
-	for _, p := range pairs {
-		m.index[p.Key] = len(m.keys)
-		m.keys = append(m.keys, p.Key)
-		m.values[p.Key] = p.Value
+	for _, pair := range pairs {
+		m.setLocked(pair.Key, pair.Value)
 	}
 
 	return nil
 }
 
-func (m *AtomicOrderedMap[K, V]) initLocked() {
+func (m *AtomicOrderedMap[K, V]) setLocked(key K, value V) {
+	idx, ok := m.index[key]
+	if ok {
+		m.pairs[idx].Value = value
+
+		return
+	}
+
 	if m.index == nil {
 		m.index = make(map[K]int)
 	}
 
-	if m.values == nil {
-		m.values = make(map[K]V)
+	m.setIndexLocked(key, len(m.pairs))
+	m.pairs = append(m.pairs, Pair[K, V]{Key: key, Value: value})
+}
+
+func (m *AtomicOrderedMap[K, V]) setIndexLocked(key K, idx int) {
+	if key == key { //nolint:gocritic // Non-reflexive keys (such as NaN) can be iterated but never looked up.
+		m.index[key] = idx
 	}
 }
 
 func (m *AtomicOrderedMap[K, V]) clearLocked() {
-	m.keys = m.keys[:0]
-	for k := range m.index {
-		delete(m.index, k)
+	clear(m.index)
+	clear(m.pairs)
+	m.pairs = m.pairs[:0]
+}
+
+// Dict is a string-keyed ordered map that encodes as a JSON object.
+// It preserves insertion order for programmatic writes and sorts names on
+// JSON decode. A Dict must not be copied after first use.
+type Dict[V any] AtomicOrderedMap[string, V]
+
+// NewDict creates an empty Dict.
+func NewDict[V any]() *Dict[V] {
+	return NewDictWithCap[V](0)
+}
+
+// NewDictWithCap creates an empty Dict with preallocated capacity.
+func NewDictWithCap[V any](n int) *Dict[V] {
+	return (*Dict[V])(NewWithCap[string, V](n))
+}
+
+// DictFromPairs inserts pairs in the supplied order.
+func DictFromPairs[V any](pairs ...Pair[string, V]) *Dict[V] {
+	return (*Dict[V])(FromPairs(pairs...))
+}
+
+// DictFromMap creates a Dict in ascending name order, preserving nil input.
+func DictFromMap[V any](records map[string]V) *Dict[V] {
+	return (*Dict[V])(FromSortedMap(records))
+}
+
+// Get returns the stored value, or the zero value and false if absent or nil.
+func (d *Dict[V]) Get(name string) (V, bool) {
+	return d.ordered().Get(name)
+}
+
+// All visits pairs in order under a read lock. The callback must not call
+// methods on d. A nil Dict yields no pairs.
+func (d *Dict[V]) All(yield func(string, V) bool) {
+	d.ordered().All(yield)
+}
+
+// Len returns the number of entries, or zero if d is nil.
+func (d *Dict[V]) Len() int {
+	return d.ordered().Len()
+}
+
+// Records returns a copy of the entries, or nil if d is nil.
+func (d *Dict[V]) Records() map[string]V {
+	return d.ordered().Records()
+}
+
+// Set inserts a new name at the end or updates it in place.
+func (d *Dict[V]) Set(name string, value V) {
+	d.ordered().Set(name, value)
+}
+
+// MarshalJSONTo writes the object directly to the caller's encoder so nested
+// dictionaries inherit its options without buffering each subtree separately.
+func (d *Dict[V]) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return errors.Wrap(json.MarshalEncode(enc, d.Records()), "marshal dict")
+}
+
+// UnmarshalJSONFrom replaces the entries in ascending name order.
+// Reusing the caller's decoder lets nested values inherit RejectUnknownMembers.
+func (d *Dict[V]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if d == nil {
+		return errors.Wrap(ErrAtomicOrderedMapNil, "unmarshal dict")
 	}
 
-	for k := range m.values {
-		delete(m.values, k)
+	var records map[string]V
+
+	err := json.UnmarshalDecode(dec, &records)
+	if err != nil {
+		return err //nolint:wrapcheck // Avoid repeating a prefix for every nested Dict.
 	}
+
+	replacement := DictFromMap(records)
+	ordered := d.ordered()
+
+	ordered.mu.Lock()
+	defer ordered.mu.Unlock()
+
+	if replacement == nil {
+		ordered.clearLocked()
+	} else {
+		ordered.pairs, ordered.index = replacement.pairs, replacement.index
+	}
+
+	return nil
+}
+
+func (d *Dict[V]) ordered() *AtomicOrderedMap[string, V] {
+	return (*AtomicOrderedMap[string, V])(d)
 }

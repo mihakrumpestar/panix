@@ -1,7 +1,7 @@
 package config
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,13 +14,12 @@ import (
 	"github.com/pkg/errors"
 )
 
-// projectConfig is the input from the shipped Nix schema, not a snapshot or
-// a complete runtime Config. The evaluator selects the fleet and maps named
-// collections to sorted key/value entries.
+// projectConfig is the selected project from the shipped Nix schema, before
+// run options and workflow state are initialized.
 type projectConfig struct {
 	Flags       flags.WorkflowOptions         `json:"flags"`
 	Fleet       *fleet.Fleet                  `json:"fleet"`
-	OutputTypes installable.CustomOutputTypes `json:"output_types"`
+	OutputTypes installable.CustomOutputTypes `json:"outputTypes"`
 }
 
 func evaluateProject(path string, tagOverride []string) (*projectConfig, error) {
@@ -50,14 +49,14 @@ func evaluateProject(path string, tagOverride []string) (*projectConfig, error) 
 // Both closure evaluation and deployment load this selected project before
 // running any target commands, even when optional flake preflight is disabled.
 func (p *projectConfig) validateFlakeAttrKeys() error {
-	for _, target := range p.Fleet.Flakes {
-		for typeKey, output := range target.Value.AllInstallables() {
+	for name, target := range p.Fleet.Flakes.All {
+		for typeKey, output := range target.AllInstallables() {
 			typ := installable.FlakeOutputType(typeKey)
 			preset := typ.ResolvePreset(p.OutputTypes)
 
 			err := installable.ValidateFlakeAttrKeys(typ, installable.AttributeName(output.Key), preset)
 			if err != nil {
-				return errors.Wrapf(err, "flake %q, output type %q", target.Key, typeKey)
+				return errors.Wrapf(err, "flake %q, output type %q", name, typeKey)
 			}
 		}
 	}
@@ -117,7 +116,7 @@ func yamlProjectError(path string) error {
 }
 
 func decodeProject(file string, data []byte) (*projectConfig, error) {
-	if !json.Valid(data) {
+	if !jsontext.Value(data).IsValid() {
 		return nil, errors.Errorf("Nix evaluator returned invalid JSON for %q", file)
 	}
 

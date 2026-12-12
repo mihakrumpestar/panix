@@ -2,7 +2,7 @@ package validate
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"os"
 	"os/exec"
@@ -23,11 +23,11 @@ import (
 func validateFlakes(fleet *fleet.Fleet, timeout time.Duration) error {
 	probes := flakeProbeGroup{timeout: timeout}
 
-	for _, entry := range fleet.Flakes {
-		flakeURL := entry.Value.ResolvedURL()
+	for name, target := range fleet.Flakes.All {
+		flakeURL := target.ResolvedURL()
 
-		probes.goCheck(checkFlakeURLExists, flakeURL, fmt.Sprintf("flake %q", entry.Key))
-		probes.checkInstallables(entry.Value, entry.Key, flakeURL)
+		probes.goCheck(checkFlakeURLExists, flakeURL, fmt.Sprintf("flake %q", name))
+		probes.checkInstallables(target, name, flakeURL)
 	}
 
 	probes.waitGroup.Wait()
@@ -84,11 +84,8 @@ func checkFlakeURLExists(url string, timeout time.Duration) error {
 		return err
 	}
 
-	var metadata json.RawMessage
-
-	err = json.Unmarshal(output, &metadata)
-	if err != nil {
-		return errors.Wrap(err, "nix flake metadata did not return JSON")
+	if !jsontext.Value(output).IsValid() {
+		return errors.New("nix flake metadata did not return JSON")
 	}
 
 	return nil

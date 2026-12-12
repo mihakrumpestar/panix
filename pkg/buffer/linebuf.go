@@ -1,7 +1,8 @@
 package buffer
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 
 	"github.com/pkg/errors"
 )
@@ -64,16 +65,14 @@ func (r *LineBuf) Reset() {
 	r.buf = r.buf[:0]
 }
 
-// MarshalJSON implements json.Marshaler.
-func (r *LineBuf) MarshalJSON() ([]byte, error) {
-	return json.Marshal(r.String()) //nolint:wrapcheck // JSON serialization
+func (r *LineBuf) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return errors.Wrap(json.MarshalEncode(enc, r.String()), "marshal LineBuf")
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
-func (r *LineBuf) UnmarshalJSON(data []byte) error {
+func (r *LineBuf) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	var str string
 
-	err := json.Unmarshal(data, &str)
+	err := json.UnmarshalDecode(dec, &str)
 	if err != nil {
 		return errors.Wrap(err, "unmarshal LineBuf")
 	}

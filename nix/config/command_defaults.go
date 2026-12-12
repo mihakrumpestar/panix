@@ -1,7 +1,7 @@
 package nixconfig
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"slices"
 )
 
@@ -24,31 +24,31 @@ func decodeStockCommands() commandCatalog {
 
 // NixExperimentalFeatures returns the fixed feature arguments used by internal Nix commands.
 func NixExperimentalFeatures() []string {
-	return slices.Clone(stockCommands["nix"]["experimental_features"])
+	return slices.Clone(stockCommands["nix"]["experimentalFeatures"])
 }
 
 // StockNixosInstallCommand returns the stock prefix for nixos-install.
 func StockNixosInstallCommand() []string {
-	return slices.Clone(stockCommands["nix"]["nixos_install_command"])
+	return slices.Clone(stockCommands["nix"]["nixosInstallCommand"])
 }
 
 // IsStockNixBuildCommand reports whether the prefix is exactly the built-in build command.
 func IsStockNixBuildCommand(command []string) bool {
-	return slices.Equal(command, stockCommands["nix"]["build_command"])
+	return slices.Equal(command, stockCommands["nix"]["buildCommand"])
 }
 
 // IsStockNixCopyCommand reports whether the prefix is exactly the built-in copy command.
 func IsStockNixCopyCommand(command []string) bool {
-	return slices.Equal(command, stockCommands["nix"]["copy_command"])
+	return slices.Equal(command, stockCommands["nix"]["copyCommand"])
 }
 
 // IsStockRsyncCommand reports whether the prefix is exactly the built-in rsync command.
 func IsStockRsyncCommand(command []string) bool {
-	return slices.Equal(command, stockCommands["rsync"]["rsync_command"])
+	return slices.Equal(command, stockCommands["rsync"]["rsyncCommand"])
 }
 
 // IsStockGenerationList reports whether both the command and its flags are unchanged.
 func IsStockGenerationList(command, flags []string) bool {
-	return slices.Equal(command, stockCommands["nix"]["nix_env_command"]) &&
-		slices.Equal(flags, stockCommands["nix"]["nix_env_list_generations_default_flags"])
+	return slices.Equal(command, stockCommands["nix"]["nixEnvCommand"]) &&
+		slices.Equal(flags, stockCommands["nix"]["nixEnvListGenerationsDefaultFlags"])
 }

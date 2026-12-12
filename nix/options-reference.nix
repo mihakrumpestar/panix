@@ -76,7 +76,7 @@ let
           "<item>"
         else if part == "<name>" && scope == "fleet" then
           fleetSlots.${toString i} or part
-        else if part == "<name>" && scope == "output_types" then
+        else if part == "<name>" && scope == "outputTypes" then
           "<type>"
         else
           part;
@@ -92,7 +92,7 @@ let
       group =
         if scope == "flags" then
           "Workflow flags"
-        else if scope == "output_types" then
+        else if scope == "outputTypes" then
           "Custom output types"
         else if inline then
           "Single-target shorthand"

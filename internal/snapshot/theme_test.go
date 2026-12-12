@@ -1,7 +1,8 @@
 package snapshot
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +22,7 @@ const (
 )
 
 // newSnapshotConfig builds a snapshot-ready config carrying only the theme
-// context a snapshot needs: flags.tui.theme and flags.tui.themes_file.
+// context a snapshot needs: flags.tui.theme and flags.tui.themesFile.
 func newSnapshotConfig(themeName, themesFile string) *config.Config {
 	conf := newSnapshotTestConfig()
 	conf.Flags.Tui.Theme = themeName
@@ -177,7 +178,7 @@ func TestReadSnapshotThemeFallback(t *testing.T) {
 		themesFile string
 		want       string
 	}{
-		{name: "legacy empty theme name", want: theme.DefaultName},
+		{name: "empty theme name", want: theme.DefaultName},
 		{"unknown theme name", "custom", "", theme.DefaultName},
 		{"unknown theme with missing file", "custom", "missing.nix", theme.DefaultName},
 		{"built-in theme with invalid file", "rose-pine", invalid, "rose-pine"},
@@ -262,12 +263,12 @@ func TestWriteDoesNotPersistTheme(t *testing.T) {
 	require.NoError(t, err)
 
 	var raw struct {
-		Theme    json.RawMessage            `json:"theme"`
-		Snapshot map[string]json.RawMessage `json:"snapshot"`
+		Theme    jsontext.Value            `json:"theme"`
+		Snapshot map[string]jsontext.Value `json:"snapshot"`
 		Flags    struct {
 			Tui struct {
 				Theme      string `json:"theme"`
-				ThemesFile string `json:"themes_file"`
+				ThemesFile string `json:"themesFile"`
 			} `json:"tui"`
 		} `json:"flags"`
 	}
@@ -276,5 +277,5 @@ func TestWriteDoesNotPersistTheme(t *testing.T) {
 	require.NotContains(t, raw.Snapshot, "theme", "snapshots must not carry a theme object")
 	assert.Empty(t, raw.Theme, "the runtime theme is not a top-level field")
 	assert.Equal(t, "custom", raw.Flags.Tui.Theme, "the theme name must remain in flags.tui.theme")
-	assert.Equal(t, "custom.nix", raw.Flags.Tui.ThemesFile, "the file name must remain in flags.tui.themes_file")
+	assert.Equal(t, "custom.nix", raw.Flags.Tui.ThemesFile, "the file name must remain in flags.tui.themesFile")
 }

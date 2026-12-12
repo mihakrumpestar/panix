@@ -6,11 +6,11 @@ import (
 	"github.com/jaswdr/faker"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 )
 
@@ -77,7 +77,7 @@ func (f *Faker) MachineWithForceBootstrap() *machine.Machine {
 func (f *Faker) Installable(machines ...*machine.Machine) *installable.Installable {
 	out := &installable.Installable{
 		Nix:      *NewNixConfig(),
-		Machines: make(tree.Entries[*machine.Machine], 0, len(machines)),
+		Machines: atomicorderedmap.NewDictWithCap[*machine.Machine](len(machines)),
 	}
 
 	// Flake registers every installable under the nixosConfigurations type
@@ -86,7 +86,7 @@ func (f *Faker) Installable(machines ...*machine.Machine) *installable.Installab
 	out.Preset = installable.Preset{Bootstrap: installable.BootstrapNixOS}
 
 	for _, mach := range machines {
-		out.Machines = append(out.Machines, tree.Entry[*machine.Machine]{Key: f.nextID(), Value: mach})
+		out.Machines.Set(f.nextID(), mach)
 	}
 
 	return out
@@ -95,28 +95,26 @@ func (f *Faker) Installable(machines ...*machine.Machine) *installable.Installab
 func (f *Faker) Flake(outputs ...*installable.Installable) *flake.Flake {
 	flk := &flake.Flake{
 		URL:          f.Internet().URL(),
-		Installables: tree.Entries[tree.Entries[*installable.Installable]]{},
+		Installables: atomicorderedmap.NewDict[*installable.Outputs](),
 	}
 
 	if len(outputs) != 0 {
-		group := make(tree.Entries[*installable.Installable], 0, len(outputs))
+		group := atomicorderedmap.NewDictWithCap[*installable.Installable](len(outputs))
 		for _, out := range outputs {
-			group = append(group, tree.Entry[*installable.Installable]{Key: f.nextID(), Value: out})
+			group.Set(f.nextID(), out)
 		}
 
-		flk.Installables = append(flk.Installables, tree.Entry[tree.Entries[*installable.Installable]]{
-			Key: "nixosConfigurations", Value: group,
-		})
+		flk.Installables.Set("nixosConfigurations", group)
 	}
 
 	return flk
 }
 
 func (f *Faker) Fleet(flakes ...*flake.Flake) *fleet.Fleet {
-	flt := &fleet.Fleet{Flakes: make(tree.Entries[*flake.Flake], 0, len(flakes))}
+	flt := &fleet.Fleet{Flakes: atomicorderedmap.NewDictWithCap[*flake.Flake](len(flakes))}
 
 	for _, flk := range flakes {
-		flt.Flakes = append(flt.Flakes, tree.Entry[*flake.Flake]{Key: f.nextID(), Value: flk})
+		flt.Flakes.Set(f.nextID(), flk)
 	}
 
 	return flt

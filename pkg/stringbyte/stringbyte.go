@@ -1,8 +1,8 @@
-//nolint:recvcheck // UnmarshalJSON needs a pointer, the other methods are value receivers
 package stringbyte
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"unsafe"
 
 	"github.com/pkg/errors"
@@ -29,23 +29,11 @@ func (sb StringByte) String() string {
 	return string(sb)
 }
 
-// MarshalJSON serializes StringByte as a JSON string.
-func (sb StringByte) MarshalJSON() ([]byte, error) {
-	b, err := json.Marshal(string(sb))
-
-	return b, errors.Wrap(err, "marshal StringByte")
+// MarshalJSONTo also keeps types embedding StringByte, such as Xpath, strings.
+func (sb StringByte) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return errors.Wrap(json.MarshalEncode(enc, string(sb)), "marshal StringByte")
 }
 
-// UnmarshalJSON deserializes from a JSON string.
-func (sb *StringByte) UnmarshalJSON(data []byte) error {
-	var str string
-
-	err := json.Unmarshal(data, &str)
-	if err != nil {
-		return errors.Wrap(err, "unmarshal StringByte")
-	}
-
-	*sb = StringByte(str)
-
-	return nil
+func (sb *StringByte) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	return errors.Wrap(json.UnmarshalDecode(dec, (*string)(sb)), "unmarshal StringByte")
 }

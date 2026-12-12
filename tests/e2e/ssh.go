@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -494,12 +494,12 @@ const (
 
 func verifySecretLandingOutput(output, wantContent string) error {
 	// Only the final separator comes from the probe, not the raw cat bytes.
-	separator := strings.LastIndex(output, probeSeparator)
-	if separator < 0 {
+	content, marker, ok := strings.CutLast(output, probeSeparator)
+	if !ok {
 		return errors.New("unexpected secret landing probe output: missing separator")
 	}
 
-	switch strings.TrimSpace(output[separator+len(probeSeparator):]) {
+	switch strings.TrimSpace(marker) {
 	case secretLandingMntAbsentMarker:
 	case secretLandingMntPresentMarker:
 		return errors.Errorf("secret must not land under the bootstrapping root %s: %s", bootstrappingRootPath, secretLandingMntPresentMarker)
@@ -507,7 +507,7 @@ func verifySecretLandingOutput(output, wantContent string) error {
 		return errors.Errorf("unexpected secret landing probe output (want %q)", secretLandingMntAbsentMarker)
 	}
 
-	switch output[:separator] {
+	switch content {
 	case secretLandingPlainMissingMarker + "\n":
 		return errors.Errorf("secret missing at %s on the live root: %s", nixinstallSecretRemotePath, secretLandingPlainMissingMarker)
 	case wantContent:

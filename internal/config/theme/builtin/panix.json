@@ -32,14 +32,14 @@
     "row": {
       "fg": "#F8F8F2"
     },
-    "selection_highlight_background": {
+    "selectionHighlightBackground": {
       "bg": "#3B3258"
     },
-    "selection_highlight_border": {
+    "selectionHighlightBorder": {
       "bg": "#BD93F9"
     }
   },
-  "phase_status": {
+  "phaseStatus": {
     "running": [
       "#01536e",
       "#007da7"
@@ -59,17 +59,17 @@
     "pill": {
       "fg": "#FFFFFF",
       "bold": true,
-      "pad_y": 0,
-      "pad_x": 1
+      "padY": 0,
+      "padX": 1
     }
   },
   "chars": {
-    "header_separator": "│",
-    "snapshot_icon": "◉",
-    "error_icon": "✗",
-    "row_span_marker": "󱞩",
-    "header_title_sep": ":",
-    "phase_arrow": "󰜴"
+    "headerSeparator": "│",
+    "snapshotIcon": "◉",
+    "errorIcon": "✗",
+    "rowSpanMarker": "󱞩",
+    "headerTitleSep": ":",
+    "phaseArrow": "󰜴"
   },
   "border": {
     "table": "sharp",
@@ -82,7 +82,7 @@
       "fg": "#6272A4"
     },
     "branch": "├",
-    "branch_last": "╰",
+    "branchLast": "╰",
     "vertical": "│",
     "horizontal": "─"
   },
@@ -100,28 +100,28 @@
     "interval": "100ms"
   },
   "footer": {
-    "help_key": {
+    "helpKey": {
       "fg": "#FFFFFF"
     },
-    "help_desc": {
+    "helpDesc": {
       "fg": "#8e8e8e"
     },
-    "help_separator": {
+    "helpSeparator": {
       "fg": "#6272A4"
     },
-    "help_selected_key": {
+    "helpSelectedKey": {
       "fg": "#8BE9FD",
       "bold": true
     },
-    "help_selected_desc": {
+    "helpSelectedDesc": {
       "fg": "#568CAF"
     },
-    "notification_base_style": {
+    "notificationBaseStyle": {
       "bold": true
     }
   },
   "notification": {
-    "default_fg_color": "#B4B4B4"
+    "defaultFgColor": "#B4B4B4"
   },
   "flake": {
     "color": "#F1FA8C",
@@ -132,7 +132,7 @@
     "color": "#FFB86C",
     "icon": "📦"
   },
-  "output_type": {
+  "outputType": {
     "color": "#F8D97C",
     "icon": "🧬"
   },

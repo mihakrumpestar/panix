@@ -9,6 +9,7 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config/logs"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
+	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/executioner"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/phase"
@@ -26,8 +27,8 @@ func TestStartWorkflowBuildOncePerInstallable(t *testing.T) {
 
 	conf := makeWorkflowTestConfig(machinesPerInstallable, 2)
 	conf.Flags.ExitOnComplete = true
-	flakeObj := conf.Fleet.Flakes[0].Value
-	failedMachine := flakeObj.Installables[0].Value[0].Value.Machines[0].Value
+	first := firstWorkflowTestLeaf(t, conf)
+	failedMachine := first.Machine
 	workflowInst, err := NewWorkflow(t.Context(), conf)
 	require.NoError(t, err)
 
@@ -64,7 +65,7 @@ func TestStartWorkflowBuildOncePerInstallable(t *testing.T) {
 		assert.False(t, hasBuildLog, "Build must log on the installable")
 	}
 
-	for _, entry := range flakeObj.AllInstallables() {
+	for _, entry := range first.Flake.AllInstallables() {
 		inst := entry.Value
 		assertPhaseCommand(t, inst.Logs, phase.Build, inst.PhaseXpaths[phase.Build])
 	}
@@ -77,10 +78,17 @@ func TestStartWorkflowBuildFailureStopsWaiters(t *testing.T) {
 
 	conf := makeWorkflowTestConfig(machineCount/2, 2)
 	conf.Flags.ExitOnComplete = true
-	outputs := conf.Fleet.Flakes[0].Value.Installables[0].Value
+
+	var outputs []*installable.Installable
+	for _, entry := range firstWorkflowTestLeaf(t, conf).Flake.AllInstallables() {
+		outputs = append(outputs, entry.Value)
+	}
+
+	require.Len(t, outputs, 2)
+
 	// Match the old registry's XPath key, even for separate installable objects.
-	outputs[0].Value.Xpath = xpath.New("lab", "nixosConfigurations", "part/name")
-	outputs[1].Value.Xpath = xpath.New("lab", "nixosConfigurations", "part", "name")
+	outputs[0].Xpath = xpath.New("lab", "nixosConfigurations", "part/name")
+	outputs[1].Xpath = xpath.New("lab", "nixosConfigurations", "part", "name")
 	workflowInst, err := NewWorkflow(t.Context(), conf)
 	require.NoError(t, err)
 
@@ -128,7 +136,7 @@ func TestStartWorkflowBuildRunsOnFirstArrival(t *testing.T) {
 	conf := makeWorkflowTestConfig(2, 1)
 	conf.Flags.ExitOnComplete = true
 	conf.Phases = []phase.Phase{phase.Inspect, phase.Build}
-	first := conf.Fleet.Flakes[0].Value.Installables[0].Value[0].Value.Machines[0].Value
+	first := firstWorkflowTestLeaf(t, conf).Machine
 	workflowInst, err := NewWorkflow(t.Context(), conf)
 	require.NoError(t, err)
 

@@ -63,7 +63,7 @@ func themeConfigArgs(t *testing.T, themesPath string) flags.Args {
 
 	content := fmt.Sprintf(`{
   fleet.test.nixosConfigurations.test.machines.test.ssh.hostname = "127.0.0.1";
-  flags.tui = { theme = "custom"; themes_file = %q; };
+  flags.tui = { theme = "custom"; themesFile = %q; };
 }`, themesPath)
 	path := writeThemeFixture(t, t.TempDir(), "panix.nix", content)
 
@@ -82,10 +82,10 @@ func TestLoadConfigUsesConfiguredThemesFile(t *testing.T) {
 	writeThemeFixture(t, workDir, themesFile, `
 { lib }: {
   themes.custom = lib.recursiveUpdate (import ./theme-base.nix) {
-    phase_status = {
+    phaseStatus = {
       pill = {
         bold = false;
-        pad_x = 0;
+        padX = 0;
       };
       running = [ "#c4a7e7" "#9ccfd8" ];
     };
@@ -130,15 +130,15 @@ func TestLoadConfigMergesGlobalAndLocalThemes(t *testing.T) {
 {
   themes.global-only = {};
   themes.custom = {
-    status.ok = { fg = "#98c379"; bold = true; pad_x = 4; };
+    status.ok = { fg = "#98c379"; bold = true; padX = 4; };
     status.warning.fg = "#c4a7e7";
-    chars.phase_arrow = "=>";
+    chars.phaseArrow = "=>";
     spinner.interval = 130000000;
   };
 }
 `)
 			localPath := writeThemeFixture(t, workDir, localName, `
-{ themes.custom.status.ok = { fg = "#31748f"; bold = false; pad_x = 0; }; }
+{ themes.custom.status.ok = { fg = "#31748f"; bold = false; padX = 0; }; }
 `)
 
 			conf, err := LoadConfig(themeConfigArgs(t, explicit), false)
@@ -194,15 +194,18 @@ func TestLoadConfigRejectsInvalidNixThemes(t *testing.T) {
 		{"unexpected top-level key", `{
   themes = {};
   typo = true;
-}`, `unknown field "typo"`},
-		{"themes must be an attrset", "{ themes = []; }", "cannot unmarshal array"},
-		{"theme must be an attrset", "{ themes.custom = 123; }", "cannot unmarshal number"},
+}`, `unknown object member name "typo"`},
+		{"themes must be an attrset", "{ themes = []; }", "unmarshal JSON array"},
+		{"theme must be an attrset", "{ themes.custom = 123; }", "unmarshal JSON number"},
 		{"null is not a theme", "{ themes.custom = null; }", `theme "custom": expected a theme attrset, not null`},
-		{"unknown field", "{ themes.custom.status.ok.typo = true; }", `unknown field "typo"`},
-		{"quoted bool", `{ themes.custom.status.ok.bold = "false"; }`, "cannot unmarshal string"},
-		{"empty pair", "{ themes.custom.phase_status.running = []; }", "exactly two color strings"},
-		{"short pair", `{ themes.custom.phase_status.running = [ "#c4a7e7" ]; }`, "exactly two color strings"},
-		{"long pair", `{ themes.custom.phase_status.running = [ "#c4a7e7" "#9ccfd8" "#121212" ]; }`, "exactly two color strings"},
+		{"unknown field", "{ themes.custom.status.ok.typo = true; }", `unknown object member name "typo"`},
+		{"legacy snake_case field", "{ themes.custom.phase_status = {}; }", `unknown object member name "phase_status"`},
+		{"quoted bool", `{ themes.custom.status.ok.bold = "false"; }`, "unmarshal JSON string into Go bool"},
+		{"null pair", "{ themes.custom.phaseStatus.running = null; }", "exactly two color strings"},
+		{"null color", `{ themes.custom.phaseStatus.running = [ "#c4a7e7" null ]; }`, "exactly two color strings"},
+		{"empty pair", "{ themes.custom.phaseStatus.running = []; }", "exactly two color strings"},
+		{"short pair", `{ themes.custom.phaseStatus.running = [ "#c4a7e7" ]; }`, "exactly two color strings"},
+		{"long pair", `{ themes.custom.phaseStatus.running = [ "#c4a7e7" "#9ccfd8" "#121212" ]; }`, "exactly two color strings"},
 		{"invalid duration", `{ themes.custom.spinner.interval = "banana"; }`, `invalid duration "banana"`},
 		{"fractional duration", "{ themes.custom.spinner.interval = 10000000.5; }", "integer of nanoseconds"},
 	}

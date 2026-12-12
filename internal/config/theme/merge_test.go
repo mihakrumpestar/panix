@@ -182,10 +182,10 @@ func TestThemeMergeAliasesOverride(t *testing.T) {
 func TestThemeMergeRejectsHalfPair(t *testing.T) {
 	t.Parallel()
 
-	themes, err := decodeNixThemes(ThemesFileName, []byte(`{"themes":{"custom":{"phase_status":{"running":["#c4a7e7",""]}}}}`))
+	themes, err := decodeNixThemes(ThemesFileName, []byte(`{"themes":{"custom":{"phaseStatus":{"running":["#c4a7e7",""]}}}}`))
 
 	require.Error(t, err, "a half pair must fail validation")
-	assert.Contains(t, err.Error(), "phase_status.running[1]")
+	assert.Contains(t, err.Error(), "phaseStatus.running[1]")
 	assert.Nil(t, themes, "no half pair may reach the registry")
 
 	override := Theme{PhaseStatus: ThemePhaseStatus{Running: ThemePair{"#c4a7e7", ""}}}

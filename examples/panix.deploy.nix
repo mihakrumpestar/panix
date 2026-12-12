@@ -3,13 +3,13 @@ let
 
   encryptedMachine = name: hooks: {
     machines.${name}.bootstrap = {
-      disk_encryption_keys = [
+      diskEncryptionKeys = [
         {
-          local_path = keyPath;
-          remote_path = keyPath;
+          localPath = keyPath;
+          remotePath = keyPath;
         }
       ];
-      post_bootstrap_hooks = hooks;
+      postBootstrapHooks = hooks;
     };
   };
 
@@ -20,7 +20,7 @@ in
 {
   flags = {
     timeout = "5500s";
-    local_machine_hostname = "tmp";
+    localMachineHostname = "tmp";
   };
 
   fleet.infrastructure = {
@@ -35,7 +35,7 @@ in
       vm-01.machines.vm-01 = { };
 
       personal-vps-02 = {
-        nix.copy_flags = [ "--substitute-on-destination" ]; # Faster transfers on public instances.
+        nix.copyFlags = [ "--substitute-on-destination" ]; # Faster transfers on public instances.
         machines.personal-vps-02 = { };
       };
 

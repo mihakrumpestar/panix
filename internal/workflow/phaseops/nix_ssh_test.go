@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -140,10 +139,9 @@ func newCopyPolicyLeaf(t *testing.T, info nixver.Info, targetHost string,
 	out := newLocalInstallable(t)
 	out.BuildOn = "builder"
 
-	out.Machines = tree.Entries[*machine.Machine]{
-		{Key: "builder", Value: builder},
-		{Key: "target", Value: target},
-	}
+	out.Machines.Set("builder", builder)
+	out.Machines.Set("target", target)
+
 	if configure != nil {
 		configure(target, out)
 	}

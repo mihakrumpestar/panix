@@ -67,7 +67,7 @@
 
             doCheck = false; # Tests run in CI with race detection and coverage
 
-            vendorHash = "sha256-HO9IztCImHgv9nt5gI51pMkWOErBZ9i/1z2/bZQyzuM=";
+            vendorHash = "sha256-ZYKublP6hiTbIvfKxgE5NbHUVXV2CAnh0AvrlkBRRqw=";
 
             # Install shell completions so that NixOS / Home Manager users get
             # tab completion automatically via programs.{bash,zsh,fish}.enable

@@ -37,8 +37,7 @@ func (f *Fleet) Recalculate(phases []phase.Phase) {
 
 	var duration time.Duration
 
-	for _, entry := range f.Flakes {
-		flk := entry.Value
+	for _, flk := range f.Flakes.All {
 		f.recalculateFlake(flk, phases)
 		duration = max(duration, flk.Logs.TAS.DurationCache)
 	}
@@ -61,8 +60,7 @@ func (f *Fleet) recalculateFlake(flk *flake.Flake, phases []phase.Phase) {
 func (f *Fleet) recalculateInstallable(flk *flake.Flake, inst *installable.Installable, phases []phase.Phase) {
 	var rollup progressRollup
 
-	for _, entry := range inst.Machines {
-		mach := entry.Value
+	for _, mach := range inst.Machines.All {
 		last := logs.FoldPhaseLogs(mach.Logs.TAS, phases, mach.Logs.PhaseLogs, inst.Logs.PhaseLogs, flk.Logs.PhaseLogs)
 
 		var cmd *command.CommandLog

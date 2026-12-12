@@ -8,7 +8,7 @@ import "reflect"
 // partial themes: missing fields inherit from the base theme, theme-set values
 // win. Registry.Build uses the embedded default as the base for partial themes.
 //
-// Pointer fields (bold, pad_y, pad_x) distinguish unset (nil) from an explicit
+// Pointer fields (bold, padY, padX) distinguish unset (nil) from an explicit
 // zero value: a non-nil pointer to false or 0 deliberately overrides. Empty
 // non-nil slices and maps count as unset, matching the documented non-empty
 // wording.

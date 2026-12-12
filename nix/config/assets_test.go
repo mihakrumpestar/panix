@@ -71,3 +71,14 @@ func TestFixedCommandArgvIsIndependent(t *testing.T) {
 		assert.Equal(t, tt.want, tt.argv())
 	}
 }
+
+func TestStockGenerationListRequiresStockCommandAndFlags(t *testing.T) {
+	t.Parallel()
+
+	command := []string{"nix-env"}
+	flags := []string{"--profile", "$PANIX_PROFILE_PATH", "--list-generations"}
+
+	assert.True(t, IsStockGenerationList(command, flags))
+	assert.False(t, IsStockGenerationList([]string{"nix-env-wrapper"}, flags))
+	assert.False(t, IsStockGenerationList(command, []string{"--profile", "/custom/profile", "--list-generations"}))
+}

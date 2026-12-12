@@ -131,11 +131,7 @@ func ioctl(f *os.File, cmd, ptr uintptr) error {
 		return errors.Wrap(err, "pty: control")
 	}
 
-	if ioctlErr != nil {
-		return errors.Wrap(ioctlErr, "pty: ioctl")
-	}
-
-	return nil
+	return ioctlErr
 }
 
 // ioctlRaw performs a raw ioctl syscall. The ptr argument must be a uintptr
@@ -144,7 +140,7 @@ func ioctl(f *os.File, cmd, ptr uintptr) error {
 func ioctlRaw(fd, cmd, ptr uintptr) error {
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, cmd, ptr)
 	if e != 0 {
-		return e
+		return errors.Wrap(e, "pty: ioctl")
 	}
 
 	return nil

@@ -32,9 +32,9 @@ panix config eval --output resolved.json  # JSON to a file
 panix config eval --tags production       # Restrict the resolved fleet
 ```
 
-`config eval` checks the project schema and [custom themes](/configuration/themes/), applies flag precedence and target filters, and honors `--local-machine-hostname` (`PANIX_LOCAL_MACHINE_HOSTNAME`). It rejects unknown `skip_phases` names but does not select a command's workflow or check its phase dependencies.
+`config eval` checks the project schema and [custom themes](/configuration/themes/), applies flag precedence and target filters, and honors `--local-machine-hostname` (`PANIX_LOCAL_MACHINE_HOSTNAME`). It rejects unknown phase names in the effective skip list (`flags.skipPhases` in `panix.nix`) but does not select a command's workflow or check its phase dependencies.
 
-The JSON retains the `fleet.flakes` and `installables` collections. Those wrappers are part of the JSON format, not `panix.nix`.
+The JSON uses the same lower camel case option names as `panix.nix`. Panix traverses names alphabetically; object member order does not set deployment priority.
 
 `config eval` always validates the selected target flakes, output keys, and local bootstrap secret source paths. For workflow commands, those checks are opt-in (`--validate.flakes` and `--validate.bootstrap-secrets`). Project evaluation is offline. Target flake checks may need the network but do not write lock files.
 
@@ -51,7 +51,7 @@ panix eval --tags production --output derivations.json
 
 `eval` loads the project and applies its target filters. It prints a JSON array with the `installable` reference and `drv_path` for each distinct build target. The `.drv` path identifies the derivation, not a built system or package. Use `-c/--config` (or `PANIX_CONFIG`) to select the project and `--timeout` to set the time limit per target. `--output` has the same new-file-only behavior as `config eval`.
 
-Evaluation uses the same flake output paths as `panix build`, but runs locally without custom build commands, build flags, or `build_on` routing. It may fetch flake inputs, but does not write lock files or contact the deployment machines. Outputs that require import from derivation fail rather than triggering a build. Use `panix config eval` for configuration and deployment preflight checks.
+Evaluation uses the same flake output paths as `panix build`, but runs locally without custom build commands, build flags, or `buildOn` routing. It may fetch flake inputs, but does not write lock files or contact the deployment machines. Outputs that require import from derivation fail rather than triggering a build. Use `panix config eval` for configuration and deployment preflight checks.
 
 ## inspect
 
@@ -64,7 +64,7 @@ panix inspect
 Runs only Inspect. To preview it without contacting targets, use `panix inspect --dry-run`.
 
 :::caution
-On a NixOS installer target with `hardware_config.path` set, Inspect can generate or replace a local hardware file and mark it for Git addition. `--dry-run-with-inspect` also runs Inspect for real.
+On a NixOS installer target with `hardwareConfig.path` set, Inspect can generate or replace a local hardware file and mark it for Git addition. `--dry-run-with-inspect` also runs Inspect for real.
 :::
 
 ## build
@@ -77,7 +77,7 @@ panix build
 
 Runs only the Build phase. Useful for pre-building without deploying.
 
-Pass `--out-links` (or set `flags.out_links = true;` in `panix.nix`) to leave GC-rooted outlinks for locally built installables. See [Build Outlinks](/configuration/nix-flags/#build-outlinks) for details.
+Pass `--out-links` (or set `flags.outLinks = true;` in `panix.nix`) to leave GC-rooted outlinks for locally built installables. See [Build Outlinks](/configuration/nix-flags/#build-outlinks) for details.
 
 ## hardware-config
 
@@ -87,9 +87,9 @@ Regenerate the hardware config, without a deploy:
 panix hardware-config
 ```
 
-Use it when switching generators or migrating to another tool: changing `hardware_config.generate` and re-running replaces the stored file without a build, transfer, or activation. Panix marks the file for addition to Git, on a best-effort basis.
+Use it when switching generators or migrating to another tool: changing `hardwareConfig.generate` and re-running replaces the stored file without a build, transfer, or activation. Panix marks the file for addition to Git, on a best-effort basis.
 
-It runs Inspect and then a hardware-config phase. This phase is for already installed machines on types that support NixOS bootstrap. Inspect already captures hardware config for machines in the NixOS installer. A target that still needs kexec cannot run this command; bootstrap it instead. Set a distinct `hardware_config.path` for each target.
+It runs Inspect and then a hardware-config phase. This phase is for already installed machines on types that support NixOS bootstrap. Inspect already captures hardware config for machines in the NixOS installer. A target that still needs kexec cannot run this command; bootstrap it instead. Set a distinct `hardwareConfig.path` for each target.
 
 `--dry-run` previews the commands without running them. Panix rejects `nixos-generate-config` without `--show-hardware-config`. If you supply a different generator, make sure it prints a config to stdout and doesn't modify the target. See [Other Hardware Config Generators](/configuration/nix-flags/#other-hardware-config-generators).
 
@@ -126,7 +126,9 @@ View a snapshot in TUI:
 panix snapshot --path <snapshot-file.json>
 ```
 
-`--path` (`-p`) is required and points at a snapshot JSON file. `--tui.themes-file` overrides the theme file path saved in the snapshot; pass `--tui.themes-file=` to use default theme discovery. Older snapshots still replay without their original project configuration. See [Snapshots](/guides/snapshots/) for theme lookup, capture, and file format details.
+`--path` (`-p`) is required and points at a snapshot JSON file. `--tui.themes-file` overrides the theme file path saved in the snapshot; pass `--tui.themes-file=` to use default theme discovery. Replay does not need the original project configuration.
+
+To ensure compatibility, replay a snapshot with the same Panix version that captured it. See [Snapshots](/guides/snapshots/) for details.
 
 ## completion
 

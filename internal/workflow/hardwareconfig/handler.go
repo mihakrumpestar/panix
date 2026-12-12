@@ -19,13 +19,13 @@ var (
 	// ErrNoHardwareConfigTargets reports a configuration with no machine that
 	// declares a hardware config on a NixOS-bootstrapping output type.
 	ErrNoHardwareConfigTargets = errors.New(
-		"no machine sets hardware_config.path on a NixOS-bootstrapping output type " +
+		"no machine sets hardwareConfig.path on a NixOS-bootstrapping output type " +
 			"(after tag and disabled filtering), so there is no hardware config to generate",
 	)
 
 	// ErrPhaseSkipped reports a run that skips the phase this command exists for.
 	ErrPhaseSkipped = errors.New(
-		"hardware-config cannot skip its own phase (remove \"hardware-config\" from skip_phases)",
+		"hardware-config cannot skip its own phase (remove \"hardware-config\" from skipPhases or --skip-phases)",
 	)
 
 	// ErrKexecRequiredGeneration reports a machine that still needs kexec: the
@@ -51,7 +51,7 @@ func (Handler) ShouldSkip(fleetLeaf *fleet.FleetLeaf) bool {
 
 	switch {
 	case machineI.HardwareConfig.Path == "":
-		reason = "hardware_config.path is not set"
+		reason = "hardwareConfig.path is not set"
 	case !fleetLeaf.Installable.Preset.BootstrapsNixOS():
 		reason = "the output type does not bootstrap NixOS"
 	}
@@ -101,7 +101,7 @@ func Prepare(conf *config.Config) error {
 		}
 
 		if phaseops.IsWriteModeGenerator(machineI.HardwareConfig.Generate) {
-			return errors.Wrapf(phaseops.ErrWriteModeGenerator, "%s: hardware_config.generate", machineI.Xpath.String())
+			return errors.Wrapf(phaseops.ErrWriteModeGenerator, "%s: hardwareConfig.generate", machineI.Xpath.String())
 		}
 
 		found = true

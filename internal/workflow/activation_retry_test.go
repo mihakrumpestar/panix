@@ -130,11 +130,12 @@ func activationRetryFixture(t *testing.T, failOnce string, probes []bool, bootst
 	conf.Flags.DisconnectTimeout = flags.Duration(time.Second)
 	conf.Flags.ReconnectTimeout = flags.Duration(time.Second)
 
-	inst := conf.Fleet.Flakes[0].Value.Installables[0].Value[0].Value
+	leaf := firstWorkflowTestLeaf(t, conf)
+	inst := leaf.Installable
 	inst.MetaBuild = &installable.MetaBuild{Closure: "/built-system"}
 	inst.Nix.NixosInstallCommand = []string{"/stub/nixos-install"}
 
-	mach := inst.Machines[0].Value
+	mach := leaf.Machine
 	mach.SudoProgram = attributes.SudoProgram(stub)
 	mach.MetaInspect.Store(&machine.MetaInspect{Inspected: true})
 	mach.SSH = ssh.SSHClient{Hostname: "127.0.0.1"}

@@ -9,7 +9,6 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -17,6 +16,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logs/stats"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/workflow"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
 	"github.com/mihakrumpestar/panix/pkg/tui/viewports"
 	"github.com/mihakrumpestar/panix/pkg/tui/zeroterm"
@@ -347,19 +347,19 @@ func makeTestConfig() *config.Config {
 
 	inst := &installable.Installable{
 		Logs:     logs.New(),
-		Machines: tree.Entries[*machine.Machine]{{Key: "m0", Value: mach}},
+		Machines: atomicorderedmap.DictFromMap(map[string]*machine.Machine{"m0": mach}),
 	}
 	flakeObj := &flake.Flake{
 		URL:  "github:test/test",
 		Logs: logs.New(),
-		Installables: tree.Entries[tree.Entries[*installable.Installable]]{
-			{Key: "nixosConfigurations", Value: tree.Entries[*installable.Installable]{{Key: "cfg0", Value: inst}}},
-		},
+		Installables: atomicorderedmap.DictFromMap(map[string]*installable.Outputs{
+			"nixosConfigurations": atomicorderedmap.DictFromMap(map[string]*installable.Installable{"cfg0": inst}),
+		}),
 	}
 
 	return &config.Config{
 		Fleet: &fleet.Fleet{
-			Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}},
+			Flakes: atomicorderedmap.DictFromMap(map[string]*flake.Flake{"flake0": flakeObj}),
 			Logs:   logs.New(),
 		},
 		Phases: []phase.Phase{phase.Inspect, phase.Build, phase.Activate},

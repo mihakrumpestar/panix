@@ -6,13 +6,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/logs/stats"
 	"github.com/mihakrumpestar/panix/internal/phase"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomictimeandstate"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
@@ -124,18 +124,27 @@ func newProgressTestFleet(machineNames ...string) (*Fleet, *flake.Flake, *instal
 
 	flakeI := &flake.Flake{}
 	flakeI.Init("flake0", &fleetI.Attributes)
-	fleetI.Flakes = tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeI}}
+	fleetI.Flakes = atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *flake.Flake]{Key: "flake0", Value: flakeI},
+	)
 
 	inst := &installable.Installable{}
 	inst.Init("nixosConfigurations", "cfg0", &flakeI.Attributes, nil)
-	flakeI.Installables = tree.Entries[tree.Entries[*installable.Installable]]{
-		{Key: "nixosConfigurations", Value: tree.Entries[*installable.Installable]{{Key: "cfg0", Value: inst}}},
+	outputs := atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *installable.Installable]{Key: "cfg0", Value: inst},
+	)
+	flakeI.Installables = atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *installable.Outputs]{Key: "nixosConfigurations", Value: outputs},
+	)
+
+	if len(machineNames) > 0 {
+		inst.Machines = atomicorderedmap.NewDict[*machine.Machine]()
 	}
 
 	for _, name := range machineNames {
 		mach := &machine.Machine{}
 		mach.Init(name, &inst.Attributes)
-		inst.Machines = append(inst.Machines, tree.Entry[*machine.Machine]{Key: name, Value: mach})
+		inst.Machines.Set(name, mach)
 	}
 
 	return fleetI, flakeI, inst

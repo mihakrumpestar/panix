@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mihakrumpestar/panix/internal/config"
+	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/phase"
@@ -123,9 +124,8 @@ func makeWorkflowTestConfig(machinesPerInstallable, installables int) *config.Co
 		inst := entry.Value
 		inst.Init(installable.FlakeOutputType(outputType), entry.Key, &flakeObj.Attributes, nil)
 
-		for _, machineEntry := range inst.Machines {
-			mach := machineEntry.Value
-			mach.Init(machineEntry.Key, &inst.Attributes)
+		for name, mach := range inst.Machines.All {
+			mach.Init(name, &inst.Attributes)
 			mach.State.Store(&machine.State{})
 		}
 	}
@@ -134,4 +134,17 @@ func makeWorkflowTestConfig(machinesPerInstallable, installables int) *config.Co
 		Fleet:  fake.Fleet(flakeObj),
 		Phases: []phase.Phase{phase.Inspect, phase.Build, phase.Activate},
 	}
+}
+
+func firstWorkflowTestLeaf(t *testing.T, conf *config.Config) *fleet.FleetLeaf {
+	t.Helper()
+
+	var first *fleet.FleetLeaf
+	for first = range conf.Fleet.AllMachines() {
+		break
+	}
+
+	require.NotNil(t, first)
+
+	return first
 }

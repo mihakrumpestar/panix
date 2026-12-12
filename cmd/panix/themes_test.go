@@ -60,7 +60,7 @@ func nixTestProjectWithThemes(t *testing.T) string {
 	}
 
 	writePanixExtension(t, policy, "project.nix", `
-  flags.tui = { theme = "from-project"; themes_file = "saved.nix"; };`)
+  flags.tui = { theme = "from-project"; themesFile = "saved.nix"; };`)
 
 	for file, name := range map[string]string{
 		"saved.nix":        "from-project",

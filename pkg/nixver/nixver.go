@@ -2,7 +2,8 @@ package nixver
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -105,21 +106,16 @@ func (i *Info) String() string {
 	return i.raw
 }
 
-// MarshalJSON outputs just the raw nix --version string.
-func (i *Info) MarshalJSON() ([]byte, error) {
-	data, err := json.Marshal(i.raw)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to marshal nix info")
-	}
-
-	return data, nil
+// MarshalJSONTo outputs just the raw nix --version string.
+func (i *Info) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return errors.Wrap(json.MarshalEncode(enc, i.raw), "failed to marshal nix info")
 }
 
-// UnmarshalJSON parses the raw nix --version string back into Info.
-func (i *Info) UnmarshalJSON(data []byte) error {
+// UnmarshalJSONFrom parses the raw nix --version string back into Info.
+func (i *Info) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	var raw string
 
-	err := json.Unmarshal(data, &raw)
+	err := json.UnmarshalDecode(dec, &raw)
 	if err != nil {
 		return errors.Wrap(err, "failed to unmarshal nix info")
 	}

@@ -1,7 +1,8 @@
 package jsonerror
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 
 	"github.com/pkg/errors"
 )
@@ -37,31 +38,26 @@ func (e *JSONError) Error() string {
 	return e.err.Error()
 }
 
-func (e *JSONError) MarshalJSON() ([]byte, error) {
+func (e *JSONError) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if e == nil || e.err == nil {
-		return []byte("null"), nil
+		return errors.Wrap(enc.WriteToken(jsontext.Null), "marshal nil error")
 	}
 
-	b, err := json.Marshal(e.err.Error())
-
-	return b, errors.Wrap(err, "marshal error json")
+	return errors.Wrap(json.MarshalEncode(enc, e.err.Error()), "marshal error message")
 }
 
-func (e *JSONError) UnmarshalJSON(data []byte) error {
-	if string(data) == "null" {
-		e.err = nil
+func (e *JSONError) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var message *string
 
-		return nil
-	}
-
-	var val string
-
-	err := json.Unmarshal(data, &val)
+	err := json.UnmarshalDecode(dec, &message)
 	if err != nil {
-		return errors.Wrap(err, "unmarshal error json")
+		return errors.Wrap(err, "unmarshal error message")
 	}
 
-	e.err = errors.New(val)
+	e.err = nil
+	if message != nil {
+		e.err = errors.New(*message)
+	}
 
 	return nil
 }

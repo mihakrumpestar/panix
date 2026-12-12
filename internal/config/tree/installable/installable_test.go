@@ -47,8 +47,7 @@ func TestInitUsesWholeCustomPreset(t *testing.T) {
 		ActivationDefaultMode: "switch",
 		Bootstrap:             BootstrapNixOS,
 	}
-	types := atomicorderedmap.New[string, Preset]()
-	types.Set("custom", declared)
+	types := atomicorderedmap.DictFromPairs(atomicorderedmap.Pair[string, Preset]{Key: "custom", Value: declared})
 
 	out := &Installable{Preset: Preset{
 		OutputTypeAttr:        "unexpected",

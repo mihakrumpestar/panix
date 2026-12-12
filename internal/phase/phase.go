@@ -40,7 +40,7 @@ func ValidateSkipPhases(skipPhases []Phase) error {
 	knownPhases := PhasesInOrder()
 	for _, p := range skipPhases {
 		if !slices.Contains(knownPhases, p) {
-			return errors.Wrapf(ErrUnknownPhase, "invalid skip_phases entry %q", p)
+			return errors.Wrapf(ErrUnknownPhase, "invalid skipPhases entry %q", p)
 		}
 	}
 

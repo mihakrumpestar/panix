@@ -8,16 +8,16 @@ import (
 )
 
 // CustomOutputTypes maps user-declared custom flake output type names to their
-// presets from the top-level output_types configuration.
-type CustomOutputTypes = *atomicorderedmap.AtomicOrderedMap[string, Preset]
+// presets from the top-level outputTypes option.
+type CustomOutputTypes = *atomicorderedmap.Dict[Preset]
 
 // BootstrapMode selects how a preset's targets are bootstrapped.
 type BootstrapMode string
 
 const (
 	// BootstrapNone: no bootstrap support. Built-in types always have a
-	// mode; custom output types stay here unless their output_types
-	// declaration opts in via bootstrap_mode.
+	// mode; custom output types stay here unless their outputTypes
+	// declaration opts in via bootstrapMode.
 	BootstrapNone BootstrapMode = ""
 	// BootstrapNixOS: full NixOS bootstrap (kexec, disko, nixos-install).
 	BootstrapNixOS BootstrapMode = "nixos"
@@ -29,19 +29,19 @@ const (
 // bootstrap behavior for a FlakeOutputType. An installable uses its type's
 // preset unchanged.
 type Preset struct {
-	OutputTypeAttr        string   `json:"output_type_attr,omitempty"`
-	BuildPath             string   `json:"build_path,omitempty"`
-	ProfilePath           string   `json:"profile_path,omitempty"`
-	ActivationPath        string   `json:"activation_path,omitempty"`
-	SetProfile            *bool    `json:"set_profile,omitempty"`
-	ActivationModes       []string `json:"activation_supported_modes,omitempty"`
-	NonMutatingModes      []string `json:"activation_non_mutating_modes,omitempty"`
-	ProfileSkipModes      []string `json:"activation_profile_skip_modes,omitempty"`
-	ActivationDefaultMode string   `json:"activation_default_mode,omitempty"`
+	OutputTypeAttr        string   `json:"outputTypeAttr,omitempty"`
+	BuildPath             string   `json:"buildPath,omitempty"`
+	ProfilePath           string   `json:"profilePath,omitempty"`
+	ActivationPath        string   `json:"activationPath,omitempty"`
+	SetProfile            *bool    `json:"setProfile,omitzero"`
+	ActivationModes       []string `json:"activationSupportedModes,omitempty"`
+	NonMutatingModes      []string `json:"activationNonMutatingModes,omitempty"`
+	ProfileSkipModes      []string `json:"activationProfileSkipModes,omitempty"`
+	ActivationDefaultMode string   `json:"activationDefaultMode,omitempty"`
 
-	IsSystemLevel        *bool         `json:"system_level,omitempty"`
-	Bootstrap            BootstrapMode `json:"bootstrap_mode,omitempty"`
-	OmitTypeFromAttrPath bool          `json:"omit_type_from_attr_path,omitempty"`
+	IsSystemLevel        *bool         `json:"systemLevel,omitzero"`
+	Bootstrap            BootstrapMode `json:"bootstrapMode,omitempty"`
+	OmitTypeFromAttrPath bool          `json:"omitTypeFromAttrPath,omitzero"`
 
 	// Docs-only presentation metadata for the generated output-type tables;
 	// custom types leave these empty and are never listed.
@@ -225,7 +225,7 @@ func (t FlakeOutputType) IsKnown() bool {
 // no preset; deployment validation handles that separately.
 func (t FlakeOutputType) ResolvePreset(declared CustomOutputTypes) Preset {
 	preset, ok := presets[t]
-	if !ok && declared != nil {
+	if !ok {
 		preset, _ = declared.Get(t.String())
 	}
 
@@ -233,7 +233,7 @@ func (t FlakeOutputType) ResolvePreset(declared CustomOutputTypes) Preset {
 }
 
 // ActivationModes returns nixosConfigurations modes, feeding the bare
-// activation_mode CLI completion.
+// --activation-mode CLI completion.
 func ActivationModes() []string {
 	return presets[FlakeOutputType("nixosConfigurations")].ActivationModes
 }

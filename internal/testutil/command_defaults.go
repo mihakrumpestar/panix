@@ -1,7 +1,7 @@
 package testutil
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"slices"
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
@@ -14,14 +14,14 @@ import (
 type commandDefaults struct {
 	Nix   nix.NixConfig `json:"nix"`
 	Rsync struct {
-		Command      []string `json:"rsync_command"`
-		DefaultFlags []string `json:"rsync_default_flags"`
+		Command      []string `json:"rsyncCommand"`
+		DefaultFlags []string `json:"rsyncDefaultFlags"`
 	} `json:"rsync"`
 	Generate  attributes.Generator `json:"generate"`
 	Installer attributes.NixConfig `json:"installer"`
 	Curl      struct {
-		Command      []string `json:"curl_command"`
-		DefaultFlags []string `json:"curl_default_flags"`
+		Command      []string `json:"curlCommand"`
+		DefaultFlags []string `json:"curlDefaultFlags"`
 	} `json:"curl"`
 	Kexec attributes.KexecConfig `json:"kexec"`
 }

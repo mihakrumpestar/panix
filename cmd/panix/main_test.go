@@ -2,7 +2,8 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"flag"
 	"fmt"
 	"os"
@@ -13,7 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
+	"github.com/mihakrumpestar/panix/internal/config/nix"
+	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -78,28 +80,59 @@ func TestConfigEvalStandaloneNix(t *testing.T) {
 	t.Parallel()
 
 	root := nixTestProject(t)
-	require.NoError(t, os.Rename(filepath.Join(root, "panix.nix"), filepath.Join(root, "project policy.nix")))
+	writePanixExtension(t, root, "project policy.nix", `
+  flags.activationMode.perType.nixosConfigurations = "test";
+  outputTypes.team_custom.systemLevel = false;`)
 
 	env := []string{"PANIX_TAGS=exclude-all", "PANIX_CONFIG=missing.nix"}
 	stdout, stderr := runSuccessfulCLI(t, root, env, "config", "eval", "-c", "project policy.nix", "--tags", "web")
 
 	var result struct {
 		Flags struct {
-			Tags    []string      `json:"tags"`
-			DryRun  bool          `json:"dry_run"`
-			Timeout time.Duration `json:"timeout"`
+			Tags           []string       `json:"tags"`
+			DryRun         bool           `json:"dryRun"`
+			Timeout        int64          `json:"timeout"`
+			ActivationMode jsontext.Value `json:"activationMode"`
 		} `json:"flags"`
-		Fleet json.RawMessage `json:"fleet"`
+		Fleet       jsontext.Value `json:"fleet"`
+		OutputTypes jsontext.Value `json:"outputTypes"`
 	}
 
 	require.NoError(t, json.Unmarshal(stdout, &result), "%s", stdout)
 	assert.Equal(t, []string{"web"}, result.Flags.Tags)
 	assert.True(t, result.Flags.DryRun, "an unrelated CLI override must not clear saved dry-run")
-	assert.Equal(t, 2*time.Hour, result.Flags.Timeout)
-	assert.Contains(t, string(result.Fleet), `"build_on": "z-builder"`)
+	assert.Equal(t, (2 * time.Hour).Nanoseconds(), result.Flags.Timeout)
+	assert.JSONEq(t, `{"allTypes":"","perType":{"nixosConfigurations":"test"}}`, string(result.Flags.ActivationMode))
+	assert.JSONEq(t, `{"team_custom":{"systemLevel":false}}`, string(result.OutputTypes))
+	assertResolvedFleetObjects(t, result.Fleet)
+	assert.NotContains(t, string(stdout), `"output_types":`)
+	assert.NotContains(t, string(stdout), `"build_on":`)
 	assert.Contains(t, string(result.Fleet), `"local/nixosConfigurations/web/z-builder"`)
 	assert.Contains(t, string(stderr), "detected nix implementation")
 	assert.NoFileExists(t, filepath.Join(root, "flake.lock"), "target validation must not write a lock file")
+}
+
+type configEvalFleet struct {
+	Flakes map[string]struct {
+		Installables map[string]map[string]struct {
+			BuildOn  string                     `json:"buildOn"`
+			Nix      nix.NixConfig              `json:"nix"`
+			Machines map[string]machine.Machine `json:"machines"`
+		} `json:"installables"`
+	} `json:"flakes"`
+}
+
+func assertResolvedFleetObjects(t *testing.T, data jsontext.Value) {
+	t.Helper()
+
+	var result configEvalFleet
+
+	require.NoError(t, json.Unmarshal(data, &result))
+	outputs := result.Flakes["local"].Installables["nixosConfigurations"]
+	require.Contains(t, outputs, "web")
+	assert.Equal(t, "z-builder", outputs["web"].BuildOn)
+	assert.Contains(t, outputs["web"].Machines, "a-peer")
+	assert.Contains(t, outputs["web"].Machines, "z-builder")
 }
 
 func TestConfigEvalUsesNixSSHConfig(t *testing.T) {
@@ -134,20 +167,20 @@ func TestConfigEvalUsesNixSSHConfig(t *testing.T) {
 				[]string{"NIX_SSHOPTS=-F " + shellConfig, "SSH_CONFIG=" + filepath.Join(dir, "ignored")}, "config", "eval")
 
 			var result struct {
-				Fleet fleet.Fleet `json:"fleet"`
+				Fleet configEvalFleet `json:"fleet"`
 			}
 
 			require.NoError(t, json.Unmarshal(stdout, &result))
 			require.Len(t, result.Fleet.Flakes, 1)
 
-			for leaf := range result.Fleet.AllMachines() {
-				assert.Equal(t, "ssh-fixture", leaf.Machine.Name.String())
-				assert.Equal(t, tt.host, leaf.Machine.SSH.Hostname)
-				assert.Equal(t, tt.user, leaf.Machine.SSH.Username)
-				assert.Equal(t, tt.port, leaf.Machine.SSH.Port)
-			}
-
-			assert.Equal(t, 1, result.Fleet.MachineCount())
+			machines := result.Fleet.Flakes["local"].Installables["nixosConfigurations"]["web"].Machines
+			require.Len(t, machines, 1)
+			require.Contains(t, machines, "ssh-fixture")
+			host := machines["ssh-fixture"]
+			assert.Equal(t, "ssh-fixture", host.Name.String())
+			assert.Equal(t, tt.host, host.SSH.Hostname)
+			assert.Equal(t, tt.user, host.SSH.Username)
+			assert.Equal(t, tt.port, host.SSH.Port)
 		})
 	}
 }
@@ -204,7 +237,7 @@ func TestConfigEvalTagSelection(t *testing.T) {
 				Flags struct {
 					Tags []string `json:"tags"`
 				} `json:"flags"`
-				Fleet json.RawMessage `json:"fleet"`
+				Fleet jsontext.Value `json:"fleet"`
 			}
 
 			require.NoError(t, json.Unmarshal(stdout, &result), "%s", stdout)
@@ -250,26 +283,28 @@ func TestConfigEvalNixOSShorthand(t *testing.T) {
 	assert.JSONEq(t, string(explicit), string(shorthand))
 
 	var result struct {
-		Fleet fleet.Fleet `json:"fleet"`
+		Fleet       configEvalFleet `json:"fleet"`
+		OutputTypes jsontext.Value  `json:"outputTypes"`
 	}
 
 	require.NoError(t, json.Unmarshal(shorthand, &result), "%s", shorthand)
+	assert.JSONEq(t, `{}`, string(result.OutputTypes))
 	flakes := result.Fleet.Flakes
 	require.Len(t, flakes, 1)
 
-	groups := flakes[0].Value.Installables
+	groups := flakes["local"].Installables
 	require.Len(t, groups, 1)
 
-	outputs := groups[0].Value
+	outputs := groups["nixosConfigurations"]
 	require.Len(t, outputs, 1, "the custom tag must exclude the untagged output")
-	assert.Equal(t, "web", outputs[0].Key)
+	require.Contains(t, outputs, "web")
 
-	machines := outputs[0].Value.Machines
+	machines := outputs["web"].Machines
 	require.Len(t, machines, 1)
-	assert.Equal(t, "web", machines[0].Key)
-	assert.Equal(t, "127.0.0.2", machines[0].Value.SSH.Hostname)
-	assert.Equal(t, uint16(2222), machines[0].Value.SSH.Port)
-	assert.Equal(t, []string{"frontend"}, machines[0].Value.Tags)
+	require.Contains(t, machines, "web")
+	assert.Equal(t, "127.0.0.2", machines["web"].SSH.Hostname)
+	assert.Equal(t, uint16(2222), machines["web"].SSH.Port)
+	assert.Equal(t, []string{"frontend"}, machines["web"].Tags)
 }
 
 func TestNoTagMatchesPreservesEvaluationOrder(t *testing.T) {
@@ -314,7 +349,7 @@ func TestConfigEvalWithPinnedLib(t *testing.T) {
 }`)
 
 	stdout, _ := runSuccessfulCLI(t, root, nil, "config", "eval", "-c", "generated.nix")
-	assert.True(t, json.Valid(stdout))
+	assert.True(t, jsontext.Value(stdout).IsValid())
 	assert.Contains(t, string(stdout), `"generated-a-peer"`)
 	assert.Contains(t, string(stdout), `"generated-z-builder"`)
 }
@@ -351,8 +386,8 @@ func TestConfigEvalOutputCreatesPrivateJSON(t *testing.T) {
 
 	data, err := os.ReadFile(path) //nolint:gosec // Disposable test project.
 	require.NoError(t, err)
-	assert.True(t, json.Valid(data))
-	assert.Contains(t, string(data), `"build_on": "z-builder"`)
+	assert.True(t, jsontext.Value(data).IsValid())
+	assert.Contains(t, string(data), `"buildOn": "z-builder"`)
 }
 
 func TestDeployPreservesSavedDryRun(t *testing.T) {
@@ -376,7 +411,7 @@ func TestDeployRejectsFilteredBuilder(t *testing.T) {
 	root := nixTestProject(t)
 	stdout, stderr, err := runCLI(t, root, nil, "deploy", "--dry-run", "--tags=a-peer")
 	require.Error(t, err, "%s\n%s", stdout, stderr)
-	assert.Contains(t, string(stderr), "build_on")
+	assert.Contains(t, string(stderr), "buildOn")
 	assert.Contains(t, string(stderr), "z-builder")
 	assert.NotContains(t, string(stdout), `"event":"workflow_start"`)
 }
@@ -390,7 +425,7 @@ func TestDeployRejectsDisabledBuilder(t *testing.T) {
 
 	stdout, stderr, err := runCLI(t, root, nil, "deploy", "-c", "disabled-builder.nix", "--dry-run")
 	require.Error(t, err, "%s\n%s", stdout, stderr)
-	assert.Contains(t, string(stderr), `build_on "z-builder" must name a machine in this installable after filtering`)
+	assert.Contains(t, string(stderr), `buildOn "z-builder" must name a machine in this installable after filtering`)
 	assert.NotContains(t, string(stdout), `"event":"workflow_start"`)
 }
 
@@ -402,18 +437,18 @@ func TestConfigEvalSharesLocalHostnameOverrideWithDeploy(t *testing.T) {
 
 	stdout, stderr, err := runCLI(t, root, env, "deploy", "--dry-run", "--output-mode=json")
 	require.Error(t, err, "%s\n%s", stdout, stderr)
-	require.Contains(t, string(stderr), "build_on")
+	require.Contains(t, string(stderr), "buildOn")
 	require.Contains(t, string(stderr), "a-peer")
 	assert.NotContains(t, string(stdout), `"event":"workflow_start"`)
 
 	stdout, stderr, err = runCLI(t, root, env, "config", "eval")
 	require.Error(t, err, "eval must reject the local peer selected by PANIX_LOCAL_MACHINE_HOSTNAME")
-	assert.Contains(t, string(stderr), "build_on")
+	assert.Contains(t, string(stderr), "buildOn")
 	assert.Contains(t, string(stderr), "a-peer")
 	assert.Empty(t, stdout)
 
 	stdout, _ = runSuccessfulCLI(t, root, env, "config", "eval", "--local-machine-hostname=controller.invalid")
-	assert.Contains(t, string(stdout), `"local_machine_hostname": "controller.invalid"`)
+	assert.Contains(t, string(stdout), `"localMachineHostname": "controller.invalid"`)
 }
 
 func TestConfigEvalRejectsLocalBootstrapPeerOfRemoteBuild(t *testing.T) {
@@ -421,7 +456,7 @@ func TestConfigEvalRejectsLocalBootstrapPeerOfRemoteBuild(t *testing.T) {
 
 	root := nixTestProject(t)
 	writePanixExtension(t, root, "local-bootstrap.nix", `
-  flags.local_machine_hostname = "controller.invalid";
+  flags.localMachineHostname = "controller.invalid";
   fleet.local.nixosConfigurations.web.machines.a-peer.bootstrap.ssh.hostname = "controller.invalid";`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "local-bootstrap.nix")
@@ -437,9 +472,9 @@ func TestConfigEvalDeploymentSafetyAfterSelection(t *testing.T) {
 	const (
 		peer         = `"local/nixosConfigurations/web/a-peer"`
 		unsafePolicy = `
-    bootstrap.force_bootstrap_kexec = true;
+    bootstrap.forceBootstrapKexec = true;
     secrets = [ (source // { uid = 0; }) ];
-    bootstrap.disk_encryption_keys = [ (source // { gid = 0; }) ];`
+    bootstrap.diskEncryptionKeys = [ (source // { gid = 0; }) ];`
 	)
 
 	tests := []struct {
@@ -453,10 +488,10 @@ func TestConfigEvalDeploymentSafetyAfterSelection(t *testing.T) {
 			name:   "selected peer with unsafe policy",
 			policy: unsafePolicy,
 			wantErrors: []string{
-				"bootstrap.force_bootstrap:",
-				"bootstrap.allow_destructive_actions:",
+				"bootstrap.forceBootstrap:",
+				"bootstrap.allowDestructiveActions:",
 				"secrets[0].gid:",
-				"bootstrap.disk_encryption_keys[0].uid:",
+				"bootstrap.diskEncryptionKeys[0].uid:",
 			},
 		},
 		{name: "filtered peer with same policy", policy: unsafePolicy, args: []string{"--tags=z-builder"}},
@@ -464,11 +499,11 @@ func TestConfigEvalDeploymentSafetyAfterSelection(t *testing.T) {
 		{
 			name: "selected peer with consent and root ownership",
 			policy: `
-    bootstrap.force_bootstrap = true;
-    bootstrap.force_bootstrap_kexec = true;
-    bootstrap.allow_destructive_actions = true;
+    bootstrap.forceBootstrap = true;
+    bootstrap.forceBootstrapKexec = true;
+    bootstrap.allowDestructiveActions = true;
     secrets = [ (source // { uid = 0; gid = 0; }) ];
-    bootstrap.disk_encryption_keys = [ (source // { uid = 0; gid = 0; }) ];`,
+    bootstrap.diskEncryptionKeys = [ (source // { uid = 0; gid = 0; }) ];`,
 			wantPeer: true,
 		},
 	}
@@ -479,7 +514,7 @@ func TestConfigEvalDeploymentSafetyAfterSelection(t *testing.T) {
 
 			root := nixTestProject(t)
 			writeFixtureFile(t, filepath.Join(root, "deployment-policy.nix"), `let
-  source = { command = "printf panix-test-secret-command"; remote_path = "/run/panix-test-key"; };
+  source = { command = "printf panix-test-secret-command"; remotePath = "/run/panix-test-key"; };
 in {
   imports = [ ./panix.nix ];
   fleet.local.nixosConfigurations.web.machines.a-peer = {`+tt.policy+`
@@ -503,7 +538,7 @@ in {
 			}
 
 			require.NoError(t, err, "%s\n%s", stdout, stderr)
-			assert.True(t, json.Valid(stdout), "%s", stdout)
+			assert.True(t, jsontext.Value(stdout).IsValid(), "%s", stdout)
 			assert.Contains(t, string(stdout), `"local/nixosConfigurations/web/z-builder"`)
 
 			if tt.wantPeer {
@@ -520,7 +555,7 @@ func TestDeployRejectsBuiltInCopyWithoutDestination(t *testing.T) {
 
 	root := nixTestProject(t)
 	writePanixExtension(t, root, "no-destination.nix", `
-  fleet.local.nixosConfigurations.web.nix.copy_default_flags = [ ];`)
+  fleet.local.nixosConfigurations.web.nix.copyDefaultFlags = [ ];`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "deploy", "-c", "no-destination.nix", "--dry-run", "--require-all-success")
 	require.Error(t, err)
@@ -565,9 +600,9 @@ func TestConfigEvalChecksBootstrapSourceEvenWhenDisabled(t *testing.T) {
 
 	root := nixTestProject(t)
 	writePanixExtension(t, root, "with-bootstrap-source.nix", `
-  fleet.local.nixosConfigurations.web.machines.a-peer.bootstrap.disk_encryption_keys = [{
-    local_path = "./missing-test-source";
-    remote_path = "/run/panix-test-source";
+  fleet.local.nixosConfigurations.web.machines.a-peer.bootstrap.diskEncryptionKeys = [{
+    localPath = "./missing-test-source";
+    remotePath = "/run/panix-test-source";
   }];`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "with-bootstrap-source.nix", "--validate.bootstrap-secrets=false")
@@ -587,7 +622,7 @@ func TestConfigEvalChecksSkipNamesWithoutSelectingAWorkflow(t *testing.T) {
 	assert.Empty(t, stdout)
 
 	stdout, _ = runSuccessfulCLI(t, root, nil, "config", "eval", "--skip-phases=inspect")
-	assert.True(t, json.Valid(stdout))
+	assert.True(t, jsontext.Value(stdout).IsValid())
 }
 
 func TestDeployRejectsActivationWithoutBuildBeforeWorkflowStart(t *testing.T) {
@@ -623,7 +658,7 @@ func TestConfigEvalRejectsReadOutsidePinnedLib(t *testing.T) {
 
 	root := nixTestProject(t)
 	writePanixExtension(t, root, "outside-lib.nix", `
-  flags.log_file = builtins.readFile ((builtins.toString <panix-lib>) + "/../COPYING");`)
+  flags.logging.logFile = builtins.readFile ((builtins.toString <panix-lib>) + "/../COPYING");`)
 
 	stdout, stderr, err := runCLI(t, root, nil, "config", "eval", "-c", "outside-lib.nix")
 	require.Error(t, err)

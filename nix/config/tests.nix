@@ -16,14 +16,13 @@ let
   check =
     cases:
     builtins.all (name: cases.${name} || throw "Check failed: ${name}") (builtins.attrNames cases);
-  inherit ((evaluate [ fixture ]).result) flags fleet output_types;
+  inherit ((evaluate [ fixture ]).result) flags fleet outputTypes;
 
-  keysEqual = entries: expected: map (entry: entry.key) entries == expected;
-  firstValue = entries: (builtins.head entries).value;
-  alpha = firstValue fleet.flakes;
-  packages = firstValue alpha.installables;
-  installable = firstValue packages;
-  machine = firstValue installable.machines;
+  keysEqual = attrs: expected: builtins.attrNames attrs == expected;
+  alpha = fleet.flakes.alpha;
+  packages = alpha.installables.packages;
+  installable = packages.alpha;
+  machine = installable.machines.zulu;
 
   withFixture = definitions: [
     fixture
@@ -35,14 +34,14 @@ let
     fleet.example.${type}.web = definitions;
   };
   customType = {
-    output_types.desktops = {
-      system_level = false;
-      output_type_attr = "desktopProfiles";
+    outputTypes.desktops = {
+      systemLevel = false;
+      outputTypeAttr = "desktopProfiles";
     };
   };
   secretWithMode = permissions: {
     inherit permissions;
-    remote_path = "/run/secrets/demo";
+    remotePath = "/run/secrets/demo";
     command = "printf dummy";
   };
   invalidPermissions = permissions: onDisabledMachine { secrets = [ (secretWithMode permissions) ]; };
@@ -57,6 +56,12 @@ let
       customType
       (webOutput "desktops" { machines = lib.mkOptionDefault { }; })
     ];
+    legacy_output_types = withFixture { output_types.legacy.systemLevel = false; };
+    legacy_build_on = [ (webOutput "packages" { build_on = "web"; }) ];
+    legacy_ssh_port = onDisabledMachine { bootstrap.kexec.ssh_port = 2222; };
+    legacy_activation_mode = withFixture { flags.activation_mode.perType.zLegacy = "test"; };
+    legacy_alltypes = withFixture { flags.activationMode.alltypes = "test"; };
+    legacy_pertype = withFixture { flags.activationMode.pertype.zLegacy = "test"; };
     legacy_flakes_wrapper = [ { fleet.flakes.example.packages.tool.machines.host = { }; } ];
     legacy_installables_wrapper = [
       { fleet.example.installables.packages.tool.machines.host = { }; }
@@ -68,8 +73,8 @@ let
         undeclared.tool = { };
       };
     };
-    reserved_url_type = withFixture { output_types.url.system_level = false; };
-    reserved_disabled_type = withFixture { output_types.disabled.system_level = false; };
+    reserved_url_type = withFixture { outputTypes.url.systemLevel = false; };
+    reserved_disabled_type = withFixture { outputTypes.disabled.systemLevel = false; };
     empty_nixos_machines = [ (webOutput "nixosConfigurations" { machines = { }; }) ];
     mixed_nixos_machine_settings = [
       (webOutput "nixosConfigurations" { machines = lib.mkDefault { peer = { }; }; })
@@ -92,32 +97,32 @@ let
     ];
     nested_typo_on_disabled_node = onDisabledMachine { bootstrap.ssh.hostnmae = "typo"; };
     wrong_port_type = onDisabledMachine { ssh.port = "2222"; };
-    port_out_of_range = onDisabledMachine { bootstrap.kexec.ssh_port = 65536; };
-    empty_command = onInstallable { nix.copy_command = [ ]; };
-    empty_command_argument = onDisabledMachine { rsync_command = [ "" ]; };
+    port_out_of_range = onDisabledMachine { bootstrap.kexec.sshPort = 65536; };
+    empty_command = onInstallable { nix.copyCommand = [ ]; };
+    empty_command_argument = onDisabledMachine { rsyncCommand = [ "" ]; };
     zero_permissions = invalidPermissions "0000";
     integer_permissions = invalidPermissions 384;
-    runtime_nix_path = onDisabledMachine { hardware_config.path = ./testdata/targets.nix; };
+    runtime_nix_path = onDisabledMachine { hardwareConfig.path = ./testdata/targets.nix; };
     runtime_string_with_context = onDisabledMachine {
       # A synthetic store path exercises the string-context check without a build.
-      ssh.identity_file = builtins.appendContext "./id" { ${contextPath}.path = true; };
+      ssh.identityFile = builtins.appendContext "./id" { ${contextPath}.path = true; };
     };
-    missing_system_level = withFixture { output_types.invalid = { }; };
+    missing_system_level = withFixture { outputTypes.invalid = { }; };
     invalid_bootstrap_mode = withFixture {
-      output_types.invalid = {
-        system_level = false;
-        bootstrap_mode = "invalid";
+      outputTypes.invalid = {
+        systemLevel = false;
+        bootstrapMode = "invalid";
       };
     };
     removed_preset = onInstallable { preset = { }; };
-    removed_build_mode = onInstallable { nix.build_mode = "remote"; };
-    removed_eval_command = onInstallable { nix.eval_command = [ "nix" ]; };
-    removed_flake_metadata_command = onInstallable { nix.flake_metadata_command = [ "nix" ]; };
+    removed_build_mode = onInstallable { nix.buildMode = "remote"; };
+    removed_eval_command = onInstallable { nix.evalCommand = [ "nix" ]; };
+    removed_flake_metadata_command = onInstallable { nix.flakeMetadataCommand = [ "nix" ]; };
     removed_fleet_defaults = withFixture { fleet.ssh.username = "root"; };
     removed_flake_attributes = withFixture { fleet.alpha.tags = [ "old" ]; };
     config_flag_is_invocation_only = withFixture { flags.config = "panix.nix"; };
-    rollback_generation_is_invocation_only = withFixture { flags.rollback_generation = -1; };
-    numeric_project_duration = withFixture { flags.runtime.disconnect_timeout = 5000000000; };
+    rollback_generation_is_invocation_only = withFixture { flags.rollbackGeneration = -1; };
+    numeric_project_duration = withFixture { flags.runtime.disconnectTimeout = 5000000000; };
   };
 in
 {
@@ -127,105 +132,142 @@ in
       output = "fleet.<name>.<name>.<name>";
       documented = name: builtins.any (option: option.name == name && option.description != null) docs;
       paths = [
-        "${output}.build_on"
+        "${output}.buildOn"
         "${output}.machines"
         "${output}.ssh.hostname"
+        "${output}.machines.<name>.bootstrap.kexec.sshPort"
         "${output}.machines.<name>.secrets.*.permissions"
-        "output_types.<name>.system_level"
+        "flags.activationMode.allTypes"
+        "flags.activationMode.perType"
+        "outputTypes.<name>.systemLevel"
       ];
     in
     check (lib.genAttrs paths documented);
 
-  valid_imports_and_wire_values = check {
-    flake_order = keysEqual fleet.flakes [
+  valid_imports_and_projected_values = check {
+    flake_keys = keysEqual fleet.flakes [
       "alpha"
       "zeta"
     ];
     alpha_url = alpha.url == ".";
-    zeta_url = (builtins.elemAt fleet.flakes 1).value.url == "path:../target";
-    installable_type_order = keysEqual alpha.installables [
+    zeta_url = fleet.flakes.zeta.url == "path:../target";
+    installable_type_keys = keysEqual alpha.installables [
       "packages"
       "zCustom"
     ];
-    package_order = keysEqual packages [
+    package_keys = keysEqual packages [
       "alpha"
       "zulu"
     ];
     enabled_machines = keysEqual installable.machines [ "zulu" ];
-    output_type_order = keysEqual output_types [
+    output_type_keys = keysEqual outputTypes [
       "aCustom"
       "zCustom"
     ];
-    custom_profile_disabled = !(builtins.elemAt output_types 1).value.set_profile;
-    build_on_override = installable.build_on == "zulu";
-    build_on_default = (builtins.elemAt packages 1).value.build_on == null;
+    custom_profile_disabled = !outputTypes.zCustom.setProfile;
+    build_on_override = installable.buildOn == "zulu";
+    build_on_default = packages.zulu.buildOn == null;
     build_command =
-      installable.nix.build_command == [
+      installable.nix.buildCommand == [
         "nom"
         "build"
       ];
-    build_default_flags = installable.nix.build_default_flags == [ ];
+    build_default_flags = installable.nix.buildDefaultFlags == [ ];
     copy_default_flags =
-      installable.nix.copy_default_flags == [
+      installable.nix.copyDefaultFlags == [
         "--to"
         "$PANIX_STORE_URL"
         "--no-check-sigs"
       ];
-    profile_add_command = installable.nix.profile_add_command == null;
+    profile_add_command = installable.nix.profileAddCommand == null;
     nix_env = installable.nix.env == { NIX_CONF_DIR = "./nix"; };
     disabled_flag_omitted = !(machine ? disabled);
     ssh = machine.ssh.port == 2222 && machine.ssh.username == null;
     bootstrap_ssh_hostname = machine.bootstrap.ssh.hostname == null;
     kexec_image = machine.bootstrap.kexec.image == null;
-    rsync = machine.rsync_default_flags == [ ] && machine.rsync_command == [ "rsync" ];
-    generate_command = machine.hardware_config.generate.command == [ "nixos-generate-config" ];
-    curl_command = machine.bootstrap.nix.curl_command == [ "curl" ];
-    tar_command = machine.bootstrap.kexec.tar_command == [ "tar" ];
-    secret_path = (builtins.head machine.secrets).local_path == "./demo-secret";
+    rsync = machine.rsyncDefaultFlags == [ ] && machine.rsyncCommand == [ "rsync" ];
+    generate_command = machine.hardwareConfig.generate.command == [ "nixos-generate-config" ];
+    curl_command = machine.bootstrap.nix.curlCommand == [ "curl" ];
+    tar_command = machine.bootstrap.kexec.tarCommand == [ "tar" ];
+    secret_path = (builtins.head machine.secrets).localPath == "./demo-secret";
     secret_permissions = (builtins.head machine.secrets).permissions == 384;
     default_secret_permissions = (builtins.elemAt machine.secrets 1).permissions == null;
-    disk_key_permissions = (builtins.head machine.bootstrap.disk_encryption_keys).permissions == 1023;
+    disk_key_permissions = (builtins.head machine.bootstrap.diskEncryptionKeys).permissions == 1023;
   };
+
+  extension_option_names_are_preserved =
+    let
+      result =
+        (evaluate (withFixture {
+          options = lib.genAttrs [
+            "extraInfo"
+            "extra_info"
+            "output_types"
+          ] (_: lib.mkOption { type = lib.types.str; });
+          config = {
+            extraInfo = "camel";
+            extra_info = "snake";
+            output_types = "marker";
+          };
+        })).result;
+    in
+    assert result.extraInfo == "camel";
+    assert result.extra_info == "snake";
+    assert keysEqual result.outputTypes [ "aCustom" "zCustom" ];
+    assert result.output_types == "marker";
+    true;
 
   wrapper_names_are_not_reserved =
     let
       result =
         (evaluate [
           {
-            fleet."flakes"."installables".tool.machines.host = { };
-            output_types.installables.system_level = false;
+            fleet."flakes"."installables"."Tool.beta".machines."Host/01" = { };
+            outputTypes.installables = {
+              systemLevel = false;
+              outputTypeAttr = "customOutput";
+            };
           }
         ]).result;
+      installables = result.fleet.flakes.flakes.installables;
     in
     assert keysEqual result.fleet.flakes [ "flakes" ];
-    assert keysEqual (firstValue result.fleet.flakes).installables [ "installables" ];
+    assert keysEqual installables [ "installables" ];
+    assert keysEqual installables.installables [ "Tool.beta" ];
+    assert keysEqual installables.installables."Tool.beta".machines [ "Host/01" ];
+    assert keysEqual result.outputTypes [ "installables" ];
+    assert result.outputTypes.installables.outputTypeAttr == "customOutput";
     true;
 
   saved_flags = check {
     output = flags.output == "";
     timeout = flags.timeout == "2h";
-    out_links_dir = flags.out_links_dir == ".panix";
-    local_machine_hostname = flags.local_machine_hostname == "";
+    out_links_dir = flags.outLinksDir == ".panix";
+    local_machine_hostname = flags.localMachineHostname == "";
     activation_mode =
-      flags.activation_mode == {
-        alltypes = "";
-        pertype.packages = "switch";
+      flags.activationMode == {
+        allTypes = "";
+        perType.packages = "switch";
+        perType.zCustom = "test";
       };
-    log_file = flags.logging.log_file == "panix.log";
-    progress_interval = flags.logging.progress_interval == "10s";
+    activation_mode_all_types =
+      (evaluate (withFixture { flags.activationMode.allTypes = "test"; })).result.flags.activationMode.allTypes
+      == "test";
+    log_file = flags.logging.logFile == "panix.log";
+    progress_interval = flags.logging.progressInterval == "10s";
     profile_cpu = flags.profile.cpu == "./panix.cpu";
-    snapshot = flags.snapshot.dir == "." && flags.snapshot.on_retry;
+    snapshot = flags.snapshot.dir == "." && flags.snapshot.onRetry;
     theme = flags.tui.theme == "panix";
-    themes_file = flags.tui.themes_file == "./panix-themes.nix";
-    command_output_max_height = flags.tui.command_output_max_height == 8;
-    command_output_max_lines = flags.tui.command_output_max_lines == 10000;
+    themes_file = flags.tui.themesFile == "./panix-themes.nix";
+    command_output_max_height = flags.tui.commandOutputMaxHeight == 8;
+    command_output_max_lines = flags.tui.commandOutputMaxLines == 10000;
     runtime =
       flags.runtime == {
-        max_concurrency = 0;
-        disconnect_timeout = "5m";
-        reconnect_timeout = "10m";
-        ssh_reachability_timeout = "2s";
-        flake_validation_timeout = "60s";
+        maxConcurrency = 0;
+        disconnectTimeout = "5m";
+        reconnectTimeout = "10m";
+        sshReachabilityTimeout = "2s";
+        flakeValidationTimeout = "60s";
       };
   };
 
@@ -241,16 +283,16 @@ in
         tags = [ "canary" ];
         secrets = [ (secretWithMode "0600") ];
         bootstrap.ssh.hostname = "installer.example.com";
-        activation_hooks.post = [ "printf ready" ];
+        activationHooks.post = [ "printf ready" ];
       };
       installableSettings = {
-        build_on = "web";
-        nix.copy_flags = [ "--substitute-on-destination" ];
+        buildOn = "web";
+        nix.copyFlags = [ "--substitute-on-destination" ];
       };
       shorthand = [
         { imports = [ (web (installableSettings // settings)) ]; }
         (web {
-          hardware_config.path = "./web-hardware.nix";
+          hardwareConfig.path = "./web-hardware.nix";
           ssh.hostname = lib.mkDefault "default.example.com";
           tags = lib.mkBefore [ "deployment" ];
         })
@@ -260,7 +302,7 @@ in
           installableSettings
           // {
             machines.web = settings // {
-              hardware_config.path = "./web-hardware.nix";
+              hardwareConfig.path = "./web-hardware.nix";
               tags = [
                 "deployment"
                 "canary"
@@ -277,38 +319,41 @@ in
           tagOverride = tags;
         }).result;
       bareOutput = select [ ] [ (web { }) ];
-      bareFlake = firstValue bareOutput.fleet.flakes;
-      bareInstallable = firstValue (firstValue bareFlake.installables);
+      bareInstallable = bareOutput.fleet.flakes.example.installables.${type}.web;
       readModule =
         { config, ... }:
         {
-          flags.local_machine_hostname = config.fleet.example.${type}.web.machines.web.ssh.hostname;
+          flags.localMachineHostname = config.fleet.example.${type}.web.machines.web.ssh.hostname;
         };
     in
     check {
       bare_output_uses_its_name =
         keysEqual bareInstallable.machines [ "web" ]
         && bareOutput == select [ ] [ (web { machines.web = { }; }) ];
-      same_wire_fields_and_values = select [ "canary" ] shorthand == select [ "canary" ] explicit;
+      same_projected_fields_and_values = select [ "canary" ] shorthand == select [ "canary" ] explicit;
       explicit_default_does_not_infer_a_machine =
         (select [ ] [ (web { machines = lib.mkOptionDefault { peer = { }; }; }) ])
         == (select [ ] [ (web { machines.peer = { }; }) ]);
       conditional_machine_map_can_be_absent =
         select [ ] [ (web { machines = lib.mkIf false { peer = { }; }; }) ] == bareOutput;
       modules_see_flat_topology =
-        (select [ ] (shorthand ++ [ readModule ])).flags.local_machine_hostname == "web.example.com";
-      custom_output_type_attr =
-        type != "desktops" || (firstValue bareOutput.output_types).output_type_attr == "desktopProfiles";
+        (select [ ] (shorthand ++ [ readModule ])).flags.localMachineHostname == "web.example.com";
+      custom_output_types =
+        if type == "desktops" then
+          keysEqual bareOutput.outputTypes [ "desktops" ]
+          && bareOutput.outputTypes.desktops.outputTypeAttr == "desktopProfiles"
+        else
+          bareOutput.outputTypes == { };
       output_name_is_a_tag = (select [ "web" ] shorthand).fleet == (select [ ] explicit).fleet;
-      unmatched_machine_is_omitted = (select [ "missing" ] shorthand).fleet.flakes == [ ];
+      unmatched_machine_is_omitted = (select [ "missing" ] shorthand).fleet.flakes == { };
       disabled_installable_is_omitted =
-        (select [ ] (shorthand ++ [ (web { disabled = true; }) ])).fleet.flakes == [ ];
+        (select [ ] (shorthand ++ [ (web { disabled = true; }) ])).fleet.flakes == { };
     }
   );
 
   permission_modes =
     let
-      # The schema accepts strings; the Go wire format uses numeric bits.
+      # The schema accepts strings; the projected result uses numeric bits.
       modes = {
         "0001" = 1;
         "0010" = 8;
@@ -325,9 +370,7 @@ in
         (evaluate (onInstallable {
           machines.zulu.secrets = lib.mkForce (map secretWithMode (builtins.attrNames modes));
         })).result;
-      selectedFlake = firstValue projected.fleet.flakes;
-      selectedOutput = firstValue (firstValue selectedFlake.installables);
-      sources = (firstValue selectedOutput.machines).secrets;
+      sources = projected.fleet.flakes.alpha.installables.packages.alpha.machines.zulu.secrets;
     in
     assert map (source: source.permissions) sources == builtins.attrValues modes;
     assert builtins.all (permissions: rejects (invalidPermissions permissions)) [

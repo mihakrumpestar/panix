@@ -21,6 +21,7 @@ func (c *InitCmd) Run() error {
 		}
 	}
 
+	// #nosec G306 -- the bundled example is a group-readable project file.
 	err := os.WriteFile(c.Output, examples.ExampleConfig, filepermissions.DefaultFilePermissions)
 	if err != nil {
 		return errors.Wrap(err, "failed to write config file")

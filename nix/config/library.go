@@ -2,7 +2,8 @@ package nixconfig
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,7 +57,7 @@ func lockedNixpkgsNARHash() (string, error) {
 	var lock struct {
 		Root  string `json:"root"`
 		Nodes map[string]struct {
-			Inputs map[string]json.RawMessage `json:"inputs"`
+			Inputs map[string]jsontext.Value `json:"inputs"`
 			Locked struct {
 				NARHash string `json:"narHash"`
 			} `json:"locked"`

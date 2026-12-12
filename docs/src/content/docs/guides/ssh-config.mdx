@@ -39,7 +39,7 @@ In `panix.nix`, use the `Host` alias as the machine key. The flake output stays 
 }
 ```
 
-Leave `ssh.hostname`, `ssh.port`, `ssh.username`, and `ssh.identity_file` unset to reuse the alias. Don't put `web-prod` in `ssh.hostname`: that turns off Panix's alias lookup. If the output is **also** named `web-prod`, `fleet.my-infra.nixosConfigurations.web-prod = { };` uses the alias without a `machines` map.
+Leave `ssh.hostname`, `ssh.port`, `ssh.username`, and `ssh.identityFile` unset to reuse the alias. Don't put `web-prod` in `ssh.hostname`: that turns off Panix's alias lookup. If the output is **also** named `web-prod`, `fleet.my-infra.nixosConfigurations.web-prod = { };` uses the alias without a `machines` map.
 
 Run `panix config eval` and check that `web-prod` resolves to `192.0.2.10:2222` as `deploy`. This validates the Panix config and flake output without testing the SSH login or deploying.
 
@@ -72,7 +72,7 @@ If you don't want to maintain an alias, replace the previous `panix.nix` example
     hostname = "192.0.2.10";
     username = "deploy";
     port = 2222;
-    identity_file = "~/.ssh/id_ed25519_panix";
+    identityFile = "~/.ssh/id_ed25519_panix";
   };
 }
 ```
@@ -84,7 +84,7 @@ ssh -o BatchMode=yes -o IdentitiesOnly=yes \
   -i "$HOME/.ssh/id_ed25519_panix" -p 2222 deploy@192.0.2.10 id -un
 ```
 
-Write `identity_file` as a quoted path. Panix expands `~/`; relative paths start in the directory where you run Panix. See [SSH options](/configuration/options/?query=ssh.) for other connection settings.
+Write `identityFile` as a quoted path. Panix expands `~/`; relative paths start in the directory where you run Panix. See [SSH options](/configuration/options/?query=ssh.) for other connection settings.
 
 ## Use an Alternate SSH Config
 
@@ -110,11 +110,11 @@ To save the selection for just one installable, set `nix.env.NIX_SSHOPTS` instea
 
 If more than one place selects a file, the first match wins:
 
-1. A connection override such as `ssh.extra_flags = [ "-F" "/home/alice/.ssh/panix-prod" ];` (use `bootstrap.ssh.extra_flags` for the installer).
+1. A connection override such as `ssh.extraFlags = [ "-F" "/home/alice/.ssh/panix-prod" ];` (use `bootstrap.ssh.extraFlags` for the installer).
 2. `nix.env.NIX_SSHOPTS` on the installable.
 3. `NIX_SSHOPTS` in the shell environment.
 
-Put `HostName`, `User`, and `Port` in the selected file or use Panix's explicit `ssh` fields. Don't override the endpoint in `NIX_SSHOPTS` or `ssh.extra_flags`. Other `NIX_SSHOPTS` flags go to Nix, not to Panix's direct SSH or rsync.
+Put `HostName`, `User`, and `Port` in the selected file or use Panix's explicit `ssh` fields. Don't override the endpoint in `NIX_SSHOPTS` or `ssh.extraFlags`. Other `NIX_SSHOPTS` flags go to Nix, not to Panix's direct SSH or rsync.
 
 The commands above assume a path without spaces. Lix and upstream Nix before 2.26 split `NIX_SSHOPTS` on whitespace. With newer upstream Nix, quote paths containing spaces inside the value.
 
@@ -130,4 +130,4 @@ Panix compares `ssh.hostname` (or the machine key if unset) to the control machi
 }
 ```
 
-To use SSH instead (eg. your control machine desktop user does not have passwordless sudo, as it should be), even to reach the control machine itself, choose a different alias or set `flags.local_machine_hostname` to a name that won't match the target. That override applies to the whole workflow and doesn't change the privileges required for deployment.
+To use SSH instead (eg. your control machine desktop user does not have passwordless sudo, as it should be), even to reach the control machine itself, choose a different alias or set `flags.localMachineHostname` to a name that won't match the target. That override applies to the whole workflow and doesn't change the privileges required for deployment.

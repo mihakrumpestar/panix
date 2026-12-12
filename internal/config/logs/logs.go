@@ -3,7 +3,6 @@ package logs
 import (
 	"time"
 
-	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomictimeandstate"
@@ -11,8 +10,8 @@ import (
 
 // Logs holds the log state embedded in Fleet, Flake, Configuration, Machine.
 type Logs struct {
-	PhaseLogs *phaselogs.PhaseLogs             `json:"phase_logs"`
-	TAS       *atomictimeandstate.TimeAndState `json:"tas,omitempty"`
+	PhaseLogs *phaselogs.PhaseLogs             `json:"phaseLogs"`
+	TAS       *atomictimeandstate.TimeAndState `json:"timeAndState,omitzero"`
 }
 
 func New() *Logs {
@@ -37,7 +36,7 @@ func (l *Logs) Clear() {
 	l.TAS = &atomictimeandstate.TimeAndState{}
 }
 
-// PostUnmarshalInit restores containers and derived command paths in a recorded log scope.
+// PostUnmarshalInit restores containers, missing timers and derived command paths in a recorded log scope.
 // An absent scope stays nil.
 func (l *Logs) PostUnmarshalInit() {
 	if l == nil {
@@ -52,21 +51,25 @@ func (l *Logs) PostUnmarshalInit() {
 		l.TAS = &atomictimeandstate.TimeAndState{}
 	}
 
-	l.PhaseLogs.ForEach(func(_ phase.Phase, phaseLog *phaselogs.PhaseLog) bool {
-		if phaseLog == nil || phaseLog.CommandLogs == nil {
-			return true
+	for _, phaseLog := range l.PhaseLogs.All {
+		if phaseLog == nil {
+			continue
 		}
 
-		phaseLog.CommandLogs.ForEach(func(_ int, cmd *command.CommandLog) bool {
+		if phaseLog.TimeAndState == nil {
+			phaseLog.TimeAndState = atomictimeandstate.New()
+		}
+
+		if phaseLog.CommandLogs == nil {
+			continue
+		}
+
+		for _, cmd := range phaseLog.CommandLogs.ForEach {
 			if cmd != nil {
 				cmd.PostUnmarshalInit()
 			}
-
-			return true
-		})
-
-		return true
-	})
+		}
+	}
 }
 
 type ReachedPhase struct {

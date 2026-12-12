@@ -11,42 +11,42 @@ type NixConfig struct {
 	// profile add, both nix-env lists) may reference it as $PANIX_* (see
 	// runtimevars); the other lists are passed through verbatim. Keep explicit
 	// empty lists in resolved JSON, omitting only nil.
-	ExperimentalFeatures              []string `json:"experimental_features,omitzero"`
-	BuildDefaultFlags                 []string `json:"build_default_flags,omitzero"`
-	CopyDefaultFlags                  []string `json:"copy_default_flags,omitzero"`
-	NixosInstallDefaultFlags          []string `json:"nixos_install_default_flags,omitzero"`
-	ProfileAddDefaultFlags            []string `json:"profile_add_default_flags,omitzero"`
-	NixEnvListGenerationsDefaultFlags []string `json:"nix_env_list_generations_default_flags,omitzero"`
-	NixEnvSetDefaultFlags             []string `json:"nix_env_set_default_flags,omitzero"`
+	ExperimentalFeatures              []string `json:"experimentalFeatures,omitzero"`
+	BuildDefaultFlags                 []string `json:"buildDefaultFlags,omitzero"`
+	CopyDefaultFlags                  []string `json:"copyDefaultFlags,omitzero"`
+	NixosInstallDefaultFlags          []string `json:"nixosInstallDefaultFlags,omitzero"`
+	ProfileAddDefaultFlags            []string `json:"profileAddDefaultFlags,omitzero"`
+	NixEnvListGenerationsDefaultFlags []string `json:"nixEnvListGenerationsDefaultFlags,omitzero"`
+	NixEnvSetDefaultFlags             []string `json:"nixEnvSetDefaultFlags,omitzero"`
 
 	// Command prefixes replace the executable and nix subcommand a step runs, so
 	// it can be delegated (e.g. 'nom build'); panix appends its flags after them.
 	// Leave unset for the built-in prefix.
-	BuildCommand        []string `json:"build_command,omitempty"`
-	CopyCommand         []string `json:"copy_command,omitempty"`
-	NixosInstallCommand []string `json:"nixos_install_command,omitempty"`
-	NixEnvCommand       []string `json:"nix_env_command,omitempty"`
-	ProfileAddCommand   []string `json:"profile_add_command,omitempty"`
+	BuildCommand        []string `json:"buildCommand,omitempty"`
+	CopyCommand         []string `json:"copyCommand,omitempty"`
+	NixosInstallCommand []string `json:"nixosInstallCommand,omitempty"`
+	NixEnvCommand       []string `json:"nixEnvCommand,omitempty"`
+	ProfileAddCommand   []string `json:"profileAddCommand,omitempty"`
 
 	// Extra flags are appended after the default flags for each command.
-	ExtraFlags        []string `json:"extra_flags,omitempty"`
-	BuildFlags        []string `json:"build_flags,omitempty"`
-	CopyFlags         []string `json:"copy_flags,omitempty"`
-	NixosInstallFlags []string `json:"nixos_install_flags,omitempty"`
+	ExtraFlags        []string `json:"extraFlags,omitempty"`
+	BuildFlags        []string `json:"buildFlags,omitempty"`
+	CopyFlags         []string `json:"copyFlags,omitempty"`
+	NixosInstallFlags []string `json:"nixosInstallFlags,omitempty"`
 
 	// Env sets environment variables for all nix commands. Some nix settings
 	// are only available via env vars (e.g. NIX_USER_CONF_FILES, NIX_CONF_DIR,
 	// NIX_DAEMON_SOCKET_PATH, NIX_STORE_DIR). Command-specific env fields
-	// (build_env, copy_env, nixos_install_env, profile_add_env) are merged
+	// (buildEnv, copyEnv, nixosInstallEnv, profileAddEnv) are merged
 	// on top of these, with specific keys overriding global ones.
 	Env map[string]string `json:"env,omitempty"`
 
 	// Command-specific env vars are merged on top of the global env field.
 	// Keys in the specific map override the same keys in the global env.
-	BuildEnv        map[string]string `json:"build_env,omitempty"`
-	CopyEnv         map[string]string `json:"copy_env,omitempty"`
-	NixosInstallEnv map[string]string `json:"nixos_install_env,omitempty"`
-	ProfileAddEnv   map[string]string `json:"profile_add_env,omitempty"`
+	BuildEnv        map[string]string `json:"buildEnv,omitempty"`
+	CopyEnv         map[string]string `json:"copyEnv,omitempty"`
+	NixosInstallEnv map[string]string `json:"nixosInstallEnv,omitempty"`
+	ProfileAddEnv   map[string]string `json:"profileAddEnv,omitempty"`
 }
 
 // GetBuildEnv returns env vars for `nix build`: the global env merged with

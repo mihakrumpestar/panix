@@ -36,7 +36,7 @@ Set `PANIX_LOGGING_PROGRESS_INTERVAL` or configure the interval in `panix.nix`:
 
 ```nix
 {
-  flags.logging.progress_interval = "30s";
+  flags.logging.progressInterval = "30s";
 }
 ```
 
@@ -50,7 +50,7 @@ panix deploy --log --log-file deploy.log  # Log to deploy.<epoch>.log
 panix deploy --debug                      # Debug mode (enables logging)
 ```
 
-In `panix.nix` these live under `flags.logging`: `log`, `log_file`, `debug`.
+In `panix.nix` these live under `flags.logging`: `log`, `logFile`, `debug`.
 
 ## JSON Structure
 

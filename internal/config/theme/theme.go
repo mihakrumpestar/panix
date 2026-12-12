@@ -1,7 +1,8 @@
 package theme
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 
 	"github.com/mihakrumpestar/panix/pkg/tui/style"
 	"github.com/pkg/errors"
@@ -18,14 +19,14 @@ import (
 // Colors are parsed by style.ParseColor: hex "#RRGGBB" or a decimal 0-255 palette
 // index. Pairs are all-or-nothing: a pair must be fully unset (both sides empty)
 // or fully set; a half pair is invalid and fails validation. Invalid values fail
-// theme validation at eval. Pointer fields (bold, pad_y, pad_x) distinguish unset
+// theme validation at eval. Pointer fields (bold, padY, padX) distinguish unset
 // (nil, inherit from the base theme) from an explicit zero.
 type Theme struct {
 	Mode         string            `json:"mode,omitempty"`
 	Header       ThemeHeader       `json:"header"`
 	Status       ThemeStatus       `json:"status"`
 	Table        ThemeTableAndLogs `json:"table"`
-	PhaseStatus  ThemePhaseStatus  `json:"phase_status"`
+	PhaseStatus  ThemePhaseStatus  `json:"phaseStatus"`
 	Chars        ThemeChars        `json:"chars"`
 	Border       ThemeBorder       `json:"border"`
 	Tree         ThemeTree         `json:"tree"`
@@ -35,7 +36,7 @@ type Theme struct {
 
 	Flake       ThemeLogEntity `json:"flake"`
 	Installable ThemeLogEntity `json:"installable"`
-	OutputType  ThemeLogEntity `json:"output_type"`
+	OutputType  ThemeLogEntity `json:"outputType"`
 	Machine     ThemeLogEntity `json:"machine"`
 	Phase       ThemeLogEntity `json:"phase"`
 	Command     ThemeLogEntity `json:"command"`
@@ -47,9 +48,9 @@ type Theme struct {
 type ThemeStyle struct {
 	Fg    style.Color `json:"fg,omitempty"`
 	Bg    style.Color `json:"bg,omitempty"`
-	Bold  *bool       `json:"bold,omitempty"`
-	PadY  *int        `json:"pad_y,omitempty"`
-	PadX  *int        `json:"pad_x,omitempty"`
+	Bold  *bool       `json:"bold,omitzero"`
+	PadY  *int        `json:"padY,omitzero"`
+	PadX  *int        `json:"padX,omitzero"`
 	Style style.Style `json:"-"`
 }
 
@@ -57,18 +58,20 @@ type ThemeStyle struct {
 // fully empty; a half pair is invalid.
 type ThemePair [2]style.Color
 
-// UnmarshalJSON enforces the fixed pair length; encoding/json ordinarily
-// truncates extra values or zero-fills missing ones for an array.
-func (p *ThemePair) UnmarshalJSON(data []byte) error {
-	var colors []*style.Color
+// UnmarshalJSONFrom uses a fixed array for length checking and pointers to
+// distinguish null from an explicitly empty color string.
+func (p *ThemePair) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	const invalidPair = "gradient pair must contain exactly two color strings"
 
-	err := json.Unmarshal(data, &colors)
+	var colors [2]*style.Color
+
+	err := json.UnmarshalDecode(dec, &colors)
 	if err != nil {
-		return errors.Wrap(err, "decode gradient pair")
+		return errors.Wrap(err, invalidPair)
 	}
 
-	if len(colors) != len(*p) || colors[0] == nil || colors[1] == nil {
-		return errors.New("gradient pair must contain exactly two color strings")
+	if colors[0] == nil || colors[1] == nil {
+		return errors.New(invalidPair)
 	}
 
 	*p = ThemePair{*colors[0], *colors[1]}
@@ -104,17 +107,17 @@ type ThemeStatus struct {
 // ThemeChars holds the UI glyphs as strings. The *Bytes fields are the derived
 // render values.
 type ThemeChars struct {
-	HeaderSeparator      string `json:"header_separator,omitempty" glyph:""`
+	HeaderSeparator      string `json:"headerSeparator,omitempty" glyph:""`
 	HeaderSeparatorBytes []byte `json:"-"`
-	SnapshotIcon         string `json:"snapshot_icon,omitempty" glyph:""`
+	SnapshotIcon         string `json:"snapshotIcon,omitempty" glyph:""`
 	SnapshotIconBytes    []byte `json:"-"`
-	ErrorIcon            string `json:"error_icon,omitempty" glyph:""`
+	ErrorIcon            string `json:"errorIcon,omitempty" glyph:""`
 	ErrorIconBytes       []byte `json:"-"`
-	RowSpanMarker        string `json:"row_span_marker,omitempty" glyph:""`
+	RowSpanMarker        string `json:"rowSpanMarker,omitempty" glyph:""`
 	RowSpanMarkerBytes   []byte `json:"-"`
-	HeaderTitleSep       string `json:"header_title_sep,omitempty" glyph:""`
+	HeaderTitleSep       string `json:"headerTitleSep,omitempty" glyph:""`
 	HeaderTitleSepBytes  []byte `json:"-"`
-	PhaseArrow           string `json:"phase_arrow,omitempty" glyph:""`
+	PhaseArrow           string `json:"phaseArrow,omitempty" glyph:""`
 	PhaseArrowBytes      []byte `json:"-"`
 }
 
@@ -138,8 +141,8 @@ type ThemeBorder struct {
 type ThemeTableAndLogs struct {
 	Border                       ThemeStyle `json:"border"`
 	Row                          ThemeStyle `json:"row"`
-	SelectionHighlightBackground ThemeStyle `json:"selection_highlight_background"`
-	SelectionHighlightBorder     ThemeStyle `json:"selection_highlight_border"`
+	SelectionHighlightBackground ThemeStyle `json:"selectionHighlightBackground"`
+	SelectionHighlightBorder     ThemeStyle `json:"selectionHighlightBorder"`
 }
 
 // ThemeTree mirrors the tree section. The *Bytes fields are derived.
@@ -147,7 +150,7 @@ type ThemeTree struct {
 	Enumerator      ThemeStyle `json:"enumerator"`
 	Branch          string     `json:"branch,omitempty" glyph:""`
 	BranchBytes     []byte     `json:"-"`
-	BranchLast      string     `json:"branch_last,omitempty" glyph:""`
+	BranchLast      string     `json:"branchLast,omitempty" glyph:""`
 	BranchLastBytes []byte     `json:"-"`
 	Vertical        string     `json:"vertical,omitempty" glyph:""`
 	VerticalBytes   []byte     `json:"-"`
@@ -170,23 +173,23 @@ type ThemePhaseStatus struct {
 type ThemeSpinner struct {
 	Frames     []string        `json:"frames,omitempty" glyph:""`
 	FrameBytes [][]byte        `json:"-"`
-	Interval   SpinnerInterval `json:"interval,omitempty"`
+	Interval   SpinnerInterval `json:"interval,omitzero"`
 }
 
 // ThemeFooter mirrors the footer section.
 type ThemeFooter struct {
-	HelpKey               ThemeStyle `json:"help_key"`
-	HelpDesc              ThemeStyle `json:"help_desc"`
-	HelpSeparator         ThemeStyle `json:"help_separator"`
-	HelpSelectedKey       ThemeStyle `json:"help_selected_key"`
-	HelpSelectedDesc      ThemeStyle `json:"help_selected_desc"`
-	NotificationBaseStyle ThemeStyle `json:"notification_base_style"`
+	HelpKey               ThemeStyle `json:"helpKey"`
+	HelpDesc              ThemeStyle `json:"helpDesc"`
+	HelpSeparator         ThemeStyle `json:"helpSeparator"`
+	HelpSelectedKey       ThemeStyle `json:"helpSelectedKey"`
+	HelpSelectedDesc      ThemeStyle `json:"helpSelectedDesc"`
+	NotificationBaseStyle ThemeStyle `json:"notificationBaseStyle"`
 }
 
 // ThemeNotification mirrors the notification section. DefaultFgColor is already
 // render-ready.
 type ThemeNotification struct {
-	DefaultFgColor style.Color `json:"default_fg_color,omitempty"`
+	DefaultFgColor style.Color `json:"defaultFgColor,omitempty"`
 }
 
 // ThemeLogEntity mirrors one log entity. Style and IconBytes are derived.
@@ -194,7 +197,7 @@ type ThemeLogEntity struct {
 	Color     style.Color `json:"color,omitempty"`
 	Icon      string      `json:"icon,omitempty" glyph:""`
 	IconBytes []byte      `json:"-"`
-	Bold      *bool       `json:"bold,omitempty"`
+	Bold      *bool       `json:"bold,omitzero"`
 	Style     style.Style `json:"-"`
 }
 

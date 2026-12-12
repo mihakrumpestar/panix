@@ -46,7 +46,7 @@ func (h Handler) RunPhase(exc *executioner.Executioner, fleetLeaf *fleet.FleetLe
 
 // runNixInstallBootstrap installs Nix on targets that lack it, then runs the
 // post-bootstrap hooks. Whether an install is needed is settled once, in
-// ShouldSkip (nix missing or forced); here bootstrap.disable_nix_install opts
+// ShouldSkip (nix missing or forced); here bootstrap.disableNixInstall opts
 // out of the install step only (the inspect gate already hard-errors when nix
 // is missing then): the hooks run regardless of whether the install step ran.
 func runNixInstallBootstrap(exc *executioner.Executioner, machineI *machine.Machine) error {

@@ -51,8 +51,8 @@ func Deployment(
 func validateBuilders(f *fleet.Fleet) error {
 	var errs []string
 
-	for _, flakeEntry := range f.Flakes {
-		for _, entry := range flakeEntry.Value.AllInstallables() {
+	for _, flk := range f.Flakes.All {
+		for _, entry := range flk.AllInstallables() {
 			out := entry.Value
 			if out == nil {
 				continue
@@ -79,8 +79,7 @@ func validateBuilders(f *fleet.Fleet) error {
 func validateRemoteBuildPeers(out *installablepkg.Installable) []string {
 	var errs []string
 
-	for _, peer := range out.Machines {
-		mach := peer.Value
+	for name, mach := range out.Machines.All {
 		if mach == nil {
 			continue
 		}
@@ -96,8 +95,8 @@ func validateRemoteBuildPeers(out *installablepkg.Installable) []string {
 		}
 
 		errs = append(errs, fmt.Sprintf(
-			"%s: build_on %q cannot deploy to local peer %q%s; omit build_on or split local and remote targets into separate installables",
-			out.Xpath, out.BuildOn, peer.Key, via,
+			"%s: buildOn %q cannot deploy to local peer %q%s; omit buildOn or split local and remote targets into separate installables",
+			out.Xpath, out.BuildOn, name, via,
 		))
 	}
 
@@ -105,19 +104,19 @@ func validateRemoteBuildPeers(out *installablepkg.Installable) []string {
 }
 
 // validateOutputTypes checks that every installable output type is either a
-// built-in type (IsKnown) or declared under output_types, and that the
+// built-in type (IsKnown) or declared under outputTypes, and that the
 // declared custom types are well-formed: they must not collide with a built-in
 // name, must declare whether they are system-level, and must declare an
 // activation default mode when they declare supported activation modes. When
 // both modes and a default mode are declared, the default must be one of the
-// supported modes, and set_profile: true requires a profile_path. A declared
-// bootstrap_mode must name a BootstrapMode ('nixos' additionally requires
-// system_level: true and the NixOS system toplevel build_path).
+// supported modes, and setProfile = true requires a profilePath. A declared
+// bootstrapMode must name a BootstrapMode ('nixos' additionally requires
+// systemLevel = true and the NixOS system toplevel buildPath).
 func validateOutputTypes(fleetConfig *fleet.Fleet, declaredPresets installablepkg.CustomOutputTypes) error {
 	errs := validateDeclaredPresets(declaredPresets)
 
-	for _, flakeEntry := range fleetConfig.Flakes {
-		for typeKey, entry := range flakeEntry.Value.AllInstallables() {
+	for _, flk := range fleetConfig.Flakes.All {
+		for typeKey, entry := range flk.AllInstallables() {
 			out := entry.Value
 			if out == nil {
 				continue
@@ -143,37 +142,36 @@ func OutputType(typ installablepkg.FlakeOutputType, declared installablepkg.Cust
 		return nil
 	}
 
-	if declared != nil {
-		if _, ok := declared.Get(typ.String()); ok {
-			return nil
-		}
+	if _, ok := declared.Get(typ.String()); ok {
+		return nil
 	}
 
 	return errors.Errorf("unknown output type '%s', known types: %s. "+
-		"Custom output types can be declared under 'output_types'", typ, strings.Join(installablepkg.KnownOutputTypeNames(), ", "))
+		"Custom output types can be declared under 'outputTypes'", typ, strings.Join(installablepkg.KnownOutputTypeNames(), ", "))
 }
 
 // validateDeclaredPresets checks that the custom output types declared under
-// output_types are well-formed, returning the accumulated error messages: a
-// declared type must not collide with a built-in name, must set 'system_level',
-// and must declare 'activation_default_mode' when it declares supported
+// outputTypes are well-formed, returning the accumulated error messages: a
+// declared type must not collide with a built-in name, must set 'systemLevel',
+// and must declare 'activationDefaultMode' when it declares supported
 // activation modes (the default must be one of the supported modes).
-// set_profile: true requires a profile_path. Entries in
-// activation_non_mutating_modes and activation_profile_skip_modes must be
-// declared in activation_supported_modes. bootstrap_mode must name a
+// setProfile = true requires a profilePath. Entries in
+// activationNonMutatingModes and activationProfileSkipModes must be
+// declared in activationSupportedModes. bootstrapMode must name a
 // BootstrapMode; 'nixos' mirrors the built-in invariant (system-level and the
 // NixOS system toplevel build path), 'nix-install' has no extra requirements.
 func validateDeclaredPresets(declaredPresets installablepkg.CustomOutputTypes) []string {
 	var errs []string
 
-	declaredPresets.ForEach(func(typeKey string, preset installablepkg.Preset) bool {
-		typ := installablepkg.FlakeOutputType(typeKey)
+	for name, preset := range declaredPresets.All {
+		typ := installablepkg.FlakeOutputType(name)
+
 		if typ.IsKnown() {
-			errs = append(errs, fmt.Sprintf("output_types: '%s' collides with a built-in output type", typ))
+			errs = append(errs, fmt.Sprintf("outputTypes: '%s' collides with a built-in output type", typ))
 		}
 
 		if preset.IsSystemLevel == nil {
-			errs = append(errs, fmt.Sprintf("output_types: '%s' must set 'system_level'", typ))
+			errs = append(errs, fmt.Sprintf("outputTypes: '%s' must set 'systemLevel'", typ))
 		}
 
 		// ActivationDefaultMode drives the rollback activation mode for the
@@ -184,39 +182,37 @@ func validateDeclaredPresets(declaredPresets installablepkg.CustomOutputTypes) [
 		if len(preset.ActivationModes) > 0 {
 			if preset.ActivationDefaultMode == "" {
 				errs = append(errs, fmt.Sprintf(
-					"output_types: '%s' declares activation_supported_modes but not activation_default_mode, "+
-						"set activation_default_mode to one of the supported modes",
+					"outputTypes: '%s' declares activationSupportedModes but not activationDefaultMode, "+
+						"set activationDefaultMode to one of the supported modes",
 					typ,
 				))
 			} else if !slices.Contains(preset.ActivationModes, preset.ActivationDefaultMode) {
 				errs = append(errs, fmt.Sprintf(
-					"output_types: '%s' activation_default_mode '%s' is not in activation_supported_modes",
+					"outputTypes: '%s' activationDefaultMode '%s' is not in activationSupportedModes",
 					typ, preset.ActivationDefaultMode,
 				))
 			}
 		}
 
-		// set_profile: true only makes sense with a profile path to set; a
+		// setProfile = true only makes sense with a profile path to set; a
 		// type that sets a profile must know where to set it.
 		if preset.SetProfile != nil && *preset.SetProfile && preset.ProfilePath == "" {
-			errs = append(errs, fmt.Sprintf("output_types: '%s' declares set_profile: true but has no profile_path", typ))
+			errs = append(errs, fmt.Sprintf("outputTypes: '%s' declares setProfile = true but has no profilePath", typ))
 		}
 
 		errs = append(errs, validateDeclaredBootstrapMode(typ, preset)...)
 
 		// The mode semantic lists reference modes the activation script
-		// understands; entries outside activation_supported_modes would
+		// understands; entries outside activationSupportedModes would
 		// silently never match at runtime.
-		errs = append(errs, validateModeSubset(typ, preset.NonMutatingModes, preset.ActivationModes, "activation_non_mutating_modes")...)
-		errs = append(errs, validateModeSubset(typ, preset.ProfileSkipModes, preset.ActivationModes, "activation_profile_skip_modes")...)
-
-		return true
-	})
+		errs = append(errs, validateModeSubset(typ, preset.NonMutatingModes, preset.ActivationModes, "activationNonMutatingModes")...)
+		errs = append(errs, validateModeSubset(typ, preset.ProfileSkipModes, preset.ActivationModes, "activationProfileSkipModes")...)
+	}
 
 	return errs
 }
 
-// validateDeclaredBootstrapMode checks the declared bootstrap_mode of a
+// validateDeclaredBootstrapMode checks the declared bootstrapMode of a
 // custom output type, returning an error message per violated rule: the mode
 // must name one of the BootstrapMode constants (the empty default disables
 // bootstrap), 'nixos' mirrors the built-in NixOS invariant (system-level
@@ -230,7 +226,7 @@ func validateDeclaredBootstrapMode(typ installablepkg.FlakeOutputType, preset in
 		// Valid bootstrap mode.
 	default:
 		return []string{fmt.Sprintf(
-			"output_types: '%s' bootstrap_mode '%s' is not a valid bootstrap mode, must be one of '%s' or '%s' (or empty to disable bootstrap)",
+			"outputTypes: '%s' bootstrapMode '%s' is not a valid bootstrap mode, must be one of '%s' or '%s' (or empty to disable bootstrap)",
 			typ, preset.Bootstrap, installablepkg.BootstrapNixOS, installablepkg.BootstrapNixInstall,
 		)}
 	}
@@ -241,7 +237,7 @@ func validateDeclaredBootstrapMode(typ installablepkg.FlakeOutputType, preset in
 
 	if !preset.IsSystemLevelValue() {
 		errs = append(errs, fmt.Sprintf(
-			"output_types: '%s' bootstrap_mode '%s' requires system_level: true (bootstrap needs root)",
+			"outputTypes: '%s' bootstrapMode '%s' requires systemLevel = true (bootstrap needs root)",
 			typ, installablepkg.BootstrapNixOS,
 		))
 	}
@@ -251,7 +247,7 @@ func validateDeclaredBootstrapMode(typ installablepkg.FlakeOutputType, preset in
 	// a standard NixOS system evaluation.
 	if preset.BuildPath != installablepkg.NixOSSystemBuildPath {
 		errs = append(errs, fmt.Sprintf(
-			"output_types: '%s' bootstrap_mode '%s' requires build_path '%s' "+
+			"outputTypes: '%s' bootstrapMode '%s' requires buildPath '%s' "+
 				"(the NixOS bootstrap runs nixos-install on the built system closure and resolves %s under the same output, "+
 				"so the output must be a standard NixOS system evaluation)",
 			typ, installablepkg.BootstrapNixOS, installablepkg.NixOSSystemBuildPath, installablepkg.NixOSDiskoScriptPath,
@@ -262,7 +258,7 @@ func validateDeclaredBootstrapMode(typ installablepkg.FlakeOutputType, preset in
 }
 
 // validateModeSubset checks that every entry of a mode semantic list
-// (e.g. activation_non_mutating_modes) is declared in the type's supported
+// (e.g. activationNonMutatingModes) is declared in the type's supported
 // activation modes, returning an error message per offending entry.
 func validateModeSubset(typ installablepkg.FlakeOutputType, modes, supportedModes []string, listName string) []string {
 	var errs []string
@@ -270,7 +266,7 @@ func validateModeSubset(typ installablepkg.FlakeOutputType, modes, supportedMode
 	for _, mode := range modes {
 		if !slices.Contains(supportedModes, mode) {
 			errs = append(errs, fmt.Sprintf(
-				"output_types: '%s' %s entry '%s' is not in activation_supported_modes",
+				"outputTypes: '%s' %s entry '%s' is not in activationSupportedModes",
 				typ, listName, mode,
 			))
 		}

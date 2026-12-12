@@ -487,7 +487,7 @@ func runTransferPathCases(
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			mach := &Machine{Attributes: attributes.Attributes{Xpath: xpath.New("fleet/flake/cfg/machine")}}
+			mach := &Machine{Xpath: xpath.New("fleet/flake/cfg/machine")}
 
 			err := validate(mach, tt.sources)
 			if len(tt.wantMissing) == 0 {

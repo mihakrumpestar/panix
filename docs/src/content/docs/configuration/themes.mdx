@@ -86,7 +86,7 @@ Start with a `panix-themes.nix` file containing a `themes` attrset keyed by them
 {
   themes.ember = {
     status.ok = { fg = "#98c379"; bold = false; };
-    phase_status.running = [ "#31748f" "#9ccfd8" ];
+    phaseStatus.running = [ "#31748f" "#9ccfd8" ];
     spinner = {
       frames = [ "|" "/" "-" "\\" ];
       interval = "120ms";
@@ -107,7 +107,7 @@ Panix loads two files when present:
 1. `<user config dir>/panix/panix-themes.nix`, for example `~/.config/panix/panix-themes.nix`.
 2. `./panix-themes.nix` in the directory where you run Panix.
 
-An explicit `flags.tui.themes_file` path replaces the second file, not the first. Use `--tui.themes-file` or `PANIX_TUI_THEMES_FILE` to override that setting. A relative path resolves from the working directory, even if `-c` points to a project file elsewhere. An empty path restores local discovery. A missing explicit file is an error.
+An explicit `flags.tui.themesFile` path replaces the second file, not the first. Use `--tui.themes-file` or `PANIX_TUI_THEMES_FILE` to override that setting. A relative path resolves from the working directory, even if `-c` points to a project file elsewhere. An empty path restores local discovery. A missing explicit file is an error.
 
 If both files define the same theme, local fields override global fields. Omitted fields inherit from the global theme, then from the built-in `panix` default. For instance, a local `themes.work.status.ok.fg` overrides that color without clearing `themes.work.status.warning.fg` from the global file. The picker shows the local file as the source. A custom theme can shadow a built-in name; it still inherits from `panix`, not from the shadowed theme.
 
@@ -122,20 +122,20 @@ All fields in a named theme are optional.
 | `header.title` | Header title style |
 | `status.{ok,warning,failed,running}` | Status styles |
 | `status.icons.{ok,failed,running}` | Status glyphs |
-| `table.{border,row,selection_highlight_background,selection_highlight_border}` | Table and log list styles |
-| `phase_status.{running,failed,done,default}` | Gradient pairs for phase states |
-| `phase_status.pill` | Phase label style |
-| `chars.{header_separator,snapshot_icon,error_icon,row_span_marker,header_title_sep,phase_arrow}` | UI glyphs |
+| `table.{border,row,selectionHighlightBackground,selectionHighlightBorder}` | Table and log list styles |
+| `phaseStatus.{running,failed,done,default}` | Gradient pairs for phase states |
+| `phaseStatus.pill` | Phase label style |
+| `chars.{headerSeparator,snapshotIcon,errorIcon,rowSpanMarker,headerTitleSep,phaseArrow}` | UI glyphs |
 | `border.{table,overlay,viewport,notification}` | Border presets: `sharp`, `rounded`, `double`, `heavy`, `ascii`, `dashed`, `blank`, `markdown` |
 | `tree.enumerator` | Tree prefix style |
-| `tree.{branch,branch_last,vertical,horizontal}` | One-cell tree connectors |
+| `tree.{branch,branchLast,vertical,horizontal}` | One-cell tree connectors |
 | `spinner.frames`, `spinner.interval` | Frame list and timing |
-| `footer.{help_key,help_desc,help_separator,help_selected_key,help_selected_desc,notification_base_style}` | Footer and notification styles |
-| `notification.default_fg_color` | Notification foreground color |
-| `flake`, `installable`, `output_type`, `machine`, `phase`, `command`, `error` | Log labels, each with `color`, `icon`, and `bold` |
+| `footer.{helpKey,helpDesc,helpSeparator,helpSelectedKey,helpSelectedDesc,notificationBaseStyle}` | Footer and notification styles |
+| `notification.defaultFgColor` | Notification foreground color |
+| `flake`, `installable`, `outputType`, `machine`, `phase`, `command`, `error` | Log labels, each with `color`, `icon`, and `bold` |
 | `mode` | Terminal background hint (`"dark"` or `"light"`), not a rendering setting |
 
-- Styles accept `fg`, `bg`, `bold`, `pad_y`, and `pad_x`. Padding is `0` to `16` cells per axis. Explicit `bold = false` and `pad_x = 0` override inherited values.
+- Styles accept `fg`, `bg`, `bold`, `padY`, and `padX`. Padding is `0` to `16` cells per axis. Explicit `bold = false` and `padX = 0` override inherited values.
 - Colors are strings: hex like `"#ebbcba"` or palette indices from `"0"` to `"255"`. Gradient pairs must contain two colors.
 - Spinner frames must have the same positive display width. An empty list inherits. The interval accepts a duration string like `"120ms"` or integer nanoseconds, from 10 ms through 60 s.
 - Glyphs are literal strings without control characters. Panix measures their display width when the terminal supports it, falling back to its built-in width table otherwise.

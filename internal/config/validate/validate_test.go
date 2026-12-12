@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config/logs"
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	installablepkg "github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -23,22 +22,24 @@ func buildFleetWithTypes(t *testing.T, types ...string) *fleet.Fleet {
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
 
-	for _, typ := range types {
-		inst := &installablepkg.Installable{Logs: logs.New()}
-		group := tree.Entries[*installablepkg.Installable]{{Key: "cfg0", Value: inst}}
-		flakeObj.Installables = append(flakeObj.Installables, tree.Entry[tree.Entries[*installablepkg.Installable]]{Key: typ, Value: group})
+	if len(types) > 0 {
+		flakeObj.Installables = atomicorderedmap.NewDict[*installablepkg.Outputs]()
 	}
 
-	return &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
+	for _, typ := range types {
+		inst := &installablepkg.Installable{Logs: logs.New()}
+		group := atomicorderedmap.DictFromPairs(atomicorderedmap.Pair[string, *installablepkg.Installable]{Key: "cfg0", Value: inst})
+		flakeObj.Installables.Set(typ, group)
+	}
+
+	return &fleet.Fleet{Flakes: atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *flake.Flake]{Key: "flake0", Value: flakeObj},
+	)}
 }
 
-// buildDeclaredPresets builds a CustomOutputTypes ordered map with a single
-// declared custom type, mirroring how the output_types section decodes.
+// buildDeclaredPresets builds a collection with one declared custom type.
 func buildDeclaredPresets(typ string, preset installablepkg.Preset) installablepkg.CustomOutputTypes {
-	declared := atomicorderedmap.New[string, installablepkg.Preset]()
-	declared.Set(typ, preset)
-
-	return declared
+	return atomicorderedmap.DictFromPairs(atomicorderedmap.Pair[string, installablepkg.Preset]{Key: typ, Value: preset})
 }
 
 // TestValidateOutputTypes_AllKnownTypesPass verifies that all 7 known output
@@ -80,9 +81,9 @@ func TestValidateOutputTypes_UnknownTypeRejected(t *testing.T) {
 	// The error should also list the known types so users can fix it.
 	assert.Contains(t, msg, "nixosConfigurations",
 		"error should list known types")
-	// And point users at declaring custom types under output_types.
-	assert.Contains(t, msg, "output_types",
-		"error should mention custom types can be declared under output_types")
+	// And point users at declaring custom types under outputTypes.
+	assert.Contains(t, msg, "outputTypes",
+		"error should mention custom types can be declared under outputTypes")
 }
 
 // TestValidateOutputTypes_MixedKnownAndUnknown verifies that when known and
@@ -103,7 +104,7 @@ func TestValidateOutputTypes_EmptyFleet(t *testing.T) {
 	t.Parallel()
 
 	f := &fleet.Fleet{
-		Flakes: tree.Entries[*flake.Flake]{},
+		Flakes: atomicorderedmap.NewDict[*flake.Flake](),
 	}
 
 	err := validateOutputTypes(f, nil)
@@ -118,11 +119,16 @@ func TestValidateOutputTypes_NilInstallableSkipped(t *testing.T) {
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
 
-	flakeObj.Installables = tree.Entries[tree.Entries[*installablepkg.Installable]]{
-		{Key: "nixosConfigurations", Value: tree.Entries[*installablepkg.Installable]{{Key: "cfg0", Value: nil}}},
-	}
+	outputs := atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *installablepkg.Installable]{Key: "cfg0", Value: nil},
+	)
+	flakeObj.Installables = atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *installablepkg.Outputs]{Key: "nixosConfigurations", Value: outputs},
+	)
 
-	f := &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
+	f := &fleet.Fleet{
+		Flakes: atomicorderedmap.DictFromPairs(atomicorderedmap.Pair[string, *flake.Flake]{Key: "flake0", Value: flakeObj}),
+	}
 
 	assert.NotPanics(t, func() {
 		_ = validateOutputTypes(f, nil)
@@ -134,9 +140,13 @@ func TestValidateOutputTypes_NilGroupSkipped(t *testing.T) {
 
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
-	flakeObj.Installables = tree.Entries[tree.Entries[*installablepkg.Installable]]{{Key: "nixosConfigurations", Value: nil}}
+	flakeObj.Installables = atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *installablepkg.Outputs]{Key: "nixosConfigurations", Value: nil},
+	)
 
-	f := &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
+	f := &fleet.Fleet{
+		Flakes: atomicorderedmap.DictFromPairs(atomicorderedmap.Pair[string, *flake.Flake]{Key: "flake0", Value: flakeObj}),
+	}
 
 	assert.NotPanics(t, func() {
 		err := validateOutputTypes(f, nil)
@@ -163,7 +173,7 @@ func TestValidateOutputTypes_ErrorListsAllKnownTypes(t *testing.T) {
 }
 
 // TestValidateOutputTypes_DeclaredCustomTypePasses verifies that an output
-// type declared under output_types passes validation even though it is not a
+// type declared under outputTypes passes validation even though it is not a
 // built-in type.
 func TestValidateOutputTypes_DeclaredCustomTypePasses(t *testing.T) {
 	t.Parallel()
@@ -179,7 +189,7 @@ func TestValidateOutputTypes_DeclaredCustomTypePasses(t *testing.T) {
 }
 
 // TestValidateOutputTypes_CustomTypeMissingSystemLevel verifies that a custom
-// output type declaration without system_level is rejected.
+// output type declaration without systemLevel is rejected.
 func TestValidateOutputTypes_CustomTypeMissingSystemLevel(t *testing.T) {
 	t.Parallel()
 
@@ -188,11 +198,11 @@ func TestValidateOutputTypes_CustomTypeMissingSystemLevel(t *testing.T) {
 	f := buildFleetWithTypes(t, "colmenaConfigurations")
 
 	err := validateOutputTypes(f, declared)
-	require.Error(t, err, "custom type without system_level should be rejected")
+	require.Error(t, err, "custom type without systemLevel should be rejected")
 
 	msg := err.Error()
 	assert.Contains(t, msg, "colmenaConfigurations", "error should name the offending type")
-	assert.Contains(t, msg, "system_level", "error should say system_level is required")
+	assert.Contains(t, msg, "systemLevel", "error should say systemLevel is required")
 }
 
 // TestValidateOutputTypes_CustomTypeCollidesWithBuiltin verifies that a custom
@@ -294,8 +304,8 @@ func TestValidateOutputTypes_SupportedModesRequireDefaultMode(t *testing.T) {
 		{
 			name:      "supported modes without default mode rejected",
 			preset:    installablepkg.Preset{IsSystemLevel: new(true), ActivationModes: modes},
-			wantError: "declares activation_supported_modes but not activation_default_mode",
-			wantHint:  "set activation_default_mode to one of the supported modes",
+			wantError: "declares activationSupportedModes but not activationDefaultMode",
+			wantHint:  "set activationDefaultMode to one of the supported modes",
 		},
 		{
 			name: "supported modes with default mode accepted",
@@ -328,7 +338,7 @@ func TestValidateOutputTypes_DefaultModeMustBeSupported(t *testing.T) {
 				ActivationModes:       modes,
 				ActivationDefaultMode: "test",
 			},
-			wantError: "activation_default_mode 'test' is not in activation_supported_modes",
+			wantError: "activationDefaultMode 'test' is not in activationSupportedModes",
 		},
 		{
 			name: "default mode in supported modes accepted",
@@ -346,12 +356,12 @@ func TestValidateOutputTypes_SetProfileRequiresProfilePath(t *testing.T) {
 
 	runDeclaredPresetCases(t, []declaredPresetCase{
 		{
-			name:      "set_profile true without profile_path rejected",
+			name:      "setProfile true without profilePath rejected",
 			preset:    installablepkg.Preset{IsSystemLevel: new(true), SetProfile: new(true)},
-			wantError: "declares set_profile: true but has no profile_path",
+			wantError: "declares setProfile = true but has no profilePath",
 		},
 		{
-			name: "set_profile true with profile_path accepted",
+			name: "setProfile true with profilePath accepted",
 			preset: installablepkg.Preset{
 				IsSystemLevel: new(true),
 				SetProfile:    new(true),
@@ -359,11 +369,11 @@ func TestValidateOutputTypes_SetProfileRequiresProfilePath(t *testing.T) {
 			},
 		},
 		{
-			name:   "set_profile false without profile_path accepted",
+			name:   "setProfile false without profilePath accepted",
 			preset: installablepkg.Preset{IsSystemLevel: new(true), SetProfile: new(false)},
 		},
 		{
-			name:   "set_profile unset without profile_path accepted",
+			name:   "setProfile unset without profilePath accepted",
 			preset: installablepkg.Preset{IsSystemLevel: new(true)},
 		},
 	})
@@ -376,12 +386,12 @@ func TestValidateOutputTypes_BootstrapModeRules(t *testing.T) {
 
 	const (
 		toplevelPath = installablepkg.NixOSSystemBuildPath
-		wantToplevel = "requires build_path '" + toplevelPath + "'"
+		wantToplevel = "requires buildPath '" + toplevelPath + "'"
 	)
 
 	runDeclaredPresetCases(t, []declaredPresetCase{
 		{
-			name: "nixos with system_level and toplevel build_path accepted",
+			name: "nixos with systemLevel and toplevel buildPath accepted",
 			preset: installablepkg.Preset{
 				IsSystemLevel: new(true),
 				Bootstrap:     installablepkg.BootstrapNixOS,
@@ -389,11 +399,11 @@ func TestValidateOutputTypes_BootstrapModeRules(t *testing.T) {
 			},
 		},
 		{
-			name:   "nix-install with empty build_path accepted",
+			name:   "nix-install with empty buildPath accepted",
 			preset: installablepkg.Preset{IsSystemLevel: new(false), Bootstrap: installablepkg.BootstrapNixInstall},
 		},
 		{
-			name: "nix-install with arbitrary build_path accepted",
+			name: "nix-install with arbitrary buildPath accepted",
 			preset: installablepkg.Preset{
 				IsSystemLevel: new(true),
 				Bootstrap:     installablepkg.BootstrapNixInstall,
@@ -401,17 +411,17 @@ func TestValidateOutputTypes_BootstrapModeRules(t *testing.T) {
 			},
 		},
 		{
-			name:      "invalid bootstrap_mode value rejected",
+			name:      "invalid bootstrapMode value rejected",
 			preset:    installablepkg.Preset{IsSystemLevel: new(true), Bootstrap: "bogus"},
-			wantError: "bootstrap_mode 'bogus' is not a valid bootstrap mode",
+			wantError: "bootstrapMode 'bogus' is not a valid bootstrap mode",
 		},
 		{
-			name:      "nixos without system_level rejected",
+			name:      "nixos without systemLevel rejected",
 			preset:    installablepkg.Preset{Bootstrap: installablepkg.BootstrapNixOS, BuildPath: toplevelPath},
-			wantError: "bootstrap_mode 'nixos' requires system_level: true",
+			wantError: "bootstrapMode 'nixos' requires systemLevel = true",
 		},
 		{
-			name: "nixos with wrong build_path rejected",
+			name: "nixos with wrong buildPath rejected",
 			preset: installablepkg.Preset{
 				IsSystemLevel: new(true),
 				Bootstrap:     installablepkg.BootstrapNixOS,
@@ -420,7 +430,7 @@ func TestValidateOutputTypes_BootstrapModeRules(t *testing.T) {
 			wantError: wantToplevel,
 		},
 		{
-			name:      "nixos with missing build_path rejected",
+			name:      "nixos with missing buildPath rejected",
 			preset:    installablepkg.Preset{IsSystemLevel: new(true), Bootstrap: installablepkg.BootstrapNixOS},
 			wantError: wantToplevel,
 		},
@@ -456,12 +466,12 @@ func TestDeploymentBuildOnInSelectedFleet(t *testing.T) {
 		{name: "local builder", buildOn: builder, builderHostname: localHost, wantError: "requires a non-local SSH connection"},
 		{
 			name: "remote build rejects local peer", buildOn: builder, builderHostname: remoteHost, peerHostname: localHost,
-			wantError: `cannot deploy to local peer "app"; omit build_on or split`,
+			wantError: `cannot deploy to local peer "app"; omit buildOn or split`,
 		},
 		{
 			name: "remote build rejects local bootstrap SSH", buildOn: builder, builderHostname: remoteHost,
 			peerHostname: peerHost, peerBootstrapHostname: localHost,
-			wantError: `cannot deploy to local peer "app" via bootstrap.ssh; omit build_on or split`,
+			wantError: `cannot deploy to local peer "app" via bootstrap.ssh; omit buildOn or split`,
 		},
 	}
 
@@ -501,7 +511,7 @@ func runBuildOnValidationCase(t *testing.T, tt buildOnValidationCase, builder, l
 	}
 
 	require.ErrorContains(t, err, tt.wantError)
-	assert.ErrorContains(t, err, `flake0/nixosConfigurations/cfg0: build_on "`+tt.buildOn+`"`)
+	assert.ErrorContains(t, err, `flake0/nixosConfigurations/cfg0: buildOn "`+tt.buildOn+`"`)
 }
 
 func newMachineValidationFleet(t *testing.T) (*fleet.Fleet, *installablepkg.Installable) {
@@ -522,7 +532,12 @@ func addValidationMachine(out *installablepkg.Installable, name, hostname string
 	mach := &machine.Machine{}
 	mach.SSH.Hostname = hostname
 	mach.Init(name, &out.Attributes)
-	out.Machines = append(out.Machines, tree.Entry[*machine.Machine]{Key: name, Value: mach})
+
+	if out.Machines == nil {
+		out.Machines = atomicorderedmap.NewDict[*machine.Machine]()
+	}
+
+	out.Machines.Set(name, mach)
 
 	return mach
 }

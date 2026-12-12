@@ -177,7 +177,7 @@ func detectBootstrapStatus(exc *executioner.Executioner, machineI *machine.Machi
 
 // checkNixForInstall probes nix availability for the nix-install bootstrap
 // mode. A missing nix is expected: the bootstrap phase installs it, unless
-// bootstrap.disable_nix_install opts out, which makes it a hard error.
+// bootstrap.disableNixInstall opts out, which makes it a hard error.
 func checkNixForInstall(exc *executioner.Executioner, machineI *machine.Machine) error {
 	err := phaseops.ProbeNixAvailable(exc, machineI)
 	if !errors.Is(err, phaseops.ErrNixMissing) {
@@ -185,8 +185,8 @@ func checkNixForInstall(exc *executioner.Executioner, machineI *machine.Machine)
 	}
 
 	if machineI.Bootstrap.DisableNixInstall {
-		return errors.Wrap(err, "nix is missing on the target and \"bootstrap.disable_nix_install\" prevents installing it; "+
-			"unset \"bootstrap.disable_nix_install\" to let panix install nix automatically, or install nix manually")
+		return errors.Wrap(err, "nix is missing on the target and \"bootstrap.disableNixInstall\" prevents installing it; "+
+			"unset \"bootstrap.disableNixInstall\" to let panix install nix automatically, or install nix manually")
 	}
 
 	return nil
@@ -369,7 +369,7 @@ func generationsArgv(
 	targetUser string,
 	nixCfg *nix.NixConfig,
 ) ([]string, error) {
-	const field = "nix_env_list_generations_default_flags"
+	const field = "nixEnvListGenerationsDefaultFlags"
 
 	flags, err := phaseops.ExpandFlags(field, nixCfg.NixEnvListGenerationsDefaultFlags, runtimevars.Vars{runtimevars.Profile: profilePath})
 	if err != nil {
@@ -385,7 +385,7 @@ func generationsArgv(
 		}
 
 		if !slices.Contains(flags, "--list-generations") {
-			return nil, errors.New("nix_env_list_generations_default_flags dropped --list-generations: " +
+			return nil, errors.New("nixEnvListGenerationsDefaultFlags dropped --list-generations: " +
 				"the built-in nix-env then exits without a generation list, which disables auto-rollback")
 		}
 	}
@@ -588,11 +588,11 @@ func validateSSHMachineState(exc *executioner.Executioner, machineI *machine.Mac
 		"SSH config invalid for detected machine state",
 		func(_ *command.CommandLog) error {
 			if machineI.Bootstrap.SSH.IsInitialized() && isBootstrapped && !machineI.Bootstrap.ForceBootstrap {
-				return errors.New("bootstrap SSH is configured but machine is already bootstrapped, set \"force_bootstrap\" to re-bootstrap, or remove bootstrap SSH configuration") //nolint:lll
+				return errors.New("bootstrap SSH is configured but machine is already bootstrapped, set \"bootstrap.forceBootstrap\" to re-bootstrap, or remove bootstrap SSH configuration") //nolint:lll
 			}
 
 			if !isBootstrapped && !machineI.Bootstrap.SSH.IsInitialized() && !machineI.Bootstrap.ForceBootstrap {
-				return errors.New("bootstrapping requires bootstrap SSH to be configured (or set \"force_bootstrap\" to re-bootstrap with regular SSH)")
+				return errors.New("bootstrapping requires bootstrap SSH to be configured (or set \"bootstrap.forceBootstrap\" to re-bootstrap with regular SSH)")
 			}
 
 			return nil

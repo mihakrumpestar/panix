@@ -102,11 +102,11 @@ func fullScenario() bool {
 	return testScopeFlag == testScopeBoth && phaseFlag == phaseAll && deployTypeFlag == deployAll
 }
 
-// e2eHardwareConfigPath supplies the ISO VM's hardware_config.path in
+// e2eHardwareConfigPath supplies the ISO VM's hardwareConfig.path in
 // panix.nix. Set by initDirs inside this checkout's cache, not on the target.
 var e2eHardwareConfigPath string
 
-// e2eKexecHardwareConfigPath supplies the kexec VM's hardware_config.path
+// e2eKexecHardwareConfigPath supplies the kexec VM's hardwareConfig.path
 // in panix.nix and lives inside the testflakes source tree: the flake imports
 // it, and flakes cannot import absolute paths outside their source. Set by initDirs.
 var e2eKexecHardwareConfigPath string
@@ -390,7 +390,7 @@ func runDeployNixOS(config panixConfig, keyPath string) error {
 }
 
 // runDeployAutoRollback deploys the always-failing test-vm-failing config
-// (auto_rollback = true) after the regular NixOS deploy has left a known-good
+// (autoRollback = true) after the regular NixOS deploy has left a known-good
 // generation, expecting activation to fail and the previous closure restored.
 func runDeployAutoRollback(config panixConfig, keyPath string) error {
 	printPhasef("Phase: Deploy NixOS with auto-rollback")
@@ -534,7 +534,7 @@ func phase0Setup() (*testResources, error) {
 
 // generateSecretFixtures creates the age identity plus the plaintext,
 // age-encrypted and sops-encrypted fixtures in the gitignored .cache dir: no
-// key material or ciphertext is ever committed. The plaintext local_path
+// key material or ciphertext is ever committed. The plaintext localPath
 // fixture (testflakes/secret-fixture.txt) is committed separately. age,
 // age-keygen and sops come from the devbox environment on PATH.
 func generateSecretFixtures() error {

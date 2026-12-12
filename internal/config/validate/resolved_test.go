@@ -20,16 +20,12 @@ func newValidationFlags() *flags.Flags {
 	const timeout = flags.Duration(time.Second)
 
 	return &flags.Flags{
-		ConfigFlags: flags.ConfigFlags{Config: "panix.nix"},
-		WorkflowOptions: flags.WorkflowOptions{
-			Output: flags.OutputModeConsole,
-			Runtime: flags.Runtime{
-				DisconnectTimeout:      timeout,
-				ReconnectTimeout:       timeout,
-				SSHReachabilityTimeout: timeout,
-				FlakeValidationTimeout: timeout,
-			},
-		},
+		Config:                 "panix.nix",
+		Output:                 flags.OutputModeConsole,
+		DisconnectTimeout:      timeout,
+		ReconnectTimeout:       timeout,
+		SSHReachabilityTimeout: timeout,
+		FlakeValidationTimeout: timeout,
 	}
 }
 
@@ -44,10 +40,10 @@ func TestDeploymentBootstrapConsent(t *testing.T) {
 		wantErrors []string
 	}{
 		{name: "default"},
-		{name: "force without consent", force: true, wantErrors: []string{"allow_destructive_actions"}},
-		{name: "kexec with consent but without force", kexec: true, consent: true, wantErrors: []string{"force_bootstrap"}},
-		{name: "kexec with force but without consent", force: true, kexec: true, wantErrors: []string{"allow_destructive_actions"}},
-		{name: "kexec without either prerequisite", kexec: true, wantErrors: []string{"force_bootstrap", "allow_destructive_actions"}},
+		{name: "force without consent", force: true, wantErrors: []string{"allowDestructiveActions"}},
+		{name: "kexec with consent but without force", kexec: true, consent: true, wantErrors: []string{"forceBootstrap"}},
+		{name: "kexec with force but without consent", force: true, kexec: true, wantErrors: []string{"allowDestructiveActions"}},
+		{name: "kexec without either prerequisite", kexec: true, wantErrors: []string{"forceBootstrap", "allowDestructiveActions"}},
 		{name: "force with consent", force: true, consent: true},
 		{name: "kexec with both prerequisites", force: true, kexec: true, consent: true},
 	}
@@ -104,17 +100,17 @@ func TestDeploymentTransferSources(t *testing.T) {
 		{
 			name:      "missing source",
 			source:    attributes.TransferSource{RemotePath: dest},
-			wantError: ": one of command or local_path is required",
+			wantError: ": one of command or localPath is required",
 		},
 		{
 			name:      "missing destination",
 			source:    attributes.TransferSource{Command: command},
-			wantError: ".remote_path: is required",
+			wantError: ".remotePath: is required",
 		},
 		{
 			name:      "relative destination",
 			source:    attributes.TransferSource{Command: command, RemotePath: "run/test-key"},
-			wantError: ".remote_path: must be an absolute path",
+			wantError: ".remotePath: must be an absolute path",
 		},
 		{
 			name:      "uid zero requires gid",
@@ -133,7 +129,7 @@ func TestDeploymentTransferSources(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			for _, field := range []string{"secrets", "bootstrap.disk_encryption_keys"} {
+			for _, field := range []string{"secrets", "bootstrap.diskEncryptionKeys"} {
 				t.Run(field, func(t *testing.T) {
 					t.Parallel()
 
@@ -234,8 +230,8 @@ func TestDeploymentSSHValues(t *testing.T) {
 			regular:   ssh.SSHClient{Hostname: "app.example", IdentityFile: dir, KnownHostsFile: "bad\x00hosts"},
 			bootstrap: ssh.SSHClient{IdentityFile: dir, KnownHostsFile: "bad\x00hosts"},
 			wantErrors: []string{
-				"ssh.identity_file: invalid file path", "ssh.known_hosts_file: invalid file path",
-				"bootstrap.ssh.identity_file: invalid file path", "bootstrap.ssh.known_hosts_file: invalid file path",
+				"ssh.identityFile: invalid file path", "ssh.knownHostsFile: invalid file path",
+				"bootstrap.ssh.identityFile: invalid file path", "bootstrap.ssh.knownHostsFile: invalid file path",
 			},
 		},
 	}
@@ -371,17 +367,17 @@ func TestDeploymentEffectiveFlags(t *testing.T) {
 	for _, message := range []string{
 		"config: invalid file path",
 		"output: must be one of [tui console json]",
-		"logging.log_file: invalid file path",
+		"logging.logFile: invalid file path",
 		"profile.cpu: invalid file path",
 		"profile.mem: invalid file path",
 		"profile.block: invalid file path",
 		"profile.mutex: invalid file path",
 		"profile.goroutine: invalid file path",
-		"logging.progress_interval: must be nonnegative",
-		"runtime.disconnect_timeout: must not be zero",
-		"runtime.reconnect_timeout: must not be zero",
-		"runtime.ssh_reachability_timeout: must not be zero",
-		"runtime.flake_validation_timeout: must not be zero",
+		"logging.progressInterval: must be nonnegative",
+		"runtime.disconnectTimeout: must not be zero",
+		"runtime.reconnectTimeout: must not be zero",
+		"runtime.sshReachabilityTimeout: must not be zero",
+		"runtime.flakeValidationTimeout: must not be zero",
 	} {
 		require.ErrorContains(t, err, "flags."+message)
 	}
@@ -421,11 +417,11 @@ func TestDeploymentValidationOrder(t *testing.T) {
 
 	err := Deployment(fleetConfig, collision, effective)
 	require.ErrorContains(t, err, "invalid output type configuration")
-	assert.NotContains(t, err.Error(), "allow_destructive_actions")
+	assert.NotContains(t, err.Error(), "allowDestructiveActions")
 
 	err = Deployment(fleetConfig, nil, effective)
-	require.ErrorContains(t, err, "allow_destructive_actions")
-	assert.NotContains(t, err.Error(), "build_on")
+	require.ErrorContains(t, err, "allowDestructiveActions")
+	assert.NotContains(t, err.Error(), "buildOn")
 
 	mach.Bootstrap.AllowDestructiveActions = true
 	err = Deployment(fleetConfig, nil, effective)

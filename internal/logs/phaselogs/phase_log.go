@@ -7,8 +7,8 @@ import (
 )
 
 type PhaseLog struct {
-	CommandLogs  *commandList                           `json:"command_logs"`
-	TimeAndState *atomictimeandstate.AtomicTimeAndState `json:"time_and_state"`
+	CommandLogs  *commandList                           `json:"commandLogs"`
+	TimeAndState *atomictimeandstate.AtomicTimeAndState `json:"timeAndState"`
 }
 
 func NewPhaseLog() *PhaseLog {

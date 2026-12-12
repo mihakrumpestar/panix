@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
@@ -13,6 +12,7 @@ import (
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
 	"github.com/mihakrumpestar/panix/internal/testutil"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/ssh"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
@@ -93,10 +93,10 @@ func TestDisko_CopiesFromItsBuildStoreToLiveRoot(t *testing.T) {
 
 	out := leaf.Installable
 	out.BuildOn = "builder"
-	out.Machines = tree.Entries[*machine.Machine]{
-		{Key: "builder", Value: builder},
-		{Key: "target", Value: leaf.Machine},
-	}
+	out.Machines = atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *machine.Machine]{Key: "builder", Value: builder},
+		atomicorderedmap.Pair[string, *machine.Machine]{Key: "target", Value: leaf.Machine},
+	)
 
 	systemBuild := installable.MetaBuild{Closure: "system-closure", StoreURL: "ssh-ng://root@10.0.0.4:22"}
 	out.MetaBuild = new(systemBuild)

@@ -1,7 +1,7 @@
 package atomicpointer
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"sync"
 	"testing"
 
@@ -139,28 +139,22 @@ func TestMarshalJSON(t *testing.T) {
 	nilStored.Pointer.Store(nil)
 
 	tests := []struct {
-		name        string
-		marshal     func() ([]byte, error)
-		want        string
-		compareJSON bool
+		name  string
+		value any
+		want  string
 	}{
-		{"non-nil value", object.MarshalJSON, `{"Name":"hello","Value":42}`, true},
-		{"zero value", New[int]().MarshalJSON, "0", false},
-		{"nil pointer returns null", nilStored.MarshalJSON, "null", false},
+		{"non-nil value", object, `{"Name":"hello","Value":42}`},
+		{"zero value", New[int](), "0"},
+		{"nil pointer returns null", nilStored, "null"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			data, err := tt.marshal()
+			data, err := json.Marshal(tt.value)
 			require.NoError(t, err)
-
-			if tt.compareJSON {
-				assert.JSONEq(t, tt.want, string(data))
-			} else {
-				assert.Equal(t, tt.want, string(data))
-			}
+			assert.JSONEq(t, tt.want, string(data))
 		})
 	}
 }
@@ -185,7 +179,7 @@ func TestUnmarshalJSON(t *testing.T) {
 
 			ptr := New[testStruct]()
 
-			err := ptr.UnmarshalJSON([]byte(tt.input))
+			err := json.Unmarshal([]byte(tt.input), ptr)
 			if tt.wantErr {
 				assert.Error(t, err)
 

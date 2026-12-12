@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,14 +15,14 @@ import (
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
-	configtree "github.com/mihakrumpestar/panix/internal/config/tree"
-	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
 	"github.com/mihakrumpestar/panix/internal/logs/command"
 	"github.com/mihakrumpestar/panix/internal/logs/phaselogs"
 	"github.com/mihakrumpestar/panix/internal/phase"
+	"github.com/mihakrumpestar/panix/internal/snapshot"
 	"github.com/mihakrumpestar/panix/internal/tui/phaseflow"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomictimeandstate"
 	"github.com/mihakrumpestar/panix/pkg/buffer"
 	"github.com/mihakrumpestar/panix/pkg/tui/spinners"
@@ -276,7 +277,8 @@ func TestAddMachinesWithPhases_Filtering(t *testing.T) {
 	conf := makeTestConfig(1, 1, 1)
 	buildLogs := newBuildLogsForTest()
 	inst := getFirstOutput(conf)
-	phaseLogs := inst.Machines[0].Value.Logs.PhaseLogs
+	mach, _ := inst.Machines.Get("m0")
+	phaseLogs := mach.Logs.PhaseLogs
 	phaseLogs.Set(phase.Inspect, newFinishedPhaseLog(nil))
 	phaseLogs.Set(phase.Transfer, newFinishedPhaseLog(nil))
 	phaseLogs.Set(phase.Activate, newFinishedPhaseLog(nil))
@@ -569,8 +571,8 @@ func TestBuildLogTraversalPhaseOrderAndStop(t *testing.T) {
 
 	conf := makeTestConfig(1, 1, 2)
 	inst := getFirstOutput(conf)
-	beforeBuild := inst.Machines[0].Value
-	afterBuild := inst.Machines[1].Value
+	beforeBuild, _ := inst.Machines.Get("m0")
+	afterBuild, _ := inst.Machines.Get("m1")
 
 	beforeBuild.Logs.PhaseLogs.Clear()
 	afterBuild.Logs.PhaseLogs.Clear()
@@ -620,14 +622,71 @@ func renderTestConfig(conf *config.Config) string {
 	return renderBuildLogsString(buildLogs, cachedTree)
 }
 
+func TestRenderSparseSnapshot(t *testing.T) {
+	t.Parallel()
+
+	conf, err := snapshot.Read(filepath.Join("testdata", "sparse-replay.json"), nil)
+	require.NoError(t, err)
+
+	text := string(style.StripANSI([]byte(renderTestConfig(conf))))
+	assert.Contains(t, text, "demo")
+	assert.Contains(t, text, "nixosConfigurations")
+	assert.Contains(t, text, "system")
+	assert.Contains(t, text, "host")
+	assert.NotContains(t, text, "BOOTSTRAP", "a null phase has no log to display")
+	assert.Contains(t, text, "INSPECT")
+	assert.Contains(t, text, "probe", "the last non-null command is visible in collapsed phases")
+	assert.Contains(t, text, "connected")
+	assert.Contains(t, text, "BUILD", "a phase with no commands or timing still renders")
+	assert.Contains(t, text, "ACTIVATE", "recorded phases need not appear in the plan")
+	assert.Contains(t, text, "(5.00s)", "recorded timing survives replay")
+	assert.Contains(t, text, "switch profile")
+	assert.Contains(t, text, "activation started")
+	assert.Contains(t, text, "cleanup", "a command with no output still has a label")
+}
+
+func TestSelectSparseSnapshotMachine(t *testing.T) {
+	t.Parallel()
+
+	const fixture = `{"fleet":{"flakes":{"Lab.A":{"installables":{"customOutputs":{"app@dev":{
+		"machines":{"node-B":{},"node-A":{}}
+	}}}}}}}`
+
+	path := filepath.Join(t.TempDir(), "machines.json")
+	require.NoError(t, os.WriteFile(path, []byte(fixture), 0o600))
+	conf, err := snapshot.Read(path, nil)
+	require.NoError(t, err)
+
+	rows := conf.Fleet.CacheMachineInfos
+	require.Len(t, rows, 2)
+	assert.NotEqual(t, rows[0].Xpath, rows[1].Xpath)
+	assert.Equal(t, "Lab.A", rows[0].FlakeName.String())
+	assert.Equal(t, "customOutputs", rows[0].OutputType.String())
+	assert.Equal(t, "app@dev", rows[0].OutputName.String())
+
+	buildLogs, cachedTree := setupRender(conf)
+	buildLogs.statsTable.Render(200)
+
+	for idx, name := range []string{"node-A", "node-B"} {
+		assert.Equal(t, name, rows[idx].MachineName.String())
+		require.True(t, buildLogs.statsTable.HandleNavigation("right", false))
+		assert.Equal(t, "Lab.A/customOutputs/app@dev/"+name, buildLogs.statsTable.SelectedXpath().String())
+
+		text := renderBuildLogsString(buildLogs, cachedTree)
+		assert.Contains(t, text, name)
+		assert.Equal(t, 1, strings.Count(text, "node-"), "only the selected machine should render")
+	}
+}
+
 func TestView(t *testing.T) {
 	t.Parallel()
 
 	nilFlake := makeTestConfigWithSingleMachine()
-	nilFlake.Fleet.Flakes = append(nilFlake.Fleet.Flakes, configtree.Entry[*flake.Flake]{Key: "nil-flake"})
+	nilFlake.Fleet.Flakes.Set("nil-flake", nil)
+
 	nilMachine := makeTestConfigWithSingleMachine()
 	out := getFirstOutput(nilMachine)
-	out.Machines = append(out.Machines, configtree.Entry[*machine.Machine]{Key: "nil-mach"})
+	out.Machines.Set("nil-mach", nil)
 
 	for _, tt := range []struct {
 		name      string
@@ -660,13 +719,10 @@ func TestView_NilAndEmptyInstallableGroups(t *testing.T) {
 	t.Parallel()
 
 	conf := makeTestConfigWithSingleMachine()
-	flk := conf.Fleet.Flakes[0].Value
-	flk.Installables = append(flk.Installables,
-		configtree.Entry[configtree.Entries[*installable.Installable]]{Key: "nil-group"},
-		configtree.Entry[configtree.Entries[*installable.Installable]]{
-			Key: "empty-group", Value: configtree.Entries[*installable.Installable]{},
-		},
-	)
+	flk, _ := conf.Fleet.Flakes.Get("flake0")
+	flk.Installables.Set("nil-group", nil)
+	flk.Installables.Set("empty-group", atomicorderedmap.NewDict[*installable.Installable]())
+
 	result := string(style.StripANSI([]byte(renderTestConfig(conf))))
 
 	assert.NotContains(t, result, "nil-group")
@@ -805,19 +861,25 @@ func writeTestCommandOutput(cmd *command.CommandLog, lines ...string) {
 
 func makeTestConfigWithSingleMachine() *config.Config {
 	conf := makeTestConfig(1, 1, 1)
+	flk, _ := conf.Fleet.Flakes.Get("flake0")
 	out := getFirstOutput(conf)
+	mach, _ := out.Machines.Get("m0")
 
 	// Keep the single-machine topology's missing fleet logs and phase paths.
 	conf.Fleet.Logs = nil
-	conf.Fleet.Flakes[0].Value.PhaseXpaths = nil
+	flk.PhaseXpaths = nil
 	out.PhaseXpaths = nil
-	out.Machines[0].Value.PhaseXpaths = nil
+	mach.PhaseXpaths = nil
 
 	return conf
 }
 
 func getFirstOutput(conf *config.Config) *installable.Installable {
-	return conf.Fleet.Flakes[0].Value.Installables[0].Value[0].Value
+	flk, _ := conf.Fleet.Flakes.Get("flake0")
+	group, _ := flk.Installables.Get("nixosConfigurations")
+	out, _ := group.Get("cfg0")
+
+	return out
 }
 
 func TestAddCommandChildren_RetryDoesNotReuseStaleOutput(t *testing.T) {

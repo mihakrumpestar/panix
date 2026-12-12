@@ -30,6 +30,10 @@ linters:
       # then delete it, silently breaking the pinned linter used by CI.
       allow-unused: true
 
+    recvcheck:
+      exclusions:
+        - "*.UnmarshalJSONFrom" # Decoding needs a pointer even on value types.
+
     govet:
       enable:
         - shadow
@@ -44,6 +48,13 @@ linters:
 
     depguard:
       rules:
+        json:
+          files:
+            - $all
+          deny:
+            - pkg: "encoding/json$"
+              desc: use encoding/json/v2 or encoding/json/jsontext
+
         main:
           list-mode: lax
           files:

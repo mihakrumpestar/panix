@@ -331,7 +331,7 @@ func nixosInstallArgv(
 		command = nixconfig.StockNixosInstallCommand()
 	}
 
-	flags, err := phaseops.ExpandFlags("nixos_install_default_flags", nixCfg.NixosInstallDefaultFlags,
+	flags, err := phaseops.ExpandFlags("nixosInstallDefaultFlags", nixCfg.NixosInstallDefaultFlags,
 		runtimevars.Vars{runtimevars.Closure: systemClosure})
 	if err != nil {
 		return nil, "", err //nolint:wrapcheck // error already names the field
@@ -345,7 +345,7 @@ func nixosInstallArgv(
 	if phaseops.CommandInvokes(command, "nixos-install") &&
 		!slices.Contains(slices.Concat(flags, nixCfg.NixosInstallFlags), systemClosure) {
 		return nil, "", errors.New(
-			"nixos_install_default_flags dropped the built closure: the built-in nixos-install needs $PANIX_CLOSURE",
+			"nixosInstallDefaultFlags dropped the built closure: the built-in nixos-install needs $PANIX_CLOSURE",
 		)
 	}
 

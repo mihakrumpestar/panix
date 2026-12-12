@@ -240,6 +240,7 @@ func bakeDebianWithSeed(bakedPath, seedAttr, hostname string) (string, error) {
 		return "", err
 	}
 
+	// #nosec G306 -- the file contains only the public "ok" marker.
 	err = os.WriteFile(markerPath, []byte("ok"), pubFilePerm)
 	if err != nil {
 		return "", errors.Wrap(err, "write bake marker")
@@ -275,7 +276,7 @@ func waitForBakeVM(cmd *exec.Cmd, timeout time.Duration) error {
 	case <-time.After(timeout):
 		_ = cmd.Process.Kill()
 
-		<-done
+		_ = <-done //nolint:staticcheck // S1005: errcheck requires an explicit discard of the expected error after Kill.
 
 		return errBakeTimeout
 	}

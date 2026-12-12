@@ -15,8 +15,8 @@ import (
 // When a bare value is set, it overrides all types.
 // When key=value pairs are set, only specified types are overridden.
 type ActivationMode struct {
-	AllTypes string
-	PerType  map[string]string
+	AllTypes string            `json:"allTypes"`
+	PerType  map[string]string `json:"perType"`
 }
 
 // Decode implements kong.MapperValue for CLI flag parsing.

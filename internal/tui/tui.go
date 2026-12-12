@@ -10,6 +10,7 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config"
 	"github.com/mihakrumpestar/panix/internal/config/theme"
+	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/mihakrumpestar/panix/internal/tui/buildlogs"
 	"github.com/mihakrumpestar/panix/internal/tui/footer"
 	"github.com/mihakrumpestar/panix/internal/tui/header"
@@ -126,6 +127,14 @@ func New(ctx context.Context, conf *config.Config, isSnapshot bool) error {
 // The theme is runtime state of the TUI; the config stores only the registry and
 // the name.
 func newModel(ctx context.Context, conf *config.Config, scheme *theme.Theme, isSnapshot bool) *model {
+	// Widgets need a fleet even for a metadata-only recording. Keep the
+	// empty fleet local to the view rather than adding it to the snapshot.
+	if isSnapshot && conf.Fleet == nil {
+		view := *conf
+		view.Fleet = &fleet.Fleet{}
+		conf = &view
+	}
+
 	dimensions := &viewports.Dimensions{}
 	tableS := scheme.Table
 

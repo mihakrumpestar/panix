@@ -1,7 +1,7 @@
 package theme
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
 	"maps"
 	"os"
 	"path/filepath"
@@ -136,12 +136,12 @@ func evaluateThemesFile(path string) (map[string]Theme, error) {
 }
 
 func decodeNixThemes(path string, data []byte) (map[string]Theme, error) {
-	if !json.Valid(data) {
+	if !jsontext.Value(data).IsValid() {
 		return nil, errors.Errorf("Nix evaluator returned invalid JSON for themes file %q", path)
 	}
 
 	var file struct {
-		Themes map[string]json.RawMessage `json:"themes"`
+		Themes map[string]jsontext.Value `json:"themes"`
 	}
 
 	err := jsonx.Decode(data, &file)

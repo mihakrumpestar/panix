@@ -65,7 +65,7 @@ func TestReadGenerations_Overrides(t *testing.T) {
 
 			err := readTestGenerations(exc, mach, testSystemProfile, nixCfg)
 			if tt.wantCommand == "" {
-				require.ErrorContains(t, err, "nix_env_list_generations_default_flags")
+				require.ErrorContains(t, err, "nixEnvListGenerationsDefaultFlags")
 				require.ErrorContains(t, err, "PANIX_STORE_URL")
 				assert.Empty(t, testutil.CommandLines(t, phaseLog))
 
@@ -103,7 +103,7 @@ func TestGenerationsArgv_RequiresBuiltinOperands(t *testing.T) {
 		{
 			name:    "built-in without the profile",
 			flags:   []string{"--list-generations"},
-			wantErr: "nix_env_list_generations_default_flags dropped $PANIX_PROFILE_PATH",
+			wantErr: "nixEnvListGenerationsDefaultFlags dropped $PANIX_PROFILE_PATH",
 		},
 		{
 			name:    "built-in without the operation",

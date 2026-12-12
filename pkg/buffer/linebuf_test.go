@@ -1,9 +1,11 @@
 package buffer
 
 import (
-	"encoding/json"
+	"bytes"
+	"encoding/json/v2"
 	"testing"
 
+	"github.com/mihakrumpestar/panix/pkg/jsonx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -34,7 +36,7 @@ func TestLineBufJSON(t *testing.T) {
 			buf := NewLineBuf()
 			buf.Set([]byte(tt.line))
 
-			data, err := buf.MarshalJSON()
+			data, err := json.Marshal(buf)
 			require.NoError(t, err)
 
 			if tt.wire != "" {
@@ -42,7 +44,7 @@ func TestLineBufJSON(t *testing.T) {
 			}
 
 			restored := NewLineBuf()
-			require.NoError(t, restored.UnmarshalJSON(data))
+			require.NoError(t, json.Unmarshal(data, restored))
 			assert.Equal(t, tt.line, string(buf.Bytes()), "marshal must preserve the input")
 			assert.Equal(t, tt.line, string(restored.Bytes()))
 		})
@@ -53,12 +55,12 @@ func TestLineBufJSONEmpty(t *testing.T) {
 	t.Parallel()
 
 	buf := NewLineBuf()
-	data, err := buf.MarshalJSON()
+	data, err := json.Marshal(buf)
 	require.NoError(t, err)
 	require.Equal(t, `""`, string(data))
 
 	buf.Set([]byte("stale"))
-	require.NoError(t, buf.UnmarshalJSON(data))
+	require.NoError(t, json.Unmarshal(data, buf))
 	assert.Zero(t, buf.Len())
 }
 
@@ -67,16 +69,17 @@ func TestBufferRejectsInvalidJSON(t *testing.T) {
 
 	for _, tt := range []struct {
 		name, input string
-		decode      func([]byte) error
+		target      any
 	}{
-		{"LineBuf/Malformed", `not json`, NewLineBuf().UnmarshalJSON},
-		{"LineBuf/Object", `{}`, NewLineBuf().UnmarshalJSON},
-		{"LinesBufVer/Malformed", `not json`, NewLinesBufVer().UnmarshalJSON},
+		{"LineBuf/Malformed", `not json`, NewLineBuf()},
+		{"LineBuf/Object", `{}`, NewLineBuf()},
+		{"LinesBufVer/Malformed", `not json`, NewLinesBufVer()},
+		{"LinesBufVer/InvalidUTF8", "[\"\xff\"]", NewLinesBufVer()},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Error(t, tt.decode([]byte(tt.input)))
+			assert.Error(t, json.Unmarshal([]byte(tt.input), tt.target))
 		})
 	}
 }
@@ -85,7 +88,7 @@ func TestLineBufEmbeddedJSON(t *testing.T) {
 	t.Parallel()
 
 	type payload struct {
-		Command *LineBuf `json:"command,omitempty"`
+		Command *LineBuf `json:"command,omitzero"`
 	}
 
 	buf := NewLineBuf()
@@ -98,4 +101,24 @@ func TestLineBufEmbeddedJSON(t *testing.T) {
 	data, err = json.Marshal(payload{})
 	require.NoError(t, err)
 	assert.Equal(t, `{}`, string(data))
+}
+
+func TestCommandBuffersReplaceInvalidUTF8OnWrite(t *testing.T) {
+	t.Parallel()
+
+	line := NewLineBuf()
+	line.WriteString("a\xffb")
+
+	lines := NewLinesBufVer()
+	lines.Write(line.Bytes())
+
+	for _, buf := range []any{line, lines} {
+		var data bytes.Buffer
+
+		require.NoError(t, jsonx.Encode(buf, &data))
+		assert.Contains(t, data.String(), "a\ufffdb")
+	}
+
+	assert.Equal(t, "a\xffb", line.String())
+	assert.Equal(t, "a\xffb", lines.String())
 }

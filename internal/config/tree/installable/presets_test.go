@@ -4,8 +4,25 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/stretchr/testify/assert"
 )
+
+func TestResolvePresetUsesExactCustomKey(t *testing.T) {
+	t.Parallel()
+
+	const builtin FlakeOutputType = "nixosConfigurations"
+
+	custom := Preset{BuildPath: "custom.path"}
+	declared := atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, Preset]{Key: "__proto__/Custom", Value: custom},
+		atomicorderedmap.Pair[string, Preset]{Key: builtin.String(), Value: custom},
+	)
+
+	assert.Equal(t, custom, FlakeOutputType("__proto__/Custom").ResolvePreset(declared))
+	assert.Equal(t, Preset{}, FlakeOutputType("__proto__/custom").ResolvePreset(declared))
+	assert.Equal(t, presets[builtin], builtin.ResolvePreset(declared))
+}
 
 // presetExpectedTest pins every preset field of one output type, so unintended
 // drift in the presets map cannot silently change behavior.

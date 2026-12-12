@@ -208,12 +208,32 @@ func TestDecodeNixThemesRejectsInvalidInput(t *testing.T) {
 		{
 			name:    "unknown top-level key",
 			content: `{"themes":{},"other":{}}`,
-			wantErr: `unknown field "other"`,
+			wantErr: `unknown object member name "other"`,
 		},
 		{
 			name:    "unknown theme field",
 			content: `{"themes":{"custom":{"nope":1}}}`,
-			wantErr: `unknown field "nope"`,
+			wantErr: `unknown object member name "nope"`,
+		},
+		{
+			name:    "legacy snake_case section",
+			content: `{"themes":{"custom":{"phase_status":{}}}}`,
+			wantErr: `unknown object member name "phase_status"`,
+		},
+		{
+			name:    "legacy snake_case padding",
+			content: `{"themes":{"custom":{"header":{"title":{"pad_x":0}}}}}`,
+			wantErr: `unknown object member name "pad_x"`,
+		},
+		{
+			name:    "legacy snake_case glyph",
+			content: `{"themes":{"custom":{"chars":{"phase_arrow":"->"}}}}`,
+			wantErr: `unknown object member name "phase_arrow"`,
+		},
+		{
+			name:    "incorrect glyph casing",
+			content: `{"themes":{"custom":{"chars":{"phasearrow":"->"}}}}`,
+			wantErr: `unknown object member name "phasearrow"`,
 		},
 		{
 			name:    "invalid spinner interval",
@@ -238,28 +258,36 @@ func TestDecodeNixThemesRejectsInvalidInput(t *testing.T) {
 func TestDecodeNixThemesValues(t *testing.T) {
 	t.Parallel()
 
+	const name = "Studio_Theme-v2"
+
 	themes, err := decodeNixThemes(ThemesFileName, []byte(`{
   "themes": {
-    "custom": {
+    "Studio_Theme-v2": {
       "status": {"ok":{"fg":"#31748f","bold":false}},
-      "phase_status": {"running":["#c4a7e7","#9ccfd8"]},
+      "phaseStatus": {"running":["#c4a7e7","#9ccfd8"],"pill":{"padX":0,"padY":2}},
       "spinner": {"frames":["|","/"],"interval":"120ms"},
-      "chars": {"phase_arrow":"->"}
+      "chars": {"phaseArrow":"->"},
+      "notification": {"defaultFgColor":"139"},
+      "outputType": {"color":"#f6c177"}
     }
   }
 }`))
 	require.NoError(t, err)
-	require.Contains(t, themes, "custom")
+	require.Contains(t, themes, name)
 
-	theme := themes["custom"]
+	theme := themes[name]
 
 	assert.Equal(t, style.Color("#31748f"), theme.Status.OK.Fg)
 	require.NotNil(t, theme.Status.OK.Bold)
 	assert.False(t, *theme.Status.OK.Bold, "deliberate false must survive decoding")
 	assert.Equal(t, ThemePair{"#c4a7e7", "#9ccfd8"}, theme.PhaseStatus.Running)
+	assert.Equal(t, new(0), theme.PhaseStatus.Pill.PadX, "deliberate zero must survive decoding")
+	assert.Equal(t, new(2), theme.PhaseStatus.Pill.PadY)
 	assert.Equal(t, []string{"|", "/"}, theme.Spinner.Frames)
 	assert.Equal(t, 120*time.Millisecond, theme.Spinner.Interval.Duration())
 	assert.Equal(t, "->", theme.Chars.PhaseArrow)
+	assert.Equal(t, style.Color("139"), theme.Notification.DefaultFgColor)
+	assert.Equal(t, style.Color("#f6c177"), theme.OutputType.Color)
 }
 
 // TestResolveThemesFilesBestEffortWithoutHome proves theme lookup never fails just
@@ -326,11 +354,11 @@ func TestLoadThemesFilesMergePrecedence(t *testing.T) {
 		{
 			name: "theme only in global is available unchanged",
 			globalThemes: `{
-  themes.work.status.ok.fg = "#98c379";
-  themes.work.chars.phase_arrow = "=>";
+  themes."Studio_Theme-v2".status.ok.fg = "#98c379";
+  themes."Studio_Theme-v2".chars.phaseArrow = "=>";
 }`,
 			localThemes:   "{ themes = {}; }",
-			wantName:      "work",
+			wantName:      "Studio_Theme-v2",
 			wantLocalFile: false,
 			check: func(t *testing.T, scheme *Theme) {
 				t.Helper()
@@ -360,7 +388,7 @@ func TestLoadThemesFilesMergePrecedence(t *testing.T) {
 			globalThemes: `{
   themes.work.status.ok.fg = "#98c379";
   themes.work.status.warning.fg = "#c4a7e7";
-  themes.work.chars.phase_arrow = "=>";
+  themes.work.chars.phaseArrow = "=>";
 }`,
 			localThemes:   `{ themes.work.status.ok.fg = "#31748f"; }`,
 			wantName:      "work",
@@ -430,12 +458,12 @@ func TestLoadThemesFilesFullRedefineMatchesShadowing(t *testing.T) {
 	globalPath := writeNixThemesFile(t, `{
   themes.work.status.ok.fg = "#98c379";
   themes.work.status.warning.fg = "#c4a7e7";
-  themes.work.chars.phase_arrow = "=>";
+  themes.work.chars.phaseArrow = "=>";
 }`)
 	localPath := writeNixThemesFile(t, `{
   themes.work.status.ok.fg = "#31748f";
   themes.work.status.warning.fg = "#123456";
-  themes.work.chars.phase_arrow = "->";
+  themes.work.chars.phaseArrow = "->";
 }`)
 
 	merged := NewRegistry()

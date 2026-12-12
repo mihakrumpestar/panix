@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	"github.com/mihakrumpestar/panix/internal/config/logs"
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/flake"
 	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	installablepkg "github.com/mihakrumpestar/panix/internal/config/tree/installable"
 	"github.com/mihakrumpestar/panix/internal/config/tree/machine"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 	"github.com/mihakrumpestar/panix/pkg/xpath"
 	"github.com/stretchr/testify/assert"
 )
@@ -17,9 +17,9 @@ import (
 // hardwarePathTestFleet builds a fleet holding one installable with the given
 // machines, each named by its position and bootstrapping NixOS when asked.
 func hardwarePathTestFleet(bootstraps bool, machines ...*machine.Machine) *fleet.Fleet {
-	selected := make(tree.Entries[*machine.Machine], 0, len(machines))
+	selected := atomicorderedmap.NewDict[*machine.Machine]()
 	for index, machineI := range machines {
-		selected = append(selected, tree.Entry[*machine.Machine]{Key: "machine-" + string(rune('0'+index)), Value: machineI})
+		selected.Set("machine-"+string(rune('0'+index)), machineI)
 	}
 
 	inst := &installablepkg.Installable{}
@@ -32,11 +32,16 @@ func hardwarePathTestFleet(bootstraps bool, machines ...*machine.Machine) *fleet
 
 	flakeObj := &flake.Flake{URL: "github:test/test"}
 	flakeObj.Logs = logs.New()
-	flakeObj.Installables = tree.Entries[tree.Entries[*installablepkg.Installable]]{
-		{Key: "nixosConfigurations", Value: tree.Entries[*installablepkg.Installable]{{Key: "cfg0", Value: inst}}},
-	}
+	outputs := atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *installablepkg.Installable]{Key: "cfg0", Value: inst},
+	)
+	flakeObj.Installables = atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *installablepkg.Outputs]{Key: "nixosConfigurations", Value: outputs},
+	)
 
-	return &fleet.Fleet{Flakes: tree.Entries[*flake.Flake]{{Key: "flake0", Value: flakeObj}}}
+	return &fleet.Fleet{Flakes: atomicorderedmap.DictFromPairs(
+		atomicorderedmap.Pair[string, *flake.Flake]{Key: "flake0", Value: flakeObj},
+	)}
 }
 
 func newHardwarePathMachine(name, path string) *machine.Machine {

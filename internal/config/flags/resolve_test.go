@@ -140,19 +140,19 @@ func TestResolveProjectFlags(t *testing.T) {
 	saved := decodeProjectFlags(t, `{
 		"timeout": "1m15.25s",
 		"tags": ["saved"],
-		"skip_phases": ["build"],
-		"activation_mode": {"alltypes": "", "pertype": {"nixosConfigurations": "test"}},
+		"skipPhases": ["build"],
+		"activationMode": {"allTypes": "", "perType": {"nixosConfigurations": "test"}},
 		"validate": {"flakes": true},
-		"logging": {"progress_interval": "0s"},
+		"logging": {"progressInterval": "0s"},
 		"runtime": {
-			"disconnect_timeout": "5m",
-			"reconnect_timeout": "10m",
-			"ssh_reachability_timeout": "2s",
-			"flake_validation_timeout": "60s"
+			"disconnectTimeout": "5m",
+			"reconnectTimeout": "10m",
+			"sshReachabilityTimeout": "2s",
+			"flakeValidationTimeout": "60s"
 		},
 		"snapshot": {"dir": "./snapshots"},
-		"out_links_dir": "./builds",
-		"tui": {"themes_file": "custom-themes.nix"},
+		"outLinksDir": "./builds",
+		"tui": {"themesFile": "custom-themes.nix"},
 		"profile": {"cpu": "./run.cpu"}
 	}`)
 
@@ -202,15 +202,15 @@ func TestResolveCLIAndEnvOverrides(t *testing.T) {
 	t.Setenv("PANIX_OUTPUT_MODE", "json")
 
 	saved := decodeProjectFlags(t, `{
-		"dry_run": true,
-		"runtime": {"max_concurrency": 4, "ssh_reachability_timeout": "2s"},
+		"dryRun": true,
+		"runtime": {"maxConcurrency": 4, "sshReachabilityTimeout": "2s"},
 		"tags": ["saved", "deprecated"],
-		"skip_phases": ["build"],
+		"skipPhases": ["build"],
 		"timeout": "2h",
-		"activation_mode": {"pertype": {"homeConfigurations": "switch"}},
-		"tui": {"theme": "saved", "themes_file": "custom-themes.nix"},
-		"snapshot": {"on_exit": true},
-		"logging": {"log_file": "saved.log", "progress_interval": "10s"},
+		"activationMode": {"perType": {"homeConfigurations": "switch"}},
+		"tui": {"theme": "saved", "themesFile": "custom-themes.nix"},
+		"snapshot": {"onExit": true},
+		"logging": {"logFile": "saved.log", "progressInterval": "10s"},
 		"output": "console"
 	}`)
 
@@ -259,9 +259,9 @@ func TestResolveEvalKeepsProjectOptionsOutsideCommandScope(t *testing.T) {
 	t.Setenv("PANIX_TIMEOUT", "30s")
 
 	saved := decodeProjectFlags(t, `{
-		"dry_run": true,
+		"dryRun": true,
 		"output": "console",
-		"snapshot": {"on_exit": true},
+		"snapshot": {"onExit": true},
 		"tags": ["saved"],
 		"timeout": "2h",
 		"validate": {"flakes": true}
@@ -299,7 +299,7 @@ func TestResolveEvalKeepsProjectOptionsOutsideCommandScope(t *testing.T) {
 	assert.False(t, effective.Validate.Flakes)
 }
 
-func TestProjectFlagsRejectsInvalidWireValues(t *testing.T) {
+func TestProjectFlagsRejectsInvalidEvaluatorValues(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -307,12 +307,13 @@ func TestProjectFlagsRejectsInvalidWireValues(t *testing.T) {
 		data string
 	}{
 		{"invalid duration syntax", `{"timeout":"1 day"}`},
-		{"fractional nanoseconds", `{"runtime":{"disconnect_timeout":1.5}}`},
+		{"fractional nanoseconds", `{"runtime":{"disconnectTimeout":1.5}}`},
 		{"nanosecond overflow", `{"timeout":9223372036854775808}`},
 		{"unknown logging field", `{"logging":{"typo":true}}`},
 		{"unknown runtime field", `{"runtime":{"typo":"1s"}}`},
 		{"invocation config file", `{"config":"other.nix"}`},
-		{"invocation generation", `{"rollback_generation":4}`},
+		{"invocation generation", `{"rollbackGeneration":4}`},
+		{"old flag spelling", `{"skip_phases":["build"]}`},
 	}
 
 	for _, tt := range tests {
@@ -326,22 +327,22 @@ func TestProjectFlagsRejectsInvalidWireValues(t *testing.T) {
 	}
 }
 
-func TestReadFlagsFromLegacySnapshot(t *testing.T) {
+func TestSnapshotFlagsRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	var effective Flags
 
 	err := jsonx.Decode([]byte(`{
-		"config": "panix.yml",
-		"rollback_generation": -2,
+		"config": "panix.nix",
+		"rollbackGeneration": -2,
 		"timeout": 30000000000,
-		"activation_mode": {"AllTypes": "", "PerType": {"nixosConfigurations": "test"}},
-		"logging": {"progress_interval": 0},
-		"runtime": {"ssh_reachability_timeout": 2000000000}
+		"activationMode": {"allTypes": "", "perType": {"nixosConfigurations": "test"}},
+		"logging": {"progressInterval": 0},
+		"runtime": {"sshReachabilityTimeout": 2000000000}
 	}`), &effective)
 	require.NoError(t, err)
 
-	assert.Equal(t, "panix.yml", effective.Config)
+	assert.Equal(t, "panix.nix", effective.Config)
 	assert.Equal(t, -2, effective.Generation)
 	assert.Equal(t, 30*time.Second, effective.Timeout.Duration())
 	assert.Equal(t, "test", effective.ActivationMode.Get("nixosConfigurations"))
@@ -353,21 +354,23 @@ func TestReadFlagsFromLegacySnapshot(t *testing.T) {
 
 	require.NoError(t, jsonx.Encode(effective, &encoded))
 	assert.Contains(t, encoded.String(), `"timeout": 30000000000`)
-	assert.Contains(t, encoded.String(), `"progress_interval": 0`)
-	assert.Contains(t, encoded.String(), `"ssh_reachability_timeout": 2000000000`)
+	assert.Contains(t, encoded.String(), `"progressInterval": 0`)
+	assert.Contains(t, encoded.String(), `"sshReachabilityTimeout": 2000000000`)
 
 	require.NoError(t, jsonx.Decode([]byte(`{
 		"timeout": null,
-		"logging": {"progress_interval": null},
-		"runtime": {"reconnect_timeout": "10m"}
+		"logging": {"progressInterval": null},
+		"runtime": {"reconnectTimeout": "10m"}
 	}`), &effective))
-	assert.Equal(t, 30*time.Second, effective.Timeout.Duration())
+	assert.Zero(t, effective.Timeout.Duration())
 	assert.Equal(t, 10*time.Minute, effective.Runtime.ReconnectTimeout.Duration())
 	assert.Nil(t, effective.Logging.ProgressInterval)
 
 	encoded.Reset()
 	require.NoError(t, jsonx.Encode(effective, &encoded))
-	assert.NotContains(t, encoded.String(), `"progress_interval"`)
+	assert.NotContains(t, encoded.String(), `"timeout"`)
+	assert.NotContains(t, encoded.String(), `"dryRun"`)
+	assert.NotContains(t, encoded.String(), `"progressInterval"`)
 }
 
 func resolveFlags(t *testing.T, saved WorkflowOptions, args Args) Flags {

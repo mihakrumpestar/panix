@@ -9,7 +9,7 @@
         bold = true;
       };
     };
-    phase_status.running = [
+    phaseStatus.running = [
       "#31748f"
       "#9ccfd8"
     ];
@@ -26,6 +26,6 @@
       table = "double";
       overlay = "rounded";
     };
-    chars.phase_arrow = ">";
+    chars.phaseArrow = ">";
   };
 }

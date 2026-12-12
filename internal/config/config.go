@@ -11,29 +11,27 @@ import (
 	"github.com/mihakrumpestar/panix/pkg/nixver"
 )
 
-// Config holds the resolved deployment and live workflow state. It is also
-// the on-disk snapshot format.
+// Config holds the resolved deployment and live workflow state recorded in snapshots.
 type Config struct {
-	Nix *nixver.Info `json:"nix,omitempty"`
+	Nix *nixver.Info `json:"nix,omitzero"`
 
-	// Internal, exportable
 	Snapshot Snapshot      `json:"snapshot"`
 	Phases   []phase.Phase `json:"phases"`
 
 	Flags       flags.Flags                   `json:"flags"`
-	OutputTypes installable.CustomOutputTypes `json:"output_types,omitempty"`
+	OutputTypes installable.CustomOutputTypes `json:"outputTypes,omitzero"`
 	Fleet       *fleet.Fleet                  `json:"fleet"`
 
 	Theme Theme `json:"-"`
 }
 
 type Snapshot struct {
-	PanixVersion string    `json:"panix_version"`
-	StartTime    time.Time `json:"start_time"`
+	PanixVersion string    `json:"panixVersion"`
+	StartTime    time.Time `json:"startTime"`
 
 	Reason        SnapshotReason       `json:"reason"`
-	SnapshotTime  time.Time            `json:"snapshot_time"`
-	WorkflowError *jsonerror.JSONError `json:"workflow_error,omitempty"`
+	SnapshotTime  time.Time            `json:"snapshotTime"`
+	WorkflowError *jsonerror.JSONError `json:"workflowError,omitzero"`
 }
 
 type SnapshotReason string

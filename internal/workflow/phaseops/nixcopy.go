@@ -96,13 +96,13 @@ func prepareNixCopyEnv(out *installable.Installable, activeSSH *ssh.SSHClient, a
 func checkSharedSSHPolicy(source, dest *installable.NixSSHPolicy) error {
 	switch {
 	case source == nil:
-		return errors.New("remote build result has no recorded SSH policy; rerun the build phase or use a custom nix.copy_command")
+		return errors.New("remote build result has no recorded SSH policy; rerun the build phase or use a custom nix.copyCommand")
 	case source.ConfigFile != dest.ConfigFile:
-		return errors.New("build and copy use different SSH config files; use one config with separate Host entries or a custom nix.copy_command")
+		return errors.New("build and copy use different SSH config files; use one config with separate Host entries or a custom nix.copyCommand")
 	case source.Options != dest.Options:
-		return errors.New("build and copy use different global SSH options; use matching options and separate Host entries or a custom nix.copy_command")
+		return errors.New("build and copy use different global SSH options; use matching options and separate Host entries or a custom nix.copyCommand")
 	case source.Home != dest.Home || source.SSHAuthSock != dest.SSHAuthSock:
-		return errors.New("build and copy use a different transport environment (HOME or SSH_AUTH_SOCK); match them or use a custom nix.copy_command")
+		return errors.New("build and copy use a different transport environment (HOME or SSH_AUTH_SOCK); match them or use a custom nix.copyCommand")
 	default:
 		return nil
 	}
@@ -127,7 +127,7 @@ func planClosureCopy(
 		if out.BuildOn != "" || built.StoreURL != "" {
 			return nil, nil, errors.Errorf(
 				"%s: cannot copy a remote build to peer %q with an active local SSH connection; "+
-					"omit build_on or split local and remote targets into separate installables",
+					"omit buildOn or split local and remote targets into separate installables",
 				out.Xpath, machineI.Name,
 			)
 		}
@@ -136,7 +136,7 @@ func planClosureCopy(
 	}
 
 	if out.BuildOn != "" && built.StoreURL == "" {
-		return nil, nil, errors.Errorf("%s: build_on %q is missing its build result's source store; rerun the build phase",
+		return nil, nil, errors.Errorf("%s: buildOn %q is missing its build result's source store; rerun the build phase",
 			out.Xpath, out.BuildOn)
 	}
 
@@ -161,7 +161,7 @@ func nixCopyDestination(activeSSH ssh.SSHClient, machineI *machine.Machine, out 
 func nixCopyArgs(out *installable.Installable, built installable.MetaBuild, toURL string) ([]string, error) {
 	nixCfg := &out.Nix
 
-	flags, err := ExpandFlags("copy_default_flags", nixCfg.CopyDefaultFlags, runtimevars.Vars{runtimevars.StoreURL: toURL})
+	flags, err := ExpandFlags("copyDefaultFlags", nixCfg.CopyDefaultFlags, runtimevars.Vars{runtimevars.StoreURL: toURL})
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +183,7 @@ func nixCopyArgs(out *installable.Installable, built installable.MetaBuild, toUR
 
 	if toIndex < 0 {
 		return nil, errors.Errorf("built-in nix copy requires exactly one --to %q; "+
-			"use --to $PANIX_STORE_URL in copy_default_flags and remove other --to flags", toURL)
+			"use --to $PANIX_STORE_URL in copyDefaultFlags and remove other --to flags", toURL)
 	}
 
 	if built.StoreURL != "" && slices.ContainsFunc(allFlags, func(arg string) bool {

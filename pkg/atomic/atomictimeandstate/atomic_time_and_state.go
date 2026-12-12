@@ -1,6 +1,8 @@
 package atomictimeandstate
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"time"
 
 	"github.com/mihakrumpestar/panix/pkg/atomic/atomicpointer"
@@ -50,12 +52,12 @@ func (tas *AtomicTimeAndState) StateVersion() uint64 {
 	return tas.Load().StateVersion()
 }
 
-func (tas *AtomicTimeAndState) UnmarshalJSON(data []byte) error {
+func (tas *AtomicTimeAndState) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	if tas.AtomicPointer == nil {
 		tas.AtomicPointer = atomicpointer.New[TimeAndState]()
 	}
 
-	return errors.Wrap(tas.AtomicPointer.UnmarshalJSON(data), "unmarshal time and state")
+	return errors.Wrap(json.UnmarshalDecode(dec, tas.AtomicPointer), "unmarshal time and state")
 }
 
 func (tas *AtomicTimeAndState) DurationOrElapsedTime() (time.Duration, error) {

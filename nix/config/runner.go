@@ -2,7 +2,7 @@ package nixconfig
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +20,20 @@ const projectDriver = `{ configFile, projectArgsJSON }: import <panix/eval.nix> 
 		inherit (builtins.fromJSON projectArgsJSON) tagOverride builtinOutputTypes;
 	}`
 
+// Both --json and builtins.toJSON coerce sets with outPath or __toString.
+// Walk the containers ourselves so those names stay ordinary keys. Nix
+// still handles JSON escaping for every key and scalar value.
+const literalJSON = `let
+	inherit (builtins) attrNames concatStringsSep isAttrs isList toJSON;
+	encode = value:
+		if isAttrs value then
+			let member = name: toJSON name + ":" + encode value.${name};
+			in "{" + concatStringsSep "," (map member (attrNames value)) + "}"
+		else if isList value then
+			"[" + concatStringsSep "," (map encode value) + "]"
+		else toJSON value;
+in encode`
+
 // Evaluate returns the JSON result of an internal driver taking a configFile
 // string and returning a result attribute. file must be the absolute,
 // symlink-resolved path of the regular file to evaluate.
@@ -33,7 +47,7 @@ func EvaluateProject(file string, tagOverride, builtinOutputTypes []string) ([]b
 	data, err := json.Marshal(struct {
 		TagOverride        []string `json:"tagOverride"`
 		BuiltinOutputTypes []string `json:"builtinOutputTypes"`
-	}{TagOverride: tagOverride, BuiltinOutputTypes: builtinOutputTypes})
+	}{TagOverride: tagOverride, BuiltinOutputTypes: builtinOutputTypes}, json.FormatNilSliceAsNull(true))
 	if err != nil {
 		return nil, errors.Wrap(err, "encode project evaluator arguments")
 	}
@@ -62,7 +76,7 @@ func evaluate(file, driver string, driverArgs ...string) ([]byte, error) {
 	// the user's store. Restricted eval is not a sandbox for untrusted code.
 	args := append(NixExperimentalFeatures(),
 		"--store", "dummy://", "--offline",
-		"eval", "--json", "--impure",
+		"eval", "--raw", "--apply", literalJSON, "--impure",
 		"--option", "eval-cache", "false",
 		"--option", "allow-import-from-derivation", "false",
 		"--option", "allow-unsafe-native-code-during-evaluation", "false",

@@ -194,7 +194,7 @@ tasks:
     desc: Update all deps
     cmds:
       - devenv update
-      - go get -u all
+      - go get -u -t ./... tool
       - go mod tidy
       #- go mod vendor
       - nix flake update

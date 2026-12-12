@@ -78,7 +78,7 @@ func TestRegistryUserThemeShadowsBuiltin(t *testing.T) {
 
 	path := writeNixThemesFile(t, `{
   themes.panix.status.ok.fg = "#123456";
-  themes.custom.chars.phase_arrow = "=>";
+  themes.custom.chars.phaseArrow = "=>";
 }`)
 
 	reg := NewRegistry()
@@ -100,6 +100,20 @@ func TestRegistryUserThemeShadowsBuiltin(t *testing.T) {
 	assert.Equal(t, style.Color("#50FA7B"), custom.Status.OK.Style.GetForeground(), "partial themes inherit the embedded default, not its user shadow")
 	assert.False(t, untouched.Has("custom"), "user entries must stay in the registry that loaded them")
 	assert.Equal(t, SourceBuiltin, untouched.Source(DefaultName), "built-in provenance in another registry must not change")
+}
+
+func TestRegistryPreservesLiteralThemeNames(t *testing.T) {
+	t.Parallel()
+	requireNix(t)
+
+	path := writeNixThemesFile(t, `{
+  themes.__toString.chars.phaseArrow = "->";
+  themes.outPath.chars.phaseArrow = ">>";
+}`)
+
+	reg := NewRegistry()
+	require.NoError(t, reg.loadThemesFiles(path, ""))
+	assert.Equal(t, sortedBuiltinNamesPlus("__toString", "outPath"), reg.Names())
 }
 
 func TestRegistryBuildUnknownName(t *testing.T) {

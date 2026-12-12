@@ -160,7 +160,7 @@ func TestExecuteBootstrap_UnavailableRuntimeVariableFails(t *testing.T) {
 	err := executeBootstrap(exc, mach, nixCfg, "/nix/store/closure")
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "nixos_install_default_flags")
+	assert.Contains(t, err.Error(), "nixosInstallDefaultFlags")
 	assert.Contains(t, err.Error(), "PANIX_PROFILE_PATH")
 	assert.Empty(t, testutil.CommandLines(t, phaseLog))
 }

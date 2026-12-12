@@ -1,7 +1,8 @@
 package phaselogs
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"sync"
 
 	"github.com/mihakrumpestar/panix/internal/logs/command"
@@ -9,7 +10,7 @@ import (
 )
 
 // commandList holds the ordered log of one phase attempt. Its JSON form is the
-// command_logs array written to snapshots, not the synchronization state.
+// commandLogs array written to snapshots, not the synchronization state.
 type commandList struct {
 	mu      sync.RWMutex
 	entries []*command.CommandLog
@@ -60,19 +61,21 @@ func (l *commandList) ForEach(yield func(int, *command.CommandLog) bool) {
 	}
 }
 
-func (l *commandList) MarshalJSON() ([]byte, error) {
+func (l *commandList) MarshalJSONTo(enc *jsontext.Encoder) error {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	data, err := json.Marshal(l.entries)
+	if l.entries == nil {
+		return errors.Wrap(enc.WriteToken(jsontext.Null), "marshal nil command list")
+	}
 
-	return data, errors.Wrap(err, "marshal atomic slice")
+	return errors.Wrap(json.MarshalEncode(enc, l.entries), "marshal atomic slice")
 }
 
-func (l *commandList) UnmarshalJSON(data []byte) error {
+func (l *commandList) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	var entries []*command.CommandLog
 
-	err := json.Unmarshal(data, &entries)
+	err := json.UnmarshalDecode(dec, &entries)
 	if err != nil {
 		return errors.Wrap(err, "unmarshal atomic slice")
 	}
@@ -80,9 +83,7 @@ func (l *commandList) UnmarshalJSON(data []byte) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// Preserve the distinction between an initialized empty list and an
-	// empty list decoded into a zero-value receiver.
-	l.entries = append(l.entries[:0], entries...)
+	l.entries = entries
 
 	return nil
 }

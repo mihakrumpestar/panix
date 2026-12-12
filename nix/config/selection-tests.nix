@@ -40,12 +40,11 @@ let
     }).result;
   select = tagOverride: evaluate tagOverride [ ];
 
-  keys = map (entry: entry.key);
-  firstValue = entries: (builtins.head entries).value;
+  keys = builtins.attrNames;
   only =
-    key: pairs:
-    assert keys pairs == [ key ];
-    firstValue pairs;
+    key: attrs:
+    assert keys attrs == [ key ];
+    attrs.${key};
   labOnly = result: (only "lab/flake" result.fleet.flakes).installables;
   nixosOnly = result: only "nixosConfigurations" (labOnly result);
   cfgMachines = result: (only "cfg0" (nixosOnly result)).machines;
@@ -101,7 +100,7 @@ in
       (select [
         "lab"
         "flake"
-      ]).fleet.flakes == [ ];
+      ]).fleet.flakes == { };
     true;
 
   output_type_key = expectSelectedKeys nixosOnly [ "nixosConfigurations" ] nixosInstallableKeys;
@@ -128,15 +127,15 @@ in
         [
           { fleet."".packages.output.machines.host = { }; }
         ]
-      ).fleet.flakes == [ ];
+      ).fleet.flakes == { };
     true;
 
-  explicit_empty_keeps_all_enabled_in_order =
+  explicit_empty_keeps_all_enabled =
     let
       result = select [ ];
-      lab = firstValue result.fleet.flakes;
-      outputs = firstValue lab.installables;
-      cfg = firstValue outputs;
+      lab = result.fleet.flakes."lab/flake";
+      nixos = lab.installables.nixosConfigurations;
+      cfg = nixos.cfg0;
     in
     assert result.flags.tags == [ ];
     assert
@@ -145,7 +144,7 @@ in
         "zeta"
       ];
     assert keys lab.installables == labOutputTypeKeys;
-    assert keys outputs == nixosInstallableKeys;
+    assert keys nixos == nixosInstallableKeys;
     assert keys cfg.machines == enabledCfgMachineKeys;
     assert !(lab ? disabled) && !(cfg ? disabled);
     true;
@@ -157,7 +156,7 @@ in
         "disabled-output-child"
         "disabled-machine"
         "never-enabled"
-      ]).fleet.flakes == [ ];
+      ]).fleet.flakes == { };
     true;
 
   invalid_excluded_node_is_rejected =

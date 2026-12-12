@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"io/fs"
 	"os"
@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mihakrumpestar/panix/internal/config/tree/fleet"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -214,22 +213,22 @@ func TestConfigEvalPreservesExplicitEmptyNixFlags(t *testing.T) {
 
 	root := nixTestProject(t)
 	writePanixExtension(t, root, "empty-flags.nix", `
-  fleet.local.nixosConfigurations.web.nix.build_default_flags = [ ];
-  fleet.local.nixosConfigurations.web.nix.experimental_features = [ ];`)
+  fleet.local.nixosConfigurations.web.nix.buildDefaultFlags = [ ];
+  fleet.local.nixosConfigurations.web.nix.experimentalFeatures = [ ];`)
 
 	stdout, _ := runSuccessfulCLI(t, root, isolatedFlakeEnv(t), "config", "eval", "-c", "empty-flags.nix")
 
 	var resolved struct {
-		Fleet fleet.Fleet `json:"fleet"`
+		Fleet configEvalFleet `json:"fleet"`
 	}
 
 	require.NoError(t, json.Unmarshal(stdout, &resolved))
-	require.Equal(t, 2, resolved.Fleet.MachineCount())
-
-	for leaf := range resolved.Fleet.AllMachines() {
-		assert.Equal(t, []string{}, leaf.Installable.Nix.BuildDefaultFlags)
-		assert.Equal(t, []string{}, leaf.Installable.Nix.ExperimentalFeatures)
-	}
+	outputs := resolved.Fleet.Flakes["local"].Installables["nixosConfigurations"]
+	require.Contains(t, outputs, "web")
+	output := outputs["web"]
+	require.Len(t, output.Machines, 2)
+	assert.Equal(t, []string{}, output.Nix.BuildDefaultFlags)
+	assert.Equal(t, []string{}, output.Nix.ExperimentalFeatures)
 }
 
 func TestLegacyProjectConfigDiagnostic(t *testing.T) {

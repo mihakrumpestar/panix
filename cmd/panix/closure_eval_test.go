@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"os"
 	"os/exec"
@@ -87,10 +87,10 @@ func checkClosureEvalSelection(t *testing.T, root string, original []byte) {
 		t.Parallel()
 
 		writePanixExtension(t, root, "alias.nix", `
-  output_types.alias = {
-    system_level = true;
-    output_type_attr = "nixosConfigurations";
-    build_path = "config.system.build.toplevel";
+  outputTypes.alias = {
+    systemLevel = true;
+    outputTypeAttr = "nixosConfigurations";
+    buildPath = "config.system.build.toplevel";
   };
   fleet.local.alias.web.machines.alternate = { };`)
 

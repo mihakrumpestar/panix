@@ -28,13 +28,13 @@ const (
 type SSHClient struct {
 	// Machine key is ssh alias if hostname is not set
 	Hostname                 string         `json:"hostname,omitempty" desc:"SSH hostname or IP address" validate:"omitempty,hostname_rfc1123"`
-	Port                     uint16         `json:"port,omitempty" desc:"SSH port number" default:"22" validate:"omitempty,port"`
+	Port                     uint16         `json:"port,omitzero" desc:"SSH port number" default:"22" validate:"omitempty,port"`
 	Username                 string         `json:"username,omitempty" desc:"SSH username" default:"root"`
-	IdentityFile             string         `json:"identity_file,omitempty" validate:"omitempty,filepath" desc:"Path to SSH private key"`
-	DisableStrictKeyChecking bool           `json:"disable_strict_key_checking,omitempty" desc:"Disable strict host key checking (default: false)"`
-	DisableAutoAddHostKey    bool           `json:"disable_auto_add_host_key,omitempty" desc:"Disable automatically adding host key to known_hosts on first connection (default: false)"`
-	KnownHostsFile           KnownHostsFile `json:"known_hosts_file,omitempty" validate:"omitempty,filepath" desc:"Path to known_hosts file for SSH host key verification (default: user's ~/.ssh/known_hosts, bootstrap SSH uses a temporary file)"`
-	ExtraFlags               []string       `json:"extra_flags,omitempty" desc:"Extra flags passed to ssh (e.g. '-o', 'StrictHostKeyChecking=yes')"`
+	IdentityFile             string         `json:"identityFile,omitempty" validate:"omitempty,filepath" desc:"Path to SSH private key"`
+	DisableStrictKeyChecking bool           `json:"disableStrictKeyChecking,omitzero" desc:"Disable strict host key checking (default: false)"`
+	DisableAutoAddHostKey    bool           `json:"disableAutoAddHostKey,omitzero" desc:"Disable automatically adding host key to known_hosts on first connection (default: false)"`
+	KnownHostsFile           KnownHostsFile `json:"knownHostsFile,omitempty" validate:"omitempty,filepath" desc:"Path to known_hosts file for SSH host key verification (default: user's ~/.ssh/known_hosts, bootstrap SSH uses a temporary file)"`
+	ExtraFlags               []string       `json:"extraFlags,omitempty" desc:"Extra flags passed to ssh (e.g. '-o', 'StrictHostKeyChecking=yes')"`
 
 	isLocal            bool
 	hostnameIsAlias    bool
@@ -211,11 +211,11 @@ func (sC SSHClient) NixStoreURLWithParams(params ...string) string {
 func (sC *SSHClient) selectConfigFile(nixSSHOpts string) error {
 	machineOptions, err := scanSSHArgs(sC.ExtraFlags)
 	if err != nil {
-		return errors.Wrap(err, "invalid ssh.extra_flags")
+		return errors.Wrap(err, "invalid ssh.extraFlags")
 	}
 
 	if machineOptions.overridesEndpoint {
-		return errors.New("ssh.extra_flags cannot set HostName, User or Port; use SSH config or ssh connection fields")
+		return errors.New("ssh.extraFlags cannot set HostName, User or Port; use SSH config or ssh connection fields")
 	}
 
 	if machineOptions.configFile != "" {
@@ -407,6 +407,7 @@ func ensurePrivateControlDir(dir string) error {
 	}
 
 	// MkdirAll honours the umask and does not fix pre-existing modes.
+	// #nosec G302 -- the owner needs execute permission to traverse this private directory.
 	chmodErr := os.Chmod(dir, controlSocketDirPerm)
 	if chmodErr != nil {
 		return errors.Wrap(chmodErr, "failed to secure SSH control socket directory")

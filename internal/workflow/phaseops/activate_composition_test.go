@@ -376,7 +376,7 @@ func TestActivate_DroppedOperandsFail(t *testing.T) {
 			configure: func(cfg *nix.NixConfig) {
 				cfg.NixEnvSetDefaultFlags = []string{"--set", "$PANIX_CLOSURE"}
 			},
-			wantErr: "nix_env_set_default_flags dropped $PANIX_PROFILE_PATH",
+			wantErr: "nixEnvSetDefaultFlags dropped $PANIX_PROFILE_PATH",
 		},
 		{
 			name:   "nix-env set without the closure",
@@ -384,7 +384,7 @@ func TestActivate_DroppedOperandsFail(t *testing.T) {
 			configure: func(cfg *nix.NixConfig) {
 				cfg.NixEnvSetDefaultFlags = []string{"--profile", "$PANIX_PROFILE_PATH"}
 			},
-			wantErr: "nix_env_set_default_flags dropped $PANIX_CLOSURE",
+			wantErr: "nixEnvSetDefaultFlags dropped $PANIX_CLOSURE",
 		},
 		{
 			name:   "package install without the closure",
@@ -392,7 +392,7 @@ func TestActivate_DroppedOperandsFail(t *testing.T) {
 			configure: func(cfg *nix.NixConfig) {
 				cfg.ProfileAddDefaultFlags = []string{"--priority", "10"}
 			},
-			wantErr:   "profile_add_default_flags dropped $PANIX_CLOSURE",
+			wantErr:   "profileAddDefaultFlags dropped $PANIX_CLOSURE",
 			preflight: true,
 		},
 	}
@@ -446,7 +446,7 @@ func TestActivate_UnavailableRuntimeVariableFails(t *testing.T) {
 	err := Activate(exc, mach, nixosCompositionPreset(), compositionClosure, "switch", "", nixCfg)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "nix_env_set_default_flags")
+	assert.Contains(t, err.Error(), "nixEnvSetDefaultFlags")
 	assert.Contains(t, err.Error(), "PANIX_STORE_URL")
 	assert.Empty(t, testutil.CommandLines(t, phaseLog))
 }

@@ -5,33 +5,33 @@ sidebar:
   order: 5
 ---
 
-Panix assembles each Nix command from a command prefix, base flags, then extra flags. Set these under `nix` on the installable that uses them. To add one flag, prefer an append-only field such as `build_flags`; replacing base flags can remove operands Panix needs.
+Panix assembles each Nix command from a command prefix, base flags, then extra flags. Set these under `nix` on the installable that uses them. To add one flag, prefer an append-only field such as `buildFlags`; replacing base flags can remove operands Panix needs.
 
 ## Default Flags and Extra Flags
 
 | Category | Fields | Behavior |
 |----------|--------|----------|
-| **Default flags** | `experimental_features`, `build_default_flags`, `copy_default_flags`, `nixos_install_default_flags`, `profile_add_default_flags`, `nix_env_list_generations_default_flags`, `nix_env_set_default_flags` | **Replace** the built-in base flags when set. Leave a field unset to use the built-in defaults, or set it to `[]` to clear them. |
-| **Extra flags** | `extra_flags` (applies to `nix build` and `nix copy` only), `build_flags`, `copy_flags`, `nixos_install_flags` | **Append** after the base flags for that command. |
+| **Default flags** | `experimentalFeatures`, `buildDefaultFlags`, `copyDefaultFlags`, `nixosInstallDefaultFlags`, `profileAddDefaultFlags`, `nixEnvListGenerationsDefaultFlags`, `nixEnvSetDefaultFlags` | **Replace** the built-in base flags when set. Leave a field unset to use the built-in defaults, or set it to `[]` to clear them. |
+| **Extra flags** | `extraFlags` (applies to `nix build` and `nix copy` only), `buildFlags`, `copyFlags`, `nixosInstallFlags` | **Append** after the base flags for that command. |
 
 ### Built-in Defaults
 
-These values are used when the matching `*_default_flags` field is unset.
+These values are used when the matching `*DefaultFlags` field is unset.
 
 | Field | Built-in default |
 |-------|-----------------|
-| `experimental_features` | `["--extra-experimental-features", "nix-command flakes"]` |
-| `build_default_flags` | `["--no-link", "--print-out-paths", "--keep-going"]` |
-| `copy_default_flags` | `["--to", "$PANIX_STORE_URL", "--no-check-sigs"]` |
-| `nixos_install_default_flags` | `["--no-root-passwd", "--no-channel-copy", "--system", "$PANIX_CLOSURE", "--root", "/mnt"]` |
-| `profile_add_default_flags` | `["$PANIX_CLOSURE"]` |
-| `nix_env_list_generations_default_flags` | `["--profile", "$PANIX_PROFILE_PATH", "--list-generations"]` |
-| `nix_env_set_default_flags` | `["--profile", "$PANIX_PROFILE_PATH", "--set", "$PANIX_CLOSURE"]` |
+| `experimentalFeatures` | `["--extra-experimental-features", "nix-command flakes"]` |
+| `buildDefaultFlags` | `["--no-link", "--print-out-paths", "--keep-going"]` |
+| `copyDefaultFlags` | `["--to", "$PANIX_STORE_URL", "--no-check-sigs"]` |
+| `nixosInstallDefaultFlags` | `["--no-root-passwd", "--no-channel-copy", "--system", "$PANIX_CLOSURE", "--root", "/mnt"]` |
+| `profileAddDefaultFlags` | `["$PANIX_CLOSURE"]` |
+| `nixEnvListGenerationsDefaultFlags` | `["--profile", "$PANIX_PROFILE_PATH", "--list-generations"]` |
+| `nixEnvSetDefaultFlags` | `["--profile", "$PANIX_PROFILE_PATH", "--set", "$PANIX_CLOSURE"]` |
 
 The `$PANIX_*` references are placeholders for values Panix supplies per step; see [Runtime Variables](#runtime-variables).
 
 :::caution
-Panix reads the store path from the build output. Removing `--print-out-paths` from `build_default_flags` breaks every build unless the build command prints the store path itself. See [Build command](#build-command).
+Panix reads the store path from the build output. Removing `--print-out-paths` from `buildDefaultFlags` breaks every build unless the build command prints the store path itself. See [Build command](#build-command).
 :::
 
 ### Runtime Variables
@@ -40,26 +40,26 @@ The default flag lists below can reference values Panix supplies per step. Panix
 
 | Variable | Value | Expanded in |
 |----------|-------|-------------|
-| `$PANIX_PROFILE_PATH` | Profile path the step reads or sets, the same name activation hooks receive. | `nix_env_list_generations_default_flags`, `nix_env_set_default_flags` |
-| `$PANIX_CLOSURE` | Store path the step installs or activates. | `nixos_install_default_flags`, `profile_add_default_flags`, `nix_env_set_default_flags` |
-| `$PANIX_STORE_URL` | Destination store URL of a closure copy. | `copy_default_flags` |
+| `$PANIX_PROFILE_PATH` | Profile path the step reads or sets, the same name activation hooks receive. | `nixEnvListGenerationsDefaultFlags`, `nixEnvSetDefaultFlags` |
+| `$PANIX_CLOSURE` | Store path the step installs or activates. | `nixosInstallDefaultFlags`, `profileAddDefaultFlags`, `nixEnvSetDefaultFlags` |
+| `$PANIX_STORE_URL` | Destination store URL of a closure copy. | `copyDefaultFlags` |
 
 Both `$NAME` and `${NAME}` forms work. Prefer `"$PANIX_CLOSURE"` in Nix; the braced form needs escaping as `"\${PANIX_CLOSURE}"` to avoid Nix interpolation. An item may embed a reference in a longer string, such as `"/var/backups/$PANIX_CLOSURE"`. Keep a Nix flag and its value in separate items. Keep the profile path in its own item when it starts with `~` so the login shell can expand the tilde. Other `$` references (`$HOME`, `$USER`) pass through untouched. An unknown `PANIX_*` name, or a value the step does not supply, fails the run with an error naming the field.
 
-For example, `nix_env_set_default_flags` in an installable can change the order of operands for a replacement tool while Panix still supplies the profile and closure:
+For example, `nixEnvSetDefaultFlags` in an installable can change the order of operands for a replacement tool while Panix still supplies the profile and closure:
 
 ```nix
 {
-  nix.nix_env_set_default_flags = [ "--set" "$PANIX_CLOSURE" "--profile" "$PANIX_PROFILE_PATH" ];
+  nix.nixEnvSetDefaultFlags = [ "--set" "$PANIX_CLOSURE" "--profile" "$PANIX_PROFILE_PATH" ];
 }
 ```
 
 :::caution
-A default flag list replaces the built-in one in full, operands included. Built-in `nix copy` requires Panix's computed destination (by default, `--to "$PANIX_STORE_URL"`). Overrides cannot change that destination or, for `build_on`, the source recorded at build time. Without `build_on`, if you override the default source store, you are responsible for its routing and trust settings. A replacement `nix.copy_command` is responsible for copying the closure from the correct source to the intended store.
+A default flag list replaces the built-in one in full, operands included. Built-in `nix copy` requires Panix's computed destination (by default, `--to "$PANIX_STORE_URL"`). Overrides cannot change that destination or, for `buildOn`, the source recorded at build time. Without `buildOn`, if you override the default source store, you are responsible for its routing and trust settings. A replacement `nix.copyCommand` is responsible for copying the closure from the correct source to the intended store.
 
 ```nix
 {
-  nix.profile_add_default_flags = [ "--priority" "10" "$PANIX_CLOSURE" ];
+  nix.profileAddDefaultFlags = [ "--priority" "10" "$PANIX_CLOSURE" ];
 }
 ```
 
@@ -74,11 +74,11 @@ The configuration below replaces two base flag lists and appends flags for indiv
 {
   fleet.my-flake.nixosConfigurations.webserver = {
     nix = {
-      build_default_flags = [ "--no-link" "--print-out-paths" ];
-      copy_default_flags = [ "--to" "$PANIX_STORE_URL" "--no-check-sigs" "--verbose" ];
-      extra_flags = [ "--show-trace" ]; # Both build and copy.
-      build_flags = [ "--max-jobs" "8" ];
-      copy_flags = [ "--substitute-on-destination" ];
+      buildDefaultFlags = [ "--no-link" "--print-out-paths" ];
+      copyDefaultFlags = [ "--to" "$PANIX_STORE_URL" "--no-check-sigs" "--verbose" ];
+      extraFlags = [ "--show-trace" ]; # Both build and copy.
+      buildFlags = [ "--max-jobs" "8" ];
+      copyFlags = [ "--substitute-on-destination" ];
     };
     machines.web-01 = { };
   };
@@ -93,14 +93,14 @@ The same two categories apply to the other tools Panix runs:
 
 | Machine option | Built-in default |
 |----------------|------------------|
-| `rsync_default_flags` | `[ "-rcEx" "--mkpath" "--perms" ]` |
-| `bootstrap.kexec.curl_default_flags`, `bootstrap.nix.curl_default_flags` | `[ "--fail" "-#" "-L" ]` |
+| `rsyncDefaultFlags` | `[ "-rcEx" "--mkpath" "--perms" ]` |
+| `bootstrap.kexec.curlDefaultFlags`, `bootstrap.nix.curlDefaultFlags` | `[ "--fail" "-#" "-L" ]` |
 
-The `rsync_default_flags` defaults assume a modern rsync. `--mkpath` requires rsync 3.2.3 or newer on both ends; see [Requirements](/getting-started/requirements/).
+The `rsyncDefaultFlags` defaults assume a modern rsync. `--mkpath` requires rsync 3.2.3 or newer on both ends; see [Requirements](/getting-started/requirements/).
 
 ## Build Outlinks
 
-Set `out_links` to leave a GC-rooted symlink per built installable, so built closures survive garbage collection. Enable it on the command line:
+Set `outLinks` to leave a GC-rooted symlink per built installable, so built closures survive garbage collection. Enable it on the command line:
 
 ```sh
 panix build --out-links
@@ -111,13 +111,13 @@ Or in the configuration file:
 ```nix
 {
   flags = {
-    out_links = true;
-    out_links_dir = ".panix"; # Default.
+    outLinks = true;
+    outLinksDir = ".panix"; # Default.
   };
 }
 ```
 
-Each outlink is placed at `<out_links_dir>/<flake>/<output_type>/<name>`, following the installable xpath:
+Each outlink is placed at `<outLinksDir>/<flake>/<output-type>/<name>`, following the installable xpath:
 
 ```sh
 $ tree .panix
@@ -143,44 +143,44 @@ Remove the specific outlink when you no longer need it. This releases that GC ro
 
 ## Command Overrides
 
-Every `*_command` field replaces the executable and subcommand Panix runs for one step; Panix appends its flags after it. The matching default flag list controls where the profile, closure, or store URL appears; see [Runtime Variables](#runtime-variables) for the operands required by built-in commands.
+Every `*Command` field replaces the executable and subcommand Panix runs for one step; Panix appends its flags after it. The matching default flag list controls where the profile, closure, or store URL appears; see [Runtime Variables](#runtime-variables) for the operands required by built-in commands.
 
 The available fields are:
 
 | Field | Step | Runs on | Default |
 |---|---|---|---|
-| `nix.build_command` | Build phase, disko script build | control host | `["nix", "build"]` |
-| `nix.copy_command` | Closure copy | control host | `["nix", "copy"]` |
-| `nix.profile_add_command` | Package profile install | target | `["nix", "profile", "add"]` or `["nix", "profile", "install"]` ([target version](/guides/packages/)) |
-| `nix.nix_env_command` | Generations, profile set, rollback | target | `["nix-env"]` |
-| `nix.nixos_install_command` | NixOS install during bootstrap | target | `["nixos-install"]` |
-| `rsync_command` | All file transfers | both ends | `["rsync"]` |
-| `bootstrap.nix.curl_command` | Nix installer download | target | `["curl"]` |
-| `bootstrap.kexec.curl_command` | Kexec tarball download | target | `["curl"]` |
-| `bootstrap.kexec.tar_command` | Kexec tarball extraction | target | `["tar"]` |
-| `hardware_config.generate.command` | Hardware config generation | target | `["nixos-generate-config"]` |
-| `hardware_config.generate.args` | Hardware config generator flags | target | `["--show-hardware-config", "--no-filesystems"]` |
+| `nix.buildCommand` | Build phase, disko script build | control host | `["nix", "build"]` |
+| `nix.copyCommand` | Closure copy | control host | `["nix", "copy"]` |
+| `nix.profileAddCommand` | Package profile install | target | `["nix", "profile", "add"]` or `["nix", "profile", "install"]` ([target version](/guides/packages/)) |
+| `nix.nixEnvCommand` | Generations, profile set, rollback | target | `["nix-env"]` |
+| `nix.nixosInstallCommand` | NixOS install during bootstrap | target | `["nixos-install"]` |
+| `rsyncCommand` | All file transfers | both ends | `["rsync"]` |
+| `bootstrap.nix.curlCommand` | Nix installer download | target | `["curl"]` |
+| `bootstrap.kexec.curlCommand` | Kexec tarball download | target | `["curl"]` |
+| `bootstrap.kexec.tarCommand` | Kexec tarball extraction | target | `["tar"]` |
+| `hardwareConfig.generate.command` | Hardware config generation | target | `["nixos-generate-config"]` |
+| `hardwareConfig.generate.args` | Hardware config generator flags | target | `["--show-hardware-config", "--no-filesystems"]` |
 
 `nix.*` overrides belong to an installable. The transfer, bootstrap, and hardware generator overrides belong to a machine:
 
 ```nix
 {
   fleet.my-flake.nixosConfigurations.webserver = {
-    nix.build_command = [ "nom" "build" ];
-    machines.web-01.bootstrap.kexec.tar_command = [ "bsdtar" ];
+    nix.buildCommand = [ "nom" "build" ];
+    machines.web-01.bootstrap.kexec.tarCommand = [ "bsdtar" ];
   };
 }
 ```
 
 An unset command uses the built-in prefix. An empty base flag list passes no base flags; an empty command list is invalid because it must name an executable. Control-flow probes, project evaluation, target flake validation, the SSH transport, git staging, and reboot commands are not overridable.
 
-For the built-in package command, Panix runs `nix --version` on the target with the same identity and environment it uses to install the package, including a configured `PATH`. If it can't detect the version, package activation fails. Setting `nix.profile_add_command` skips this check.
+For the built-in package command, Panix runs `nix --version` on the target with the same identity and environment it uses to install the package, including a configured `PATH`. If it can't detect the version, package activation fails. Setting `nix.profileAddCommand` skips this check.
 
 ### Build Command
 
-Panix reads the store path from the **last line** of the build command's output. The built-in `build_default_flags` prints it with `--print-out-paths`, which is why `["nom", "build"]` works as shown above.
+Panix reads the store path from the **last line** of the build command's output. The built-in `buildDefaultFlags` prints it with `--print-out-paths`, which is why `["nom", "build"]` works as shown above.
 
-If `build_default_flags` is overridden, keep a flag that prints the path, or confirm that the replacement tool prints it anyway. Panix cannot validate this at config load, because a replacement tool may print the path by default or may use a different flag.
+If `buildDefaultFlags` is overridden, keep a flag that prints the path, or confirm that the replacement tool prints it anyway. Panix cannot validate this at config load, because a replacement tool may print the path by default or may use a different flag.
 
 When the last line is not a full store path (`/nix/store/<32-char-hash>-<name>`), the build itself succeeds and the Build phase then fails with `invalid build output: no outputs`.
 
@@ -198,22 +198,22 @@ Some steps rely on the shape of their command's output or on its exit status.
 
 | Step | Contract |
 |------|----------|
-| `bootstrap.nix.curl_command`, `bootstrap.kexec.curl_command` | Must stay curl-compatible. Panix appends `--proto =https --proto-redir =https` to block a protocol downgrade. |
-| `bootstrap.kexec.tar_command` | Must accept GNU tar extract flags (`-xzf`, `-xJf`, `--use-compress-program=…`, `-xf`). libarchive `bsdtar` reads the archives but ignores `-z`/`-J` on extract, so verify it against your tarball before relying on it. |
-| `rsync_command` | Also becomes the remote `--rsync-path`, so it must work on both ends. |
-| `nix_env_command` | Must print a `nix-env --list-generations` list wherever Panix reads generations. If stock listing fails, Panix checks whether the profile directory or both Nix executables are absent. Only non-stock invocations of `nix-env` tolerate exit 1 or 127 without that check. Non-empty, unparseable output is an error even on exit 0. |
-| `nixos_install_command` | Judged by exit status, then checked before an automatic reboot: Panix reads `/mnt/nix/var/nix/profiles/system` back with `readlink -f` and requires it to equal the built closure, so an install that did not take effect fails instead of rebooting. That path is hardcoded, so `--root` must stay `/mnt`. Skipped with `disable_automatic_reboot`, since Panix then never reboots. |
-| `profile_add_command`, `nix_env_command` (profile set) | Judged by exit status alone. A wrapper that exits 0 without doing the work reports success. The built-in commands instead require their profile and closure operands. |
+| `bootstrap.nix.curlCommand`, `bootstrap.kexec.curlCommand` | Must stay curl-compatible. Panix appends `--proto =https --proto-redir =https` to block a protocol downgrade. |
+| `bootstrap.kexec.tarCommand` | Must accept GNU tar extract flags (`-xzf`, `-xJf`, `--use-compress-program=…`, `-xf`). libarchive `bsdtar` reads the archives but ignores `-z`/`-J` on extract, so verify it against your tarball before relying on it. |
+| `rsyncCommand` | Also becomes the remote `--rsync-path`, so it must work on both ends. |
+| `nixEnvCommand` | Must print a `nix-env --list-generations` list wherever Panix reads generations. If stock listing fails, Panix checks whether the profile directory or both Nix executables are absent. Only non-stock invocations of `nix-env` tolerate exit 1 or 127 without that check. Non-empty, unparseable output is an error even on exit 0. |
+| `nixosInstallCommand` | Judged by exit status, then checked before an automatic reboot: Panix reads `/mnt/nix/var/nix/profiles/system` back with `readlink -f` and requires it to equal the built closure, so an install that did not take effect fails instead of rebooting. That path is hardcoded, so `--root` must stay `/mnt`. Skipped with `disableAutomaticReboot`, since Panix then never reboots. |
+| `profileAddCommand`, `nixEnvCommand` (profile set) | Judged by exit status alone. A wrapper that exits 0 without doing the work reports success. The built-in commands instead require their profile and closure operands. |
 
 ## Other Hardware Config Generators
 
-`hardware_config.generate.command` and `hardware_config.generate.args` replace `nixos-generate-config`. [`nixos-facter`](https://github.com/nix-community/nixos-facter) is one such replacement: it takes no flags and prints a JSON report, which Panix accepts in place of a NixOS module. After switching generators, use [`panix hardware-config`](/cli/other-commands/#hardware-config) to recapture without deploying.
+`hardwareConfig.generate.command` and `hardwareConfig.generate.args` replace `nixos-generate-config`. [`nixos-facter`](https://github.com/nix-community/nixos-facter) is one such replacement: it takes no flags and prints a JSON report, which Panix accepts in place of a NixOS module. After switching generators, use [`panix hardware-config`](/cli/other-commands/#hardware-config) to recapture without deploying.
 
 Add this to the machine:
 
 ```nix
 {
-  hardware_config = {
+  hardwareConfig = {
     path = "./hosts/webserver/facter.json";
     generate = {
       command = [ "nixos-facter" ];
@@ -242,10 +242,10 @@ Use `nix.env` to set environment variables for supported steps, and the per-comm
 | Field | Scope | Behavior |
 |-------|-------|----------|
 | `env` | Build, copy, nixos-install, package profile install | Base environment for these steps; not used for `nix-env` or flake validation |
-| `build_env` | `nix build` only | Merged on top of `env`; command-specific keys win |
-| `copy_env` | `nix copy` only | Merged on top of `env` |
-| `nixos_install_env` | `nixos-install` only | Merged on top of `env` |
-| `profile_add_env` | Package profile command and its version check | Merged on top of `env` |
+| `buildEnv` | `nix build` only | Merged on top of `env`; command-specific keys win |
+| `copyEnv` | `nix copy` only | Merged on top of `env` |
+| `nixosInstallEnv` | `nixos-install` only | Merged on top of `env` |
+| `profileAddEnv` | Package profile command and its version check | Merged on top of `env` |
 
 Add this to an installable:
 
@@ -255,14 +255,14 @@ Add this to an installable:
     env = {
       NIX_USER_CONF_FILES = "/etc/nix/deploy-nix.conf";
     };
-    build_env.NIX_USER_CONF_FILES = "/etc/nix/build-nix.conf";
+    buildEnv.NIX_USER_CONF_FILES = "/etc/nix/build-nix.conf";
   };
 }
 ```
 
 The files in this example must exist on the hosts running the corresponding steps. Local Nix commands inherit settings such as `NIX_CONFIG`, `NIX_CONF_DIR`, and `NIX_USER_CONF_FILES`. Nix reads its own configuration; Panix does not parse `nix.conf` or forward the controller's environment to remote targets. An explicit installer `PATH` is also used to locate the installer on the target.
 
-For `NIX_SSHOPTS`, the phase setting wins over `nix.env`, which wins over the inherited environment. An empty value replaces the inherited flags. Builds without `build_on` pass this value to Nix unchanged. For Panix-managed SSH stores, Panix adds the connection's options and keeps the [`-F` config selection](/guides/ssh-config/#use-an-alternate-ssh-config) consistent. Set the filename in the process environment, `nix.env`, or `ssh.extra_flags`, not in a phase override that would select a different file.
+For `NIX_SSHOPTS`, the phase setting wins over `nix.env`, which wins over the inherited environment. An empty value replaces the inherited flags. Builds without `buildOn` pass this value to Nix unchanged. For Panix-managed SSH stores, Panix adds the connection's options and keeps the [`-F` config selection](/guides/ssh-config/#use-an-alternate-ssh-config) consistent. Set the filename in the process environment, `nix.env`, or `ssh.extraFlags`, not in a phase override that would select a different file.
 
 :::note
 Built-in commands that open a Panix-managed SSH store use the Nix executable detected at startup. A phase `PATH` can change which helpers are found, but not that executable. Keep the SSH settings consistent between build and [built-in copy between remote stores](/configuration/build-modes/#remote-mode). Other build and copy environment settings can differ.

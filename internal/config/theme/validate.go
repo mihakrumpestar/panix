@@ -245,7 +245,7 @@ type glyphField struct {
 func (t ThemeTree) validate(path string) error {
 	glyphs := []glyphField{
 		{"branch", t.Branch},
-		{"branch_last", t.BranchLast},
+		{"branchLast", t.BranchLast},
 		{"vertical", t.Vertical},
 		{"horizontal", t.Horizontal},
 	}

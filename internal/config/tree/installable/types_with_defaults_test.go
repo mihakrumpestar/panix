@@ -156,7 +156,7 @@ var resolveFlakeInstallableTests = []resolveFlakeInstallableTest{
 		preset:     presets[FlakeOutputType("maidConfigurations")],
 		want:       "maidConfigurations.my-maid",
 	},
-	// Custom-type preset (as declared under output_types) with
+	// Custom-type preset (as declared under outputTypes) with
 	// OmitTypeFromAttrPath set and no OutputTypeAttr: produces a bare name,
 	// mirroring how a custom type can opt into the packages-style resolution.
 	{

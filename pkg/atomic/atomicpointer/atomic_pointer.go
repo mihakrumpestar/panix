@@ -1,7 +1,8 @@
 package atomicpointer
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"sync/atomic"
 
 	"github.com/pkg/errors"
@@ -46,32 +47,23 @@ func (p *AtomicPointer[T]) Update(fun func(*T)) {
 	}
 }
 
-func (p *AtomicPointer[T]) MarshalJSON() ([]byte, error) {
-	val := p.Pointer.Load()
-	if val == nil {
-		return []byte("null"), nil
+func (p *AtomicPointer[T]) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if p == nil {
+		return errors.Wrap(enc.WriteToken(jsontext.Null), "marshal nil atomic pointer")
 	}
 
-	b, err := json.Marshal(val)
-
-	return b, errors.Wrap(err, "marshal atomic pointer")
+	return errors.Wrap(json.MarshalEncode(enc, p.Pointer.Load()), "marshal atomic pointer")
 }
 
-func (p *AtomicPointer[T]) UnmarshalJSON(data []byte) error {
-	if string(data) == "null" {
-		p.Pointer.Store(nil)
+func (p *AtomicPointer[T]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var val *T
 
-		return nil
-	}
-
-	var val T
-
-	err := json.Unmarshal(data, &val)
+	err := json.UnmarshalDecode(dec, &val)
 	if err != nil {
 		return errors.Wrap(err, "unmarshal atomic pointer")
 	}
 
-	p.Pointer.Store(&val)
+	p.Pointer.Store(val)
 
 	return nil
 }

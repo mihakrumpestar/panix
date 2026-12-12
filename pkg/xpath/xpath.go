@@ -50,13 +50,10 @@ func (x Xpath) FleetLeaf() (string, string, string, string) {
 	}
 
 	// Segment 4 (machine)
-	last := strings.LastIndex(path, "/")
-	if last < 0 {
+	rest, machine, ok := strings.CutLast(path, "/")
+	if !ok {
 		return "", "", "", path
 	}
-
-	machine := path[last+1:]
-	rest := path[:last]
 
 	// Segment 3 (outputName)
 	mid := strings.LastIndex(rest, "/")

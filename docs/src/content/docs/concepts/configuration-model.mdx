@@ -19,7 +19,7 @@ Each level owns its settings; Panix does not copy policy down the tree. Use Nix 
 |-------|------|
 | `fleet` | Map of named flakes |
 | Flake | `url` (defaults to `"."`), `disabled`, and output-type groups |
-| Installable (`<type>.<output>` in a flake) | `nix` command, flags, and environment settings; `build_on`; `disabled`; `activation_mode`; `user`; and its `machines` |
+| Installable (`<type>.<output>` in a flake) | `nix` command, flags, and environment settings; `buildOn`; `disabled`; `activationMode`; `user`; and its `machines` |
 | Machine | SSH, custom tags, secrets, bootstrap, hardware config, activation hooks, rollback policy, and other physical target settings |
 
 Panix reads named entries in alphabetical order, not source order. Flake, type, installable, and machine names remain [tag selectors](/configuration/tag-filtering/).
@@ -64,13 +64,13 @@ A machine often needs more than a system configuration, for example a NixOS syst
 
 For user-level types, activation runs as the SSH user by default. To deploy to a different user while SSHing as root, set the `user` field on the installable: Panix wraps activation in `su -l <user> -c`, running with that user's `$HOME` and profile; generation listing (`nix-env --list-generations`) also runs as that user.
 
-The `user` field is meaningful for every installable type. For user-level types (`homeConfigurations`, `nixOnDroidConfigurations`, `packages`, `maidConfigurations`) it selects the profile owner. For system-level types (`nixosConfigurations`, `darwinConfigurations`, `systemConfigs`) a non-root target user runs every privileged command (profile set, activation, rollback, generation listing) as that user via `su -l`, with each command elevated by the machine's `sudo_program`. A system-level `user = "root";` is treated like an unset `user` (the plain sudo path). `su -l` requires SSHing as root, and a non-root system-level target user needs passwordless sudo. If the activation user is already the SSH user, omit `user`. On local machines the executing user is the user running Panix, not the SSH username.
+The `user` field is meaningful for every installable type. For user-level types (`homeConfigurations`, `nixOnDroidConfigurations`, `packages`, `maidConfigurations`) it selects the profile owner. For system-level types (`nixosConfigurations`, `darwinConfigurations`, `systemConfigs`) a non-root target user runs every privileged command (profile set, activation, rollback, generation listing) as that user via `su -l`, with each command elevated by the machine's `sudoProgram`. A system-level `user = "root";` is treated like an unset `user` (the plain sudo path). `su -l` requires SSHing as root, and a non-root system-level target user needs passwordless sudo. If the activation user is already the SSH user, omit `user`. On local machines the executing user is the user running Panix, not the SSH username.
 
 :::caution
 Panix doesn't order different outputs deployed to the same host. To provision a machine, select only the system target (for example with a dedicated machine tag), then deploy its other outputs after reboot. Otherwise, those jobs can race provisioning or run against the installer.
 :::
 
-See [Output Types](/configuration/output-types/) for built-in build paths, activation and profile settings, and custom `output_types` declarations. The [Bootstrap guide](/guides/bootstrap/) explains how the type selects a bootstrap mode.
+See [Output Types](/configuration/output-types/) for built-in build paths, activation and profile settings, and custom `outputTypes` declarations. The [Bootstrap guide](/guides/bootstrap/) explains how the type selects a bootstrap mode.
 
 ## Disabling Parts of the Configuration
 

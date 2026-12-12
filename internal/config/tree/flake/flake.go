@@ -6,8 +6,8 @@ import (
 
 	"github.com/mihakrumpestar/panix/internal/config/attributes"
 	"github.com/mihakrumpestar/panix/internal/config/logs"
-	"github.com/mihakrumpestar/panix/internal/config/tree"
 	"github.com/mihakrumpestar/panix/internal/config/tree/installable"
+	"github.com/mihakrumpestar/panix/pkg/atomic/atomicorderedmap"
 )
 
 type Flake struct {
@@ -15,10 +15,10 @@ type Flake struct {
 
 	URL string `json:"url"`
 
-	Installables tree.Entries[tree.Entries[*installable.Installable]] `json:"installables"`
+	Installables *atomicorderedmap.Dict[*installable.Outputs] `json:"installables"`
 
 	// Internal
-	Logs *logs.Logs `json:"logs,omitempty"`
+	Logs *logs.Logs `json:"logs,omitzero"`
 }
 
 func (f *Flake) Init(name string, parent *attributes.Attributes) {
@@ -41,11 +41,13 @@ func (f *Flake) ResolvedURL() string {
 }
 
 // AllInstallables visits installable entries with their group keys in topology order.
-func (f *Flake) AllInstallables() iter.Seq2[string, tree.Entry[*installable.Installable]] {
-	return func(yield func(string, tree.Entry[*installable.Installable]) bool) {
-		for _, group := range f.Installables {
-			for _, entry := range group.Value {
-				if !yield(group.Key, entry) {
+// The maps being traversed are read-locked while yielding. Do not call their methods inside the loop.
+func (f *Flake) AllInstallables() iter.Seq2[string, atomicorderedmap.Pair[string, *installable.Installable]] {
+	return func(yield func(string, atomicorderedmap.Pair[string, *installable.Installable]) bool) {
+		for groupKey, outputs := range f.Installables.All {
+			for outputKey, output := range outputs.All {
+				entry := atomicorderedmap.Pair[string, *installable.Installable]{Key: outputKey, Value: output}
+				if !yield(groupKey, entry) {
 					return
 				}
 			}

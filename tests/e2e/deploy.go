@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
+	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,7 +50,7 @@ func withPanixConfig(inputs panixFixtureInputs, run func(panixConfig) error) err
 		panixFixtureInputs
 
 		Ports map[string]int `json:"ports"`
-	}{panixFixtureInputs: inputs, Ports: fixturePorts()})
+	}{panixFixtureInputs: inputs, Ports: fixturePorts()}, json.Deterministic(true))
 	if err != nil {
 		return errors.Wrap(err, "encode e2e fixture inputs")
 	}
