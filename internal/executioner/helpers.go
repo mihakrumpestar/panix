@@ -91,7 +91,8 @@ func (ex *Executioner) waitForReachability(sshClient ssh.SSHClient, timeout time
 		default:
 		}
 
-		if sshClient.ReachabilityCheck(waitPollReachabilityTimeout) == wantReachable {
+		reachable := sshClient.ReachabilityCheck(waitPollReachabilityTimeout) == nil
+		if reachable == wantReachable {
 			return nil
 		}
 

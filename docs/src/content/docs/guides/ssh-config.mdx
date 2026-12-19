@@ -43,6 +43,8 @@ Leave `ssh.hostname`, `ssh.port`, `ssh.username`, and `ssh.identityFile` unset t
 
 Run `panix config eval` and check that `web-prod` resolves to `192.0.2.10:2222` as `deploy`. This validates the Panix config and flake output without testing the SSH login or deploying.
 
+On Linux, if `/etc/resolv.conf` points to systemd-resolved's uplink file and resolved advertises its local DNS stub, Panix sends reachability lookups to that stub. This preserves split DNS for networks such as NetBird, Tailscale, etc. If the stub fails, Panix reports the error instead of retrying the name directly against upstream servers. Other configurations keep Go's default resolver.
+
 :::note
 If `ssh web-prod` only works through `ProxyJump` or `ProxyCommand`, Panix can still report that SSH is unreachable. Inspect and the reboot or hook waits probe the target directly from the control machine.
 :::

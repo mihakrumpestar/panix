@@ -4,39 +4,34 @@ import (
 	"context"
 	"net"
 	"time"
+
+	"github.com/mihakrumpestar/panix/pkg/sysresolver"
+	"github.com/pkg/errors"
 )
 
-func (sC *SSHClient) ReachabilityCheck(timeout time.Duration) bool {
-	address := net.JoinHostPort(sC.Hostname, sC.PortString())
-
+// ReachabilityCheck shares one timeout across name resolution, TCP and the
+// first byte of the SSH banner. Never pin an address across reboot probes.
+func (sC *SSHClient) ReachabilityCheck(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 
-	dialer := &net.Dialer{
-		Timeout: timeout,
-	}
+	address := sC.HostPortString()
+	dialer := net.Dialer{Deadline: deadline, Resolver: sysresolver.New()}
 
 	conn, err := dialer.DialContext(context.Background(), "tcp", address)
 	if err != nil {
-		return false
+		return errors.Wrap(err, "connect")
+	}
+	defer func() { _ = conn.Close() }()
+
+	// QEMU SLIRP accepts TCP connections even when the guest sshd is down.
+	err = conn.SetReadDeadline(deadline)
+	if err != nil {
+		return errors.Wrap(err, "set SSH banner deadline")
 	}
 
-	remaining := time.Until(deadline)
-	if remaining <= 0 {
-		_ = conn.Close()
+	var buf [1]byte
 
-		return false
-	}
+	_, err = conn.Read(buf[:])
 
-	// Read 1 byte to confirm an SSH daemon is listening.
-	// QEMU SLIRP accepts TCP connections even when the guest SSH daemon is down,
-	// so a successful TCP dial alone doesn't confirm SSH is running.
-	// A real SSH daemon sends its banner ("SSH-2.0-...") immediately upon connection.
-	_ = conn.SetReadDeadline(time.Now().Add(remaining))
-
-	buf := make([]byte, 1)
-	_, err = conn.Read(buf)
-
-	_ = conn.Close()
-
-	return err == nil
+	return errors.Wrapf(err, "read SSH banner from %s", address)
 }

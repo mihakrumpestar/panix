@@ -63,22 +63,21 @@ func checkSSHReachability(exc *executioner.Executioner, machineI *machine.Machin
 		"SSH unreachable",
 		func(_ *command.CommandLog) error {
 			if machineI.Bootstrap.SSH.IsInitialized() {
-				bootstrapSSHReachable := machineI.Bootstrap.SSH.ReachabilityCheck(exc.SSHReachabilityTimeout())
-				if !bootstrapSSHReachable {
-					return errors.New("bootstrap SSH is configured but unreachable")
+				err := machineI.Bootstrap.SSH.ReachabilityCheck(exc.SSHReachabilityTimeout())
+				if err != nil {
+					return errors.Wrap(err, "bootstrap SSH is configured but unreachable")
 				}
 
-				err := machineI.Bootstrap.SSH.KnownHostsFile.Create()
+				err = machineI.Bootstrap.SSH.KnownHostsFile.Create()
 				if err != nil {
 					return errors.Wrap(err, "failed to create temp known_hosts file")
 				}
 
 				machineI.State.Update(func(s *machine.State) { s.ActiveSSH = machine.SSHTypeBootstrap })
 			} else {
-				regularSSHReachable := machineI.SSH.ReachabilityCheck(exc.SSHReachabilityTimeout())
-
-				if !regularSSHReachable {
-					return errors.New("regular SSH is unreachable")
+				err := machineI.SSH.ReachabilityCheck(exc.SSHReachabilityTimeout())
+				if err != nil {
+					return errors.Wrap(err, "regular SSH is unreachable")
 				}
 
 				machineI.State.Update(func(s *machine.State) { s.ActiveSSH = machine.SSHTypeRegular })
