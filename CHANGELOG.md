@@ -1,5 +1,87 @@
 # Changelog
 
+## [0.14.0](https://github.com/mihakrumpestar/panix/compare/v0.13.0..v0.14.0) - 2026-12-20
+
+### Your fleet is now a Nix module
+
+Write your deployment configuration in `panix.nix` beside `flake.nix`. You can now use Nix functions to generate targets, share settings across machines, and split a fleet into modules without changing the flakes you deploy.
+
+> [!WARNING]
+> **Upgrading from 0.13.0?** Panix no longer reads YAML. Port `panix.yml` to [`panix.nix`](https://panix.xyz/configuration/reference/) and custom themes to [`panix-themes.nix`](https://panix.xyz/configuration/themes/#custom-themes). `panix init` writes a fresh example, not a conversion.
+
+### 225 searchable configuration options
+
+Search the [Options page](https://panix.xyz/configuration/options/) by name or description to find a setting, see its type, and check its default. The same schema powers the reference, [editor completion](https://panix.xyz/configuration/ide-support/), and project validation.
+
+![Panix 0.14.0 options](https://github.com/user-attachments/assets/b38184c4-1822-4d9d-b51d-42f9f6b5a2a9)
+
+### From one host to a fleet
+
+Suppose your flake exports `nixosConfigurations.web` and you connect with `ssh web`. Here's how you described that target in 0.13.0:
+
+```yaml
+fleet:
+  flakes:
+    infra:
+      installables:
+        nixosConfigurations:
+          web:
+            machines:
+              web: {}
+```
+
+In 0.14.0, the output name doubles as the SSH alias:
+
+```nix
+{
+  fleet.infra.nixosConfigurations.web = { };
+}
+```
+
+Now put the same system on three servers. Choose `web-01` to build it and derive each hostname from the machine name:
+
+```nix
+{ lib, ... }:
+{
+  fleet.infra.nixosConfigurations.web = {
+    buildOn = "web-01";
+    machines = lib.genAttrs [ "web-01" "web-02" "web-03" ] (name: {
+      ssh.hostname = "${name}.example.org";
+    });
+  };
+}
+```
+
+Panix builds once on `web-01` and deploys the result to all three machines. To add a fourth server, add its name to the list. Reordering the list won't change the [remote builder](https://panix.xyz/configuration/build-modes/).
+
+### Check your fleet before deploying
+
+- **Which machines will receive `web`?** [`panix config eval --tags web`](https://panix.xyz/cli/other-commands/#config-eval) validates the project and shows the selected machines, resolved SSH settings, and builder.
+- **What will Nix build?** [`panix eval --tags web`](https://panix.xyz/cli/other-commands/#eval) prints one derivation path for the shared output without building it or contacting the servers.
+
+### Deployment fixes
+
+- On Linux, [SSH reachability checks](https://panix.xyz/guides/ssh-config/#use-an-ssh-alias) can now use systemd-resolved's split DNS to find hosts on private networks.
+- If a server disappears from SSH during its first automatic reboot, retrying won't repeat the [NixOS installation](https://panix.xyz/guides/bootstrap/).
+
+### Upgrade checklist
+
+- **Shared settings:** Replace YAML inheritance with shared Nix values. The [configuration model](https://panix.xyz/concepts/configuration-model/) shows which settings belong on an output and which belong on a machine.
+- **Scripts and snapshots:** Switch scripts that read configuration from `panix eval` to `panix config eval`. The new JSON uses lower camel case and objects keyed by name. Replay [older snapshots](https://panix.xyz/guides/snapshots/#replaying-a-snapshot) with the version that recorded them.
+- **Target selection:** An empty [tag filter](https://panix.xyz/configuration/tag-filtering/) selects all enabled targets. If you use `buildOn`, keep the builder in the selection.
+- **SSH aliases:** Without a `User` setting, remote aliases now default to your local username instead of `root`. Verify the resolved user with `panix config eval` before deploying.
+
+New to Panix? Follow the [Quick Start](https://panix.xyz/getting-started/) to deploy your first NixOS configuration.
+
+### Features
+
+- [**breaking**] Migrate Panix configuration from YAML to Nix ([#38](https://github.com/mihakrumpestar/panix/pull/38)) by @mihakrumpestar ([4b24049](https://github.com/mihakrumpestar/panix/commit/4b2404987eac79edfb475f5ebc6e3c8c31fe9bc1))
+- Support split DNS via systemd-resolved without CGO by @mihakrumpestar ([bed42c4](https://github.com/mihakrumpestar/panix/commit/bed42c4ab6d46f425fb5ce96374df6ffb201032c))
+
+### Refactor
+
+- [**breaking**] Unify configuration and snapshot schemas and adopt JSON v2 by @mihakrumpestar ([8615a95](https://github.com/mihakrumpestar/panix/commit/8615a9508ba936d12c4c6edd7470cb0191f71150))
+
 ## [0.13.0](https://github.com/mihakrumpestar/panix/compare/v0.12.0..v0.13.0) - 2026-12-02
 
 > [!WARNING]
